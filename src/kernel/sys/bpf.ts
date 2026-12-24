@@ -16,7 +16,7 @@ import { LinkFile, MapFile, ProgramFile } from '../bpf/files.ts';
 import type { Helper } from '../bpf/helpers.ts';
 import { CALL, CALL_HELPER, Code, JMP, LD_IMM64, MAP_FD, MAP_IDX, MAP_IDX_VALUE, MAP_VALUE } from '../bpf/instructions.ts';
 import { ARRAY, BpfMap, createMap, demandWritable, NUMA_NODE, ProgramMap, RDONLY, SeenMap, WRONLY } from '../bpf/maps.ts';
-import { helperFor, Program, SOCKET_FILTER, TYPES } from '../bpf/programs.ts';
+import { CGROUP_SKB, helperFor, kindOf, Program, SOCKET_FILTER, TYPES } from '../bpf/programs.ts';
 import type { ProgramType } from '../bpf/programs.ts';
 import { CAP_BPF, CAP_NET_ADMIN, CAP_PERFMON, CAP_SYS_ADMIN } from '../cred.ts';
 import { E2BIG, EBADF, EBADFD, EINVAL, ENOENT, ENOSPC, ENOTSUPP, EPERM, Errno, fail } from '../errno.ts';
@@ -281,7 +281,8 @@ function load(t: Task, a: Attributes): number {
   if (!trusted && (kernel.settings.unprivilegedBpfDisabled || type !== SOCKET_FILTER)) fail(EPERM);
   const count = a.u32(4);
   if (count === 0 || count > (trusted ? MOST_INSTRUCTIONS : MOST_UNPRIVILEGED)) fail(E2BIG);
-  const kind: ProgramType = TYPES[type] ?? fail(EINVAL);
+  const place = a.u32(68);
+  const kind: ProgramType = kindOf(type, place) ?? fail(EINVAL);
   if (kind.network) demand(t, CAP_NET_ADMIN);
   const license = t.mem.readString(a.pointer(16), 128);
   const name = a.name(48);
@@ -296,7 +297,7 @@ function load(t: Task, a: Attributes): number {
   const strict = !may(t, CAP_PERFMON);
   const resolver = new Resolver(t, code, a.pointer(120));
   const helper = (id: number): Helper | string => helperFor(kind, id, gpl, strict);
-  const { errno, log, logSize, steps } = check({
+  const { errno, log, logSize, steps, most } = check({
     code, type: kind, resolve: (pc) => resolver.resolve(pc), helper, strict,
     aligned: (flags & STRICT_ALIGNMENT) !== 0, logLevel: level, logSize: size,
   });
@@ -323,7 +324,7 @@ function load(t: Task, a: Attributes): number {
   }
   const maps = [...resolver.maps];
   for (const m of maps) m.hold();
-  const program = kernel.bpf.programs.add(new Program({ type, code, helpers, name, tag, maps, gpl, uid: t.cred.uid, loadedAt: kernel.now(), steps }));
+  const program = kernel.bpf.programs.add(new Program({ type, code, helpers, name, tag, maps, gpl, uid: t.cred.uid, loadedAt: kernel.now(), steps, only: type === CGROUP_SKB && most > 1n ? place : null }));
   return giveNew(t, program, new ProgramFile(kernel, program));
 }
 
@@ -386,7 +387,7 @@ function attach(t: Task, a: Attributes): number {
 function detach(t: Task, a: Attributes): number {
   a.end(32);
   const place = a.u32(8);
-  demandPlace(place, null);
+  if (!GROUP_PLACES.has(place)) fail(EINVAL);
   if (a.u32(12)) fail(EINVAL);
   const group = groupAt(t, a.u32(0));
   let program: Program | null = null;

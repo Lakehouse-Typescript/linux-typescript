@@ -8,7 +8,7 @@ import { devMajor, devMinor, O_ACCMODE, S_IFBLK, S_IFCHR, S_IFMT } from '../../f
 import type { Cgroup } from '../cgroup.ts';
 import { E2BIG, EINVAL, ENOENT, ENOLINK, EPERM, ESTALE, fail } from '../errno.ts';
 import type { Task } from '../task.ts';
-import { CGROUP_DEVICE } from './programs.ts';
+import { CGROUP_DEVICE, CGROUP_SKB } from './programs.ts';
 import type { Bpf, Program } from './programs.ts';
 
 // Flags of BPF_PROG_ATTACH.
@@ -22,9 +22,11 @@ const AFTER = 16;
 const BY_ID = 32;
 const MOST_PROGRAMS = 64;
 
+export const ARRIVING = 0;
+export const LEAVING = 1;
 export const DEVICE = 6;
 /** Which programs fit which place. */
-const PLACES: Readonly<Record<number, number>> = { [DEVICE]: CGROUP_DEVICE };
+const PLACES: Readonly<Record<number, number>> = { [ARRIVING]: CGROUP_SKB, [LEAVING]: CGROUP_SKB, [DEVICE]: CGROUP_DEVICE };
 
 interface Entry {
   program: Program;
@@ -142,7 +144,7 @@ export class Attachments {
     const l = this.list(place);
     return { mode: l.mode, programs: l.entries.map((e) => e.program), revision: l.revision };
   }
-  /** The programs that count for threads in a group. */
+  /** The programs that count for threads and sockets in a group. */
   static effective(group: Cgroup, place: number): Program[] {
     const out: Program[] = [];
     for (let g: Cgroup | null = group; g; g = g.parent) {
@@ -165,7 +167,7 @@ export class Attachments {
 
 export function demandPlace(place: number, program: Program | null): void {
   const type = PLACES[place];
-  if (type === undefined || (program && program.type !== type)) fail(EINVAL);
+  if (type === undefined || (program && (program.type !== type || (program.only !== null && program.only !== place)))) fail(EINVAL);
 }
 
 /** A program at a group that stays for as long as somebody has the descriptor. */

@@ -8,7 +8,7 @@ import { Puppet } from '../support/puppet.ts';
 
 const [EPERM, ENOENT, E2BIG, EBADF, EACCES, EEXIST, EINVAL] = [-1, -2, -7, -9, -13, -17, -22];
 const [HASH, PROGRAMS, ARRAY, QUEUE] = [1, 3, 2, 22];
-const DEVICES = 15;
+const [PACKETS, DEVICES] = [8, 15];
 const [MULTI, REPLACE] = [2, 4];
 const u32 = (n: number) => new Uint8Array(new Uint32Array([n]).buffer);
 const u64 = (n: number) => new Uint8Array(new BigUint64Array([BigInt(n)]).buffer);
@@ -149,6 +149,28 @@ describe('bpf(2)', { skip: !(await online()) && 'Docker Hub cannot be reached' }
     assert.equal(machine.kernel.bpf.programs.size, 1);
     await sh('rmdir /sys/fs/cgroup/dev/sub /sys/fs/cgroup/dev');
     assert.equal(machine.kernel.bpf.programs.size, 0);
+  });
+
+  test('programs look at packets of a group', async () => {
+    const [ARRIVING, LEAVING] = [0, 1];
+    const returns = (n: number, place: number) => bpf.load([...mov(0, n), ...exit], PACKETS, place);
+    const [arriving, leaving, full] = [(await returns(1, ARRIVING)).result, (await returns(1, LEAVING)).result, (await returns(2, LEAVING)).result];
+    assert.equal((await returns(2, ARRIVING)).result, EINVAL);
+    assert.equal((await returns(4, LEAVING)).result, EINVAL);
+    assert.equal((await returns(1, 2)).result, EINVAL);
+    await sh('mkdir /sys/fs/cgroup/packets');
+    const group = await puppet.call(56, [-100, '/sys/fs/cgroup/packets', 0, 0]);
+    for (const place of [ARRIVING, LEAVING]) {
+      for (const fd of [arriving, leaving]) {
+        assert.equal(await bpf.attach(group, fd, MULTI, 0, place), 0);
+        assert.equal(await bpf.detach(group, fd, place), 0);
+      }
+    }
+    // What says that the way is full is only for packets that leave.
+    assert.equal(await bpf.attach(group, full, MULTI, 0, ARRIVING), EINVAL);
+    assert.equal(await bpf.attach(group, full, MULTI, 0, LEAVING), 0);
+    for (const fd of [arriving, leaving, full, group]) await close(fd);
+    await sh('rmdir /sys/fs/cgroup/packets');
   });
 
   test('names keep maps and programs', async () => {

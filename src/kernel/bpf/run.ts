@@ -1,4 +1,5 @@
 /** Runs BPF programs that the checker let through. */
+import type { Cgroup } from '../cgroup.ts';
 import type { KernelServices } from '../services.ts';
 import { Errno } from '../errno.ts';
 import type { Task } from '../task.ts';
@@ -48,6 +49,8 @@ export interface Packet {
 export interface Input {
   context: Uint8Array;
   packet?: Packet;
+  /** The socket that sends the packet or gets it. */
+  socket?: { readonly cookie: number; readonly uid: number; readonly group: Cgroup };
 }
 /** Where maps are found by number, and their values. */
 export interface Library {
@@ -71,6 +74,7 @@ export class Machine {
   private readonly stack = new Plain(STACK, new Uint8Array(STACK_SIZE * MOST_FRAMES));
   private context = new Plain(CONTEXT, NOTHING);
   private packet = NO_PACKET;
+  socket: Input['socket'];
   /** On whose behalf, if there is somebody. */
   task: Task | null = null;
   private next: Program | null = null;
@@ -192,6 +196,7 @@ export class Machine {
   run(program: Program, input: Input, task: Task | null): number {
     this.context = new Plain(CONTEXT, input.context);
     this.packet = input.packet ?? NO_PACKET;
+    this.socket = input.socket;
     this.task = task;
     this.next = null;
     this.region = this.stack;
@@ -209,6 +214,7 @@ export class Machine {
     } finally {
       this.busy = false;
       this.packet = NO_PACKET;
+      this.socket = undefined;
       this.task = null;
     }
   }

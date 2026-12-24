@@ -171,6 +171,8 @@ export interface CheckResult {
   /** Bytes of the log when it was longest. */
   logSize: number;
   steps: number;
+  /** The most that it returns, where there is a limit. */
+  most: bigint;
 }
 
 export function check(request: CheckRequest): CheckResult {
@@ -188,7 +190,7 @@ export function check(request: CheckRequest): CheckResult {
     if (request.logLevel & 4) log.add(`stack depth ${checker.depths.join('+') || '0'}`);
     log.add(`processed ${steps} insns (limit ${MOST_STEPS}) max_states_per_insn ${checker.mostPerPlace} total_states ${checker.kept} peak_states ${checker.kept} mark_read 0`);
   }
-  return { errno, log: log.toString(), logSize: log.peak, steps };
+  return { errno, log: log.toString(), logSize: log.peak, steps, most: checker.most };
 }
 
 class Checker {
@@ -196,6 +198,7 @@ class Checker {
   private readonly q: CheckRequest;
   readonly log: Log;
   steps = 0;
+  most = 0n;
   kept = 0;
   mostPerPlace = 0;
   /** First instruction of each function. */
@@ -901,6 +904,7 @@ class Checker {
       if (r.num.least < BigInt(returns[0]) || r.num.most > BigInt(returns[1])) {
         reject(EINVAL, `At program exit the register R0 has smin=${r.num.least} smax=${r.num.most} should have been in [${returns[0]}, ${returns[1]}]`);
       }
+      if (r.num.most > this.most) this.most = r.num.most;
     } else if (isPointer(r) && this.q.strict) reject(EACCES, 'R0 leaks addr as return value');
     return false;
   }

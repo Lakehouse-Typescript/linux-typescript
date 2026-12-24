@@ -14,6 +14,8 @@ import type { HiddenFs } from '../../fs/anon.ts';
 import type { PhysMem } from '../../mm/phys.ts';
 
 export const SOCKET_FILTER = 1;
+/** Looks at every packet to and from the sockets of a control group. */
+export const CGROUP_SKB = 8;
 export const CGROUP_DEVICE = 15;
 
 export interface ProgramType {
@@ -27,6 +29,8 @@ export interface ProgramType {
   readonly returns: readonly [number, number] | null;
   /** Has a packet: BPF_ABS and BPF_IND work, and the helpers for packets. */
   readonly packetLoads: boolean;
+  /** Has a packet that helpers can read. */
+  readonly packet: boolean;
 }
 
 /** Offsets of the 32-bit fields of struct __sk_buff that a filter on a socket may look at. */
@@ -34,10 +38,12 @@ const PACKET_FIELDS = new Set([0, 4, 8, 12, 16, 20, 24, 28, 32, 36, 40, 44, 68, 
 /** Five words for the program's own use. */
 const NOTES = 48;
 const NOTES_END = 68;
+/** When the packet came, in nanoseconds. */
+const ARRIVED = 152;
 
 export const TYPES: Readonly<Record<number, ProgramType>> = {
   [SOCKET_FILTER]: {
-    number: SOCKET_FILTER, network: false, contextSize: 192, returns: null, packetLoads: true,
+    number: SOCKET_FILTER, network: false, contextSize: 192, returns: null, packetLoads: true, packet: true,
     access: (off, size, write) => {
       if (off % size !== 0) return false;
       if (off >= NOTES && off + size <= NOTES_END) return true;
@@ -45,10 +51,29 @@ export const TYPES: Readonly<Record<number, ProgramType>> = {
     },
   },
   [CGROUP_DEVICE]: {
-    number: CGROUP_DEVICE, network: true, contextSize: 12, returns: [0, 1], packetLoads: false,
+    number: CGROUP_DEVICE, network: true, contextSize: 12, returns: [0, 1], packetLoads: false, packet: false,
     access: (off, size, write) => !write && off >= 0 && off % size === 0 && (off < 4 ? size <= 4 : size === 4 && off < 12),
   },
+  [CGROUP_SKB]: {
+    number: CGROUP_SKB, network: true, contextSize: 192, returns: [0, 1], packetLoads: false, packet: true,
+    access: (off, size, write) => {
+      if (off < 0 || off % size !== 0) return false;
+      if (off >= NOTES && off + size <= NOTES_END) return true;
+      if (size === 8) return off === ARRIVED;
+      if (write) return size === 4 && (off === 8 || off === 32);
+      if (off < 72 || (off >= 84 && off < 92) || (off >= 132 && off < 140)) return true;
+      return size === 4 ? (off >= 92 && off < 132) || off === 164 || off === 176 : PACKET_FIELDS.has(off & ~3) && off >= 164;
+    },
+  },
 };
+/** What leaves a group may be let through or not, and in both cases be told that the way is full. */
+const FOR_LEAVING: ProgramType = { ...TYPES[CGROUP_SKB]!, returns: [0, 3] };
+
+/** The rules for a program that will be used at `place`. */
+export function kindOf(type: number, place: number): ProgramType | null {
+  if (type !== CGROUP_SKB) return TYPES[type] ?? null;
+  return place === 0 ? TYPES[type]! : place === 1 ? FOR_LEAVING : null;
+}
 
 export class Program {
   readonly type: number;
@@ -63,11 +88,13 @@ export class Program {
   readonly uid: number;
   readonly loadedAt: number;
   readonly steps: number;
+  /** Returns something that only makes sense at one place, null for no such thing. */
+  readonly only: number | null;
   id = 0;
   onFree: (() => void) | null = null;
   private uses = 1;
 
-  constructor(from: Pick<Program, 'type' | 'code' | 'helpers' | 'name' | 'tag' | 'maps' | 'gpl' | 'uid' | 'loadedAt' | 'steps'>) {
+  constructor(from: Pick<Program, 'type' | 'code' | 'helpers' | 'name' | 'tag' | 'maps' | 'gpl' | 'uid' | 'loadedAt' | 'steps' | 'only'>) {
     this.type = from.type;
     this.code = from.code;
     this.helpers = from.helpers;
@@ -78,6 +105,7 @@ export class Program {
     this.uid = from.uid;
     this.loadedAt = from.loadedAt;
     this.steps = from.steps;
+    this.only = from.only;
   }
   /** The map stays as long as the program. */
   use(map: BpfMap): void {
@@ -107,7 +135,7 @@ const LAST_HELPER = 211;
 export function helperFor(type: ProgramType, id: number, gpl: boolean, strict: boolean): Helper | string {
   const h = HELPERS[id];
   if (!h) return id >= 0 && id <= LAST_HELPER ? `program of this type cannot use helper ${id === 0 ? 'bpf_unspec' : ''}#${id}` : `invalid func unknown#${id}`;
-  if ((h.packet && !type.packetLoads) || (h.watches && strict)) return `program of this type cannot use helper bpf_${h.name}#${id}`;
+  if ((h.packet && !type.packet) || (h.group && type.number !== CGROUP_SKB) || (h.watches && strict)) return `program of this type cannot use helper bpf_${h.name}#${id}`;
   if (h.gpl && !gpl) return 'cannot call GPL-restricted function from non-GPL compatible program';
   return h;
 }

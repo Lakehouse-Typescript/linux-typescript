@@ -2,6 +2,7 @@
 import { fromBytes, toBytes } from '../../lib/bytes.ts';
 import { E2BIG, EAGAIN, EFAULT, EINVAL, ERANGE, fail } from '../errno.ts';
 import { ARRAY, BLOOM_FILTER, HASH, LPM_TRIE, LRU_HASH, LRU_PERCPU_HASH, PERCPU_ARRAY, PERCPU_HASH, PROG_ARRAY, ProgramMap, QUEUE, QueueMap, RingMap, RINGBUF, SeenMap, STACK } from './maps.ts';
+import type { Cgroup } from '../cgroup.ts';
 import type { BpfMap } from './maps.ts';
 import type { Machine } from './run.ts';
 
@@ -24,6 +25,8 @@ export interface Helper {
   readonly watches?: boolean;
   /** Needs a packet. */
   readonly packet?: boolean;
+  /** Needs a socket in a control group. */
+  readonly group?: boolean;
   /** Map types that work, where these are not the usual ones. */
   readonly maps?: readonly number[];
   readonly changes?: boolean;
@@ -60,6 +63,13 @@ function parse(m: Machine, signed: boolean): number {
   if (signed ? BigInt.asIntN(64, v) !== v : BigInt.asUintN(64, v) !== v) fail(ERANGE);
   m.write(4, new Uint8Array(new BigInt64Array([BigInt.asIntN(64, v)]).buffer));
   return at + digits.length;
+}
+
+/** The number of the group at a level of the tree, on the way to `g`. */
+function above(g: Cgroup | null, level: bigint): number {
+  if (!g || level > BigInt(g.depth)) return 0;
+  while (g && BigInt(g.depth) > level) g = g.parent;
+  return g?.id ?? 0;
 }
 
 /** Packet bytes for the program, or zeros and an error. */
@@ -112,11 +122,15 @@ export const HELPERS: Readonly<Record<number, Helper>> = {
   },
   26: { name: 'skb_load_bytes', args: ['ctx', 'any', 'emptyMem', 'size'], returns: 'number', packet: true, run: (m) => packetBytes(m, 'data') },
   42: { name: 'get_numa_node_id', args: [], returns: 'number', run: () => 0 },
+  46: { name: 'get_socket_cookie', args: ['ctx'], returns: 'number', packet: true, run: (m) => m.socket?.cookie ?? 0 },
+  47: { name: 'get_socket_uid', args: ['ctx'], returns: 'number', packet: true, run: (m) => m.socket?.uid ?? 65534 },
   68: {
     name: 'skb_load_bytes_relative', args: ['ctx', 'any', 'emptyMem', 'size', 'any'], returns: 'number', packet: true,
     run: (m) => packetBytes(m, m.word(5) === 1 ? 'network' : 'link'),
   },
+  79: { name: 'skb_cgroup_id', args: ['ctx'], returns: 'number', group: true, run: (m) => m.socket?.group.id ?? 0 },
   80: { name: 'get_current_cgroup_id', args: [], returns: 'number', run: (m) => m.task?.cgroup.id ?? 0 },
+  83: { name: 'skb_ancestor_cgroup_id', args: ['ctx', 'any'], returns: 'number', group: true, run: (m) => above(m.socket?.group ?? null, m.r[2]!) },
   87: {
     name: 'map_push_elem', args: ['map', 'value', 'any'], returns: 'number', maps: [QUEUE, STACK, BLOOM_FILTER], changes: true,
     run: (m) => {
@@ -132,13 +146,7 @@ export const HELPERS: Readonly<Record<number, Helper>> = {
   118: { name: 'jiffies64', args: [], returns: 'number', run: (m) => Math.floor(m.kernel.now() / 1e7) },
   123: {
     name: 'get_current_ancestor_cgroup_id', args: ['any'], returns: 'number',
-    run: (m) => {
-      let g = m.task?.cgroup ?? null;
-      const level = m.r[1]!;
-      if (!g || level > BigInt(g.depth)) return 0;
-      while (g && BigInt(g.depth) > level) g = g.parent;
-      return g?.id ?? 0;
-    },
+    run: (m) => above(m.task?.cgroup ?? null, m.r[1]!),
   },
   125: { name: 'ktime_get_boot_ns', args: [], returns: 'number', run: (m) => m.kernel.now() },
   130: {
