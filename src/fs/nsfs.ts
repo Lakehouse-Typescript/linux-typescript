@@ -46,7 +46,7 @@ class NsInode extends HiddenInode {
   constructor(sb: HiddenFs, target: AnyNamespace, now: bigint) {
     super(sb, S_IFREG | 0o444, now, target.ns.inum);
     this.target = target;
-    if (target.kind === 'mnt' || target.kind === 'net') target.ns.hold();
+    if (target.kind === 'mnt' || target.kind === 'net' || target.kind === 'ipc') target.ns.hold();
   }
   override open(_task: TaskContext, path: Path, flags: number): OpenFile {
     return new NsFile(this, path, flags);
@@ -123,7 +123,7 @@ export class NsFs extends HiddenFs {
     if (!(inode instanceof NsInode)) return;
     const { target } = inode;
     this.known.delete(target.ns);
-    if (target.kind === 'mnt' || target.kind === 'net') target.ns.drop();
+    if (target.kind === 'mnt' || target.kind === 'net' || target.kind === 'ipc') target.ns.drop();
   }
 }
 

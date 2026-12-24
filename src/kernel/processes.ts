@@ -10,6 +10,7 @@ import { RLIMIT_NOFILE, RLIMIT_NPROC, RLIMIT_STACK } from './limits.ts';
 import type { Limit } from './limits.ts';
 import type { Namespaces } from './namespaces.ts';
 import { CLONE_NEWIPC, CLONE_NEWNS, CLONE_NEWPID, CLONE_NEWUSER } from './namespaces.ts';
+import { UndoList } from './ipc/sem.ts';
 import { dropNamespaces, makeNamespaces, makeUserNamespace } from './nsproxy.ts';
 import { Pid } from './pid.ts';
 import type { PidNamespace } from './pid.ts';
@@ -262,6 +263,10 @@ export class Processes {
       if (!want(CLONE_VM)) child.rseq = { ...t.rseq };
       this.inheritScheduling(t, child);
       t.cgroup.add(child);
+      if (want(CLONE_SYSVSEM)) {
+        child.semUndo = t.semUndo ??= new UndoList();
+        child.semUndo.users++;
+      }
 
       if (want(CLONE_PARENT_SETTID)) t.mem.writeU32(r.parentTid, pid.in(t.pidRef.ns));
       if (want(CLONE_CHILD_SETTID)) {

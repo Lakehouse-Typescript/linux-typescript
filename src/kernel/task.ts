@@ -19,6 +19,7 @@ import type { Timer } from './services.ts';
 import { ALL_SIGNALS, PendingSignals, SI_KERNEL, SIG_DFL, SIGKILL, UNBLOCKABLE } from './signals.ts';
 import type { SigAction, SigInfo, SigSet } from './signals.ts';
 import type { Tracing } from './ptrace.ts';
+import type { UndoList } from './ipc/sem.ts';
 import type { SeccompState } from './seccomp.ts';
 import type { Terminal } from '../tty/terminal.ts';
 import type { Cgroup } from './cgroup.ts';
@@ -311,6 +312,8 @@ export class Task implements TaskContext, HeapItem, Waiter {
   dumpable = 1;
   tracing: Tracing | null = null;
   seccomp: SeccompState | null = null;
+  /** What semop(2) with SEM_UNDO takes back when the thread ends. */
+  semUndo: UndoList | null = null;
   rseq = { addr: 0, length: 0, signature: 0 };
   childSetTid = 0;
   /** Descriptor owners, keyrings and other optional state. */

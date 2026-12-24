@@ -25,11 +25,13 @@ const has = (flags: number, bit: number): boolean => Math.floor(flags / bit) % 2
 export function holdNamespaces(ns: Namespaces): Namespaces {
   ns.mount.hold();
   ns.net.hold();
+  ns.ipc.hold();
   return ns;
 }
 export function dropNamespaces(ns: Namespaces): void {
   ns.mount.drop();
   ns.net.drop();
+  ns.ipc.drop();
 }
 
 /** The namespaces of `t` with new ones where `flags` ask for them. `fs` is moved to the new mounts. The result is held once. */
@@ -75,7 +77,7 @@ export function makeNamespaces(t: Task, flags: number, cred: Cred, fs: FsContext
     mount,
     net,
     uts: want(CLONE_NEWUTS) ? new UtsNamespace(kernel.newInum(), userns, old.uts.hostname, old.uts.domainname) : old.uts,
-    ipc: want(CLONE_NEWIPC) ? new IpcNamespace(kernel.newInum(), userns) : old.ipc,
+    ipc: want(CLONE_NEWIPC) ? new IpcNamespace(kernel.newInum(), userns) : old.ipc.hold(),
     cgroup: want(CLONE_NEWCGROUP) ? new CgroupNamespace(kernel.newInum(), userns, t.cgroup) : old.cgroup,
     time,
     timeForChildren,
@@ -177,6 +179,7 @@ function enter(t: Task, list: AnyNamespace[]): void {
     }
   }
   t.cred = cred;
+  if (next.ipc !== t.ns.ipc) t.kernel.processes.onLeaveIpc?.(t);
   if (next !== t.ns) changeNamespaces(t, holdNamespaces(next));
   if (place) {
     t.fs.setRoot({ mount: place, dentry: place.root });

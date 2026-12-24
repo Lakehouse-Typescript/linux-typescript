@@ -19,6 +19,7 @@ import { FAULT_OOM, SIGBUS as FAULT_BUS } from '../mm/address-space.ts';
 import type { AddressSpace, Machine } from '../mm/address-space.ts';
 import { PhysMem } from '../mm/phys.ts';
 import type { CgroupTree } from './cgroup.ts';
+import type { MqFsType } from './ipc/mqueue.ts';
 import { Clock } from './clock.ts';
 import type { TimeSource } from './clock.ts';
 import type { UserNamespace } from './cred.ts';
@@ -97,6 +98,7 @@ export class Kernel implements KernelServices, Machine, CpuHost {
   devices!: Devices;
   futexes!: Futexes;
   cgroups!: CgroupTree;
+  messageQueues!: MqFsType;
   vdso!: Vdso;
   initUserns!: UserNamespace;
   initPidns!: PidNamespace;

@@ -1,4 +1,4 @@
-/** Boot a root filesystem archive: node tools/boot.ts [-i] [-t] [-v] [-m MB] rootfs.tar.gz program [arguments] */
+/** Boot a root filesystem archive: node tools/boot.ts [-i] [-t] [-v] [-m MB] rootfs.tar.gz[,more.tar] program [arguments] */
 import { readFileSync } from 'node:fs';
 import { gunzipSync } from 'node:zlib';
 import { nodeHost } from '../src/host/node.ts';
@@ -29,9 +29,11 @@ if (trace) {
     else process.stderr.write(`${t.pid} ${syscallName(nr)} = ${result}\n`);
   };
 }
-const file = readFileSync(image);
 const root = memoryRoot(kernel);
-unpackTar(image.endsWith('gz') ? gunzipSync(file) : file, root.root);
+for (const name of image.split(',')) {
+  const file = readFileSync(name);
+  unpackTar(name.endsWith('gz') ? gunzipSync(file) : file, root.root);
+}
 const tty = kernel.devices.console!;
 if (raw && process.stdin.isTTY) process.stdin.setRawMode(true);
 process.stdin.on('data', (b: Buffer) => {
