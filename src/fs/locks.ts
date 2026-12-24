@@ -11,6 +11,7 @@ import type { Blocking, Maybe } from '../kernel/wait.ts';
 import { writersOf } from './regular.ts';
 import { devMajor, devMinor, isReg, O_NONBLOCK } from './vfs.ts';
 import type { Inode, OpenFile } from './vfs.ts';
+import { ownerOfFile } from './mount.ts';
 
 export const F_RDLCK = 0;
 export const F_WRLCK = 1;
@@ -255,7 +256,7 @@ export class FileLocks {
     }
     if (type !== F_RDLCK && type !== F_WRLCK) fail(EINVAL);
     if (!isReg(inode.mode)) fail(EINVAL);
-    if (t.cred.fsuid !== inode.uid && !t.capable(CAP_LEASE)) fail(EACCES);
+    if (t.cred.fsuid !== ownerOfFile(file).uid && !t.capable(CAP_LEASE)) fail(EACCES);
     if (type === F_RDLCK && (file.writable || writersOf(inode) > 0)) fail(EAGAIN);
     if (type === F_WRLCK) {
       const own = file.writable ? 1 : 0;

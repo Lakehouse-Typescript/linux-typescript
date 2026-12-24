@@ -20,8 +20,9 @@ import { checkAcl } from './acl.ts';
 import type { DentryNode } from './dentry.ts';
 import { MS_NOEXEC, MS_NOSYMFOLLOW } from './mount.ts';
 import type { MountNode } from './mount.ts';
+import { isUnmapped } from './owner.ts';
 import { FS_IMMUTABLE_FL, isDir, isLink, isReg, S_ISVTX } from './vfs.ts';
-import type { Inode } from './vfs.ts';
+import type { Inode, Owner } from './vfs.ts';
 
 export const MAY_EXEC = 1;
 export const MAY_WRITE = 2;
@@ -46,29 +47,31 @@ export interface Place {
 
 export const samePlace = (a: Place, b: Place): boolean => a.dentry === b.dentry && a.mount === b.mount;
 
-/** Do the file's mode bits, ACL or the caller's capabilities allow `mask`? */
-export function permitted(task: Task, inode: Inode, mask: number): boolean {
-  return inode.permission(task, mask) ?? permittedFor(task.cred, inode, mask);
+/** Do the file's mode bits, ACL or the caller's capabilities allow `mask`? `owner` is who owns it as seen by the caller. */
+export function permitted(task: Task, inode: Inode, mask: number, owner: Owner = inode): boolean {
+  return inode.permission(task, mask) ?? permittedFor(task.cred, inode, mask, owner);
 }
+export const permittedAt = (task: Task, { mount, dentry }: Place, mask: number): boolean => permitted(task, dentry.inode, mask, mount.ownerOf(dentry.inode));
 /** The same for credentials that may differ from those of the running thread. */
-export function permittedFor(cred: Cred, inode: Inode, mask: number): boolean {
+export function permittedFor(cred: Cred, inode: Inode, mask: number, owner: Owner = inode): boolean {
   const { mode } = inode;
+  if (mask & MAY_WRITE && isUnmapped(owner)) return false;
   let bits: number;
-  if (cred.fsuid === inode.uid) {
+  if (cred.fsuid === owner.uid) {
     bits = (mode >>> 6) & 7;
   } else {
-    const acl = mode & 0o070 ? checkAcl(cred, inode, mask) : null;
+    const acl = mode & 0o070 ? checkAcl(cred, inode, mask, owner) : null;
     if (acl !== null) bits = acl ? 7 : 0;
-    else bits = cred.inGroup(inode.gid) ? (mode >>> 3) & 7 : mode & 7;
+    else bits = cred.inGroup(owner.gid) ? (mode >>> 3) & 7 : mode & 7;
   }
   if ((bits & mask) === mask) return true;
   if (isDir(mode)) {
-    if (!(mask & MAY_WRITE) && cred.capableOver(CAP_DAC_READ_SEARCH, inode)) return true;
-    return cred.capableOver(CAP_DAC_OVERRIDE, inode);
+    if (!(mask & MAY_WRITE) && cred.capableOver(CAP_DAC_READ_SEARCH, owner)) return true;
+    return cred.capableOver(CAP_DAC_OVERRIDE, owner);
   }
-  if (mask === MAY_READ && cred.capableOver(CAP_DAC_READ_SEARCH, inode)) return true;
+  if (mask === MAY_READ && cred.capableOver(CAP_DAC_READ_SEARCH, owner)) return true;
   // Root still needs one execute bit to run a file.
-  if (!(mask & MAY_EXEC) || (mode & 0o111) !== 0) return cred.capableOver(CAP_DAC_OVERRIDE, inode);
+  if (!(mask & MAY_EXEC) || (mode & 0o111) !== 0) return cred.capableOver(CAP_DAC_OVERRIDE, owner);
   return false;
 }
 
@@ -80,7 +83,7 @@ export function demand(task: Task, place: Place, mask: number): void {
   if (stored && place.mount.sb.readOnly) fail(EROFS);
   if (mask & MAY_WRITE && inode.attributes & FS_IMMUTABLE_FL) fail(EPERM);
   if (mask & MAY_EXEC && !isDir(inode.mode) && (place.mount.flags & MS_NOEXEC) !== 0) fail(EACCES);
-  if (!permitted(task, inode, mask)) fail(EACCES);
+  if (!permittedAt(task, place, mask)) fail(EACCES);
   if (stored && place.mount.readOnly) fail(EROFS);
 }
 
@@ -180,7 +183,7 @@ class Walker {
   private look(name: ByteString): DentryNode | null {
     const { inode } = this.at.dentry;
     if (!isDir(inode.mode)) fail(ENOTDIR);
-    if (!permitted(this.task, inode, MAY_EXEC)) fail(EACCES);
+    if (!permittedAt(this.task, this.at, MAY_EXEC)) fail(EACCES);
     if (name.length > inode.sb.nameMax) fail(ENAMETOOLONG);
     return this.at.dentry.child(name);
   }
@@ -217,7 +220,7 @@ class Walker {
     if (!last || !this.task.kernel.settings.protectedSymlinks) return;
     const dir = this.at.dentry.inode;
     if ((dir.mode & (S_ISVTX | 0o002)) !== (S_ISVTX | 0o002)) return;
-    if (link.uid === this.task.cred.fsuid || link.uid === dir.uid) return;
+    if (link.uid === dir.uid || this.at.mount.ownerOf(link).uid === this.task.cred.fsuid) return;
     fail(EACCES);
   }
 
@@ -239,7 +242,7 @@ class Walker {
         if (final && wantSlot) return { dir: this.at, name, special: true, mustBeDir: true, found: this.at.dentry };
         const { inode } = this.at.dentry;
         if (!isDir(inode.mode)) fail(ENOTDIR);
-        if (!permitted(this.task, inode, MAY_EXEC)) fail(EACCES);
+        if (!permittedAt(this.task, this.at, MAY_EXEC)) fail(EACCES);
         if (name === '..') this.up();
         continue;
       }
@@ -326,10 +329,11 @@ export function demandDirWrite(task: Task, dir: Place): void {
 }
 
 /** Sticky directories: only the owner of the file or the directory may remove a name. */
-export function mayRemove(task: Task, dir: Inode, victim: Inode): boolean {
+export function mayRemove(task: Task, dir: Inode, victim: Inode, mount: MountNode | null = null): boolean {
   if (!(dir.mode & S_ISVTX)) return true;
+  const owner = mount ? mount.ownerOf(victim) : victim;
   const { fsuid } = task.cred;
-  return victim.uid === fsuid || dir.uid === fsuid || task.capableOver(CAP_FOWNER, victim);
+  return owner.uid === fsuid || (mount ? mount.ownerOf(dir) : dir).uid === fsuid || task.capableOver(CAP_FOWNER, owner);
 }
 
 /** The text for a place as seen from `root`. Null when it cannot be reached from there. */

@@ -2,7 +2,8 @@
 import type { Cred } from '../kernel/cred.ts';
 import { EINVAL, ENODATA, EOPNOTSUPP, Errno, fail } from '../kernel/errno.ts';
 import { StructReader, StructWriter } from '../lib/struct.ts';
-import type { Inode } from './vfs.ts';
+import { SeenOwner } from './owner.ts';
+import type { Inode, Owner } from './vfs.ts';
 
 export const ACL_ACCESS = 'system.posix_acl_access';
 export const ACL_DEFAULT = 'system.posix_acl_default';
@@ -68,15 +69,16 @@ export function forgetAcl(inode: Inode): void {
 }
 
 /** Decide by the access list for someone who is not the owner. Null when the file has none. */
-export function checkAcl(cred: Cred, inode: Inode, mask: number): boolean | null {
+export function checkAcl(cred: Cred, inode: Inode, mask: number, owner: Owner): boolean | null {
   const acl = accessAcl(inode);
   if (!acl) return null;
+  const ids = owner instanceof SeenOwner ? owner.ids : null;
   const limit = acl.find((e) => e.tag === MASK)?.perm ?? 7;
-  const user = acl.find((e) => e.tag === USER && e.id === cred.fsuid);
+  const user = acl.find((e) => e.tag === USER && (ids ? ids.seenUid(e.id) : e.id) === cred.fsuid);
   if (user) return (user.perm & limit & mask) === mask;
   let member = false;
   for (const e of acl) {
-    if ((e.tag === GROUP_OBJ && cred.inGroup(inode.gid)) || (e.tag === GROUP && cred.inGroup(e.id))) {
+    if ((e.tag === GROUP_OBJ && cred.inGroup(owner.gid)) || (e.tag === GROUP && cred.inGroup(ids ? ids.seenGid(e.id) : e.id))) {
       member = true;
       if ((e.perm & limit & mask) === mask) return true;
     }

@@ -414,6 +414,8 @@ export interface FileSystemType {
   readonly nodev: boolean;
   /** May be mounted by root of a user namespace that is not the initial one. */
   readonly userMountable: boolean;
+  /** Its mounts can be ID-mapped, see mount_setattr(2). */
+  readonly idMappable?: boolean;
   mount(request: MountRequest): SuperBlock;
 }
 

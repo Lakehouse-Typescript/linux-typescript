@@ -27,6 +27,7 @@ import type { Blocking, Maybe } from '../wait.ts';
 import { checkFlags, MAX_RW, placeOf, readVecs } from './common.ts';
 import type { Table } from './common.ts';
 import { FS_APPEND_FL, FS_IMMUTABLE_FL } from '../../fs/vfs.ts';
+import { ownerOfFile } from '../../fs/mount.ts';
 
 const RWF_HIPRI = 1;
 const RWF_DSYNC = 2;
@@ -435,7 +436,7 @@ function fallocate(t: Task, fd: number, mode: number, offset: number, length: nu
     else if (mode & (FALLOC_FL_COLLAPSE_RANGE | FALLOC_FL_INSERT_RANGE)) pages.drop(Math.floor(offset / PAGE_SIZE));
   }
   inode.allocate(mode, offset, length);
-  t.kernel.files.beforeWrite(t, inode);
+  t.kernel.files.beforeWrite(t, inode, ownerOfFile(f));
   t.kernel.files.touchTimes(inode, true);
   t.kernel.filesystems.touched(f, true);
   return 0;
@@ -499,7 +500,7 @@ export const rwCalls: Table = {
     if (f.inode.attributes & FS_APPEND_FL) fail(EPERM);
     if (f.denied & FS_TRUNCATE) fail(EACCES);
     return guarded(t, f, false, size, 0, () => {
-      t.kernel.files.setSize(t, f.inode, size);
+      t.kernel.files.setSize(t, f.inode, size, ownerOfFile(f));
       if (f.path) t.kernel.files.notifier.event(placeOf(f).dentry, IN_MODIFY);
       return 0;
     });
@@ -556,7 +557,8 @@ export const rwCalls: Table = {
       t.mem.zero(out, 40);
       return 0;
     }
-    if (!f.writable && t.cred.fsuid !== f.inode.uid && !t.capableOver(CAP_FOWNER, f.inode) && !permitted(t, f.inode, MAY_WRITE)) fail(EPERM);
+    const owner = ownerOfFile(f);
+    if (!f.writable && t.cred.fsuid !== owner.uid && !t.capableOver(CAP_FOWNER, owner) && !permitted(t, f.inode, MAY_WRITE, owner)) fail(EPERM);
     const end = length === 0 ? Infinity : Math.ceil((offset + length) / PAGE_SIZE);
     let cached = 0;
     let dirty = 0;

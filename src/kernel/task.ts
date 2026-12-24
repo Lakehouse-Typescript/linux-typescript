@@ -4,7 +4,7 @@ import { PathRef } from '../fs/mount.ts';
 import { NsFile } from '../fs/nsfs.ts';
 import type { MountNode } from '../fs/mount.ts';
 import type { Place } from '../fs/walk.ts';
-import type { Inode } from '../fs/vfs.ts';
+import type { Inode, Owner } from '../fs/vfs.ts';
 import type { HeapItem } from '../lib/heap.ts';
 import { getI64, setU64 } from '../lib/struct.ts';
 import type { ProcessIdentity, TaskContext } from './context.ts';
@@ -446,8 +446,8 @@ export class Task implements TaskContext, HeapItem, Waiter {
     return this.cred.capable(cap, ns);
   }
   /** Capability over a file: its owner has to exist in the caller's user namespace. */
-  capableOver(cap: number, inode: Inode): boolean {
-    return this.cred.capableOver(cap, inode);
+  capableOver(cap: number, owner: Owner): boolean {
+    return this.cred.capableOver(cap, owner);
   }
   limit(resource: number): number {
     return this.process.limits[resource]!.soft;

@@ -118,7 +118,7 @@ function mark(t: Task, fd: number, flags: number, mask: number, dirfd: number, p
 
   const place = markAt(t, dirfd, path, flags);
   const inode = 'dentry' in place ? place.dentry.inode : place.inode;
-  if (!permitted(t, inode, MAY_READ)) fail(EACCES);
+  if (!permitted(t, inode, MAY_READ, 'dentry' in place ? place.mount.ownerOf(inode) : inode)) fail(EACCES);
   const onDir = isDir(inode.mode);
   if (questions && inode.sb.type.name === 'proc') fail(EINVAL);
   if (questions & FAN_PRE_ACCESS && !PROVIDABLE.has(inode.sb.type.name)) fail(EOPNOTSUPP);

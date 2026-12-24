@@ -1,5 +1,5 @@
 /** Calls that take a path: open(2), stat(2), rename(2), xattr(7) and the rest of section 2 about names. */
-import { MS_NOATIME, MS_NODEV, MS_NODIRATIME, MS_NOEXEC, MS_NOSUID, MS_NOSYMFOLLOW, MS_RELATIME, PathRef } from '../../fs/mount.ts';
+import { MS_NOATIME, MS_NODEV, MS_NODIRATIME, MS_NOEXEC, MS_NOSUID, MS_NOSYMFOLLOW, MS_RELATIME, ownerOfFile, PathRef } from '../../fs/mount.ts';
 import type { MountNode } from '../../fs/mount.ts';
 import { DentryNode } from '../../fs/dentry.ts';
 import { fileHandle, HANDLE_SIZE, HANDLE_TYPE } from '../../fs/handle.ts';
@@ -7,7 +7,7 @@ import type { TimeChange } from '../../fs/ops.ts';
 import {
   devMajor, devMinor, FS_APPEND_FL, FS_COMPR_FL, FS_IMMUTABLE_FL, FS_NODUMP_FL, isDir, isLink, O_CLOEXEC, O_CREAT, O_LARGEFILE, O_PATH, O_TMPFILE, O_TRUNC, S_IFBLK, S_IFMT,
 } from '../../fs/vfs.ts';
-import type { Inode, OpenFile, SuperBlock } from '../../fs/vfs.ts';
+import type { Inode, OpenFile, Owner, SuperBlock } from '../../fs/vfs.ts';
 import {
   demand, MAY_EXEC, PATH_MAX, pathString, permitted, RESOLVE_BENEATH, RESOLVE_CACHED, RESOLVE_IN_ROOT, walk,
 } from '../../fs/walk.ts';
@@ -63,10 +63,10 @@ function openat2(t: Task, dirfd: number, addr: number, how: number, size: number
 // stat
 // ---------------------------------------------------------------------------
 
-export function statBytes(t: Task, inode: Inode): Uint8Array {
+export function statBytes(t: Task, inode: Inode, owner: Owner): Uint8Array {
   const { userns } = t.cred;
   const w = new StructWriter(128);
-  w.u64(inode.sb.dev).u64(inode.ino).u32(inode.mode).u32(inode.nlink).u32(userns.showUid(inode.uid)).u32(userns.showGid(inode.gid));
+  w.u64(inode.sb.dev).u64(inode.ino).u32(inode.mode).u32(inode.nlink).u32(userns.showUid(owner.uid)).u32(userns.showGid(owner.gid));
   w.u64(inode.rdev).u64(0).u64(inode.size).u32(inode.sb.blockSize).u32(0).u64(inode.blocks);
   for (const time of [inode.atime, inode.mtime, inode.ctime]) {
     const seconds = floorDiv(time);
@@ -87,6 +87,7 @@ function statx(t: Task, dirfd: number, addr: number, flags: number, mask: number
   checkFlags(flags, AT_SYMLINK_NOFOLLOW | AT_NO_AUTOMOUNT | AT_EMPTY_PATH | 0x6000);
   const { inode, place } = inodeAt(t, dirfd, addr, flags);
   const { userns } = t.cred;
+  const owner = place ? place.mount.ownerOf(inode) : inode;
   const { sb } = inode;
   let have = STATX_BASIC | (sb.birthTimes ? STATX_BTIME : 0);
   const mount = place?.mount as MountNode | undefined;
@@ -102,7 +103,7 @@ function statx(t: Task, dirfd: number, addr: number, flags: number, mask: number
   const direct = (mask & STATX_DIOALIGN) !== 0 && (disk !== undefined || (inode.pages !== null && !inode.pages.permanent));
   if (direct) have |= STATX_DIOALIGN;
   const w = new StructWriter(256);
-  w.u32(have).u32(inode.sb.blockSize).u64(attributes).u32(inode.nlink).u32(userns.showUid(inode.uid)).u32(userns.showGid(inode.gid));
+  w.u32(have).u32(inode.sb.blockSize).u64(attributes).u32(inode.nlink).u32(userns.showUid(owner.uid)).u32(userns.showGid(owner.gid));
   w.u16(inode.mode).u16(0).u64(inode.ino).u64(inode.size).u64(inode.blocks).u64(sb.statxAttributes | 0x203000);
   for (const time of [inode.atime, sb.birthTimes ? inode.btime : 0n, inode.ctime, inode.mtime]) {
     const seconds = floorDiv(time);
@@ -331,11 +332,13 @@ export const pathCalls: Table = {
 
   newfstatat: (t, dirfd, path, out, flags) => {
     checkFlags(flags, AT_SYMLINK_NOFOLLOW | AT_NO_AUTOMOUNT | AT_EMPTY_PATH);
-    t.mem.write(out, statBytes(t, inodeAt(t, dirfd | 0, path, flags).inode));
+    const { inode, place } = inodeAt(t, dirfd | 0, path, flags);
+    t.mem.write(out, statBytes(t, inode, place ? place.mount.ownerOf(inode) : inode));
     return 0;
   },
   fstat: (t, fd, out) => {
-    t.mem.write(out, statBytes(t, t.files.get(fd | 0, true).inode));
+    const f = t.files.get(fd | 0, true);
+    t.mem.write(out, statBytes(t, f.inode, ownerOfFile(f)));
     return 0;
   },
   statx: (t, dirfd, path, flags, mask, out) => statx(t, dirfd | 0, path, flags, mask, out),

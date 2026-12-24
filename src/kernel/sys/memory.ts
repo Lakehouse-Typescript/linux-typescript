@@ -1,6 +1,6 @@
 /** Memory mappings: mmap(2) and what changes them afterwards. */
 import { PAGE_SIZE, TASK_SIZE } from '../../cpu/layout.ts';
-import { MS_NOEXEC } from '../../fs/mount.ts';
+import { MS_NOEXEC, ownerOfFile } from '../../fs/mount.ts';
 import type { PageCache } from '../../fs/pagecache.ts';
 import { F_SEAL_FUTURE_WRITE, F_SEAL_WRITE, MemInode, FALLOC_FL_KEEP_SIZE, FALLOC_FL_PUNCH_HOLE } from '../../fs/tmpfs.ts';
 import { FS_APPEND_FL } from '../../fs/vfs.ts';
@@ -400,7 +400,7 @@ function adviseOne(t: Task, space: AddressSpace, v: Vma, from: number, to: numbe
     case MADV.COLD:
     case MADV.PAGEOUT:
       if (v.locked) fail(EINVAL);
-      if (advice === MADV.PAGEOUT && v.pages && !v.pages.permanent && permitted(t, v.pages.inode, MAY_WRITE)) {
+      if (advice === MADV.PAGEOUT && v.pages && !v.pages.permanent && permitted(t, v.pages.inode, MAY_WRITE, v.file ? ownerOfFile(v.file) : undefined)) {
         v.pages.writeOut(v.objectPage(from), v.objectPage(to));
         space.discard(from, to);
       }

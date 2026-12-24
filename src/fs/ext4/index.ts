@@ -14,6 +14,7 @@ export function ext4FileSystem(kernel: KernelServices, name: 'ext4' | 'ext3' | '
     name,
     nodev: false,
     userMountable: false,
+    idMappable: true,
     mount: (request) => new Ext4Super(kernel, type, request),
   };
   return type;

@@ -7,8 +7,9 @@ import { POLLERR, POLLPRI, WaitQueue } from '../kernel/wait.ts';
 import { EBUSY, EINVAL, ELOOP, ENOENT, ENOSPC, ENOTDIR, fail } from '../kernel/errno.ts';
 import type { ByteString } from '../lib/bytes.ts';
 import { DentryNode } from './dentry.ts';
+import { IdMapping, SeenOwner } from './owner.ts';
 import { isDir } from './vfs.ts';
-import type { Mount, Path, SuperBlock } from './vfs.ts';
+import type { Inode, Mount, Owner, Path, SuperBlock } from './vfs.ts';
 
 // Flags of a single mount, with the values of mount(2).
 export const MS_RDONLY = 1;
@@ -77,8 +78,8 @@ export class MountNode implements Mount {
   writers = 0;
   /** umount2(MNT_EXPIRE) saw it unused. */
   expiring = false;
-  /** Ids translated by an idmapped mount, see mount_setattr(2). */
-  idmap: UserNamespace | null = null;
+  /** Set for ID-mapped mounts, see mount_setattr(2). */
+  ids: IdMapping | null = null;
   private pins = 0;
   private dead = false;
 
@@ -93,6 +94,23 @@ export class MountNode implements Mount {
 
   get readOnly(): boolean {
     return (this.flags & MS_RDONLY) !== 0 || this.sb.readOnly;
+  }
+
+  /** Owner and group of a file as seen through this mount. */
+  ownerOf(inode: Inode): Owner {
+    return this.ids ? new SeenOwner(this.ids, inode) : inode;
+  }
+  mapIds(ns: UserNamespace): void {
+    this.ids = new IdMapping(ns, this.sb.userns);
+  }
+  /** What a file stores when its owner becomes `uid`. -1 if there is no such owner in the filesystem. */
+  storedUid(uid: number): number {
+    if (this.ids) return this.ids.storedUid(uid);
+    return this.sb.userns && this.sb.userns.uidFromHost(uid) < 0 ? -1 : uid;
+  }
+  storedGid(gid: number): number {
+    if (this.ids) return this.ids.storedGid(gid);
+    return this.sb.userns && this.sb.userns.gidFromHost(gid) < 0 ? -1 : gid;
   }
 
   /** An open file or working directory uses this mount. */
@@ -171,7 +189,7 @@ export class MountNode implements Mount {
     if (this.master) m.setMaster(this.master);
     m.lockedFlags = this.lockedFlags;
     m.locked = this.locked;
-    m.idmap = this.idmap;
+    m.ids = this.ids;
     m.source = this.source;
     return m;
   }
@@ -424,6 +442,9 @@ export function setPropagation(m: MountNode, type: number, recursive: boolean): 
 }
 
 /** A path that keeps its mount and name in use until it is released. */
+/** Owner of an open file, as seen through the mount it was opened on. */
+export const ownerOfFile = (f: { inode: Inode; path: Path | null }): Owner => (f.path ? (f.path.mount as MountNode).ownerOf(f.inode) : f.inode);
+
 export class PathRef implements Path {
   readonly mount: MountNode;
   readonly dentry: DentryNode;

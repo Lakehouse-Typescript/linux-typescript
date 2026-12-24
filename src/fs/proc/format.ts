@@ -17,7 +17,7 @@ const mountOptions = (m: MountNode): string =>
   names(m.flags, [
     [MS_NOSUID, 'nosuid'], [MS_NODEV, 'nodev'], [MS_NOEXEC, 'noexec'], [MS_NOATIME, 'noatime'], [MS_NODIRATIME, 'nodiratime'], [MS_RELATIME, 'relatime'],
     [MS_NOSYMFOLLOW, 'nosymfollow'],
-  ]) + (m.idmap ? ',idmapped' : '');
+  ]) + (m.ids ? ',idmapped' : '');
 const syncOptions = (sb: SuperBlock): string =>
   names(sb.syncFlags, [[MS_SYNCHRONOUS, 'sync'], [MS_DIRSYNC, 'dirsync'], [MS_MANDLOCK, 'mand'], [MS_LAZYTIME, 'lazytime']]);
 

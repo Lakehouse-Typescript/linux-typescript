@@ -97,7 +97,7 @@ function attributes(m: MountNode): number {
   if (flags & MS_NOATIME) a |= 0x10;
   else if (!(flags & MS_RELATIME)) a |= 0x20;
   if (flags & MS_NODIRATIME) a |= 0x80;
-  if (m.idmap) a |= 0x100000;
+  if (m.ids) a |= 0x100000;
   if (flags & MS_NOSYMFOLLOW) a |= 0x200000;
   return a;
 }
@@ -144,9 +144,9 @@ function statmount(t: Task, request: number, buf: number, size: number, flags: n
   const list = text(OPT_ARRAY, () => each.join('\0'));
   const source = text(SB_SOURCE, () => m.source);
   const maps = (bit: number, ranges: (u: UserNamespace) => readonly IdRange[], show: (host: number) => number): [number, number] => {
-    if (!(want & bit) || !m.idmap) return [0, 0];
+    if (!(want & bit) || !m.ids) return [0, 0];
     mask |= bit;
-    return idMap(strings, ranges(m.idmap), show);
+    return idMap(strings, ranges(m.ids.map), show);
   };
   const { userns } = t.cred;
   const uids = maps(MNT_UIDMAP, (u) => u.uidMap, (id) => userns.uidFromHost(id));

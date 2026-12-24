@@ -11,7 +11,7 @@ import {
   FS_APPEND_FL, isDir, isReg, O_APPEND, O_ASYNC, O_CLOEXEC, O_DIRECT, O_NOATIME, O_NONBLOCK, O_PATH, O_RDWR, SEEK_CUR, SEEK_END, SEEK_SET,
 } from '../../fs/vfs.ts';
 import type { OpenFile } from '../../fs/vfs.ts';
-import { permitted, MAY_READ } from '../../fs/walk.ts';
+import { MAY_READ, permittedAt } from '../../fs/walk.ts';
 import type { Place } from '../../fs/walk.ts';
 import { toBytes } from '../../lib/bytes.ts';
 import { StructReader, StructWriter } from '../../lib/struct.ts';
@@ -35,6 +35,7 @@ import { changeAttributes, hasAttributes, readAttributes } from './attributes.ts
 import { optionalDeadline, pathArg, readMask, readTime, timeBytes, useMask } from './common.ts';
 import type { Table } from './common.ts';
 import { walk } from '../../fs/walk.ts';
+import { ownerOfFile } from '../../fs/mount.ts';
 
 // ---------------------------------------------------------------------------
 // Signals instead of polling, see F_SETOWN in fcntl(2)
@@ -181,7 +182,7 @@ const SETTABLE = O_APPEND | O_NONBLOCK | O_ASYNC | O_DIRECT | O_NOATIME;
 
 function setStatus(t: Task, f: OpenFile, fd: number, flags: number): number {
   if (f.flags & O_APPEND && !(flags & O_APPEND) && f.inode.attributes & FS_APPEND_FL) fail(EPERM);
-  if (flags & O_NOATIME && !(f.flags & O_NOATIME) && t.cred.fsuid !== f.inode.uid && !t.capableOver(CAP_FOWNER, f.inode)) fail(EPERM);
+  if (flags & O_NOATIME && !(f.flags & O_NOATIME) && t.cred.fsuid !== ownerOfFile(f).uid && !t.capableOver(CAP_FOWNER, ownerOfFile(f))) fail(EPERM);
   if (flags & O_DIRECT && !(f instanceof RegularFile) && !(f instanceof PipeFile)) fail(EINVAL);
   if ((flags ^ f.flags) & O_ASYNC) {
     if (f.pollQueues(t).length > 0) setAsync(t, f, fd, (flags & O_ASYNC) !== 0);
@@ -790,7 +791,7 @@ export const fdCalls: Table = {
     const place = walk(t, pathArg(t, path), { follow: !(mask & IN_DONT_FOLLOW) });
     const { inode } = place.dentry;
     if (mask & IN_ONLYDIR && !isDir(inode.mode)) fail(ENOTDIR);
-    if (!permitted(t, inode, MAY_READ)) fail(EACCES);
+    if (!permittedAt(t, place, MAY_READ)) fail(EACCES);
     return f.addWatch(inode, mask);
   },
   inotify_rm_watch: (t, fd, wd) => {

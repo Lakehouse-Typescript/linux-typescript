@@ -1,7 +1,7 @@
 /** Helpers that many system calls share. */
 import type { Place, WalkOptions } from '../../fs/walk.ts';
 import { PATH_MAX, walk } from '../../fs/walk.ts';
-import type { Inode, OpenFile } from '../../fs/vfs.ts';
+import type { Inode, OpenFile, Owner } from '../../fs/vfs.ts';
 import type { ByteString } from '../../lib/bytes.ts';
 import { StructReader, StructWriter } from '../../lib/struct.ts';
 import { EFAULT, EINVAL, ENOENT, ENOTDIR, fail } from '../errno.ts';
@@ -29,7 +29,15 @@ export function placeOf(f: OpenFile): Place {
   return (f.path as Place | null) ?? fail(ENOTDIR);
 }
 
-const nowhere = { flags: 0, readOnly: false };
+const nowhere = {
+  flags: 0,
+  readOnly: false,
+  ids: null,
+  sb: { userns: null },
+  ownerOf: (inode: Inode): Owner => inode,
+  storedUid: (id: number): number => id,
+  storedGid: (id: number): number => id,
+};
 /** Same for calls that also work on pipes, sockets and memfds, which have no name. */
 export function filePlace(f: OpenFile): Place {
   return (f.path as Place | null) ?? ({ mount: nowhere, dentry: { inode: f.inode, name: '', parent: null } } as unknown as Place);

@@ -8,7 +8,7 @@ import { SIGXFSZ } from '../kernel/signals.ts';
 import type { Task } from '../kernel/task.ts';
 import type { Maybe } from '../kernel/wait.ts';
 import type { ByteString } from '../lib/bytes.ts';
-import { MS_SYNCHRONOUS } from './mount.ts';
+import { MS_SYNCHRONOUS, ownerOfFile } from './mount.ts';
 import type { PathRef } from './mount.ts';
 import {
   O_APPEND,
@@ -169,7 +169,7 @@ export class RegularFile extends OpenFile {
     }
     if (room <= 0) fail(EFBIG);
     const target = buf.left > room ? new Limited(buf, room) : buf;
-    (task as Task).kernel.files.beforeWrite(task as Task, inode);
+    (task as Task).kernel.files.beforeWrite(task as Task, inode, ownerOfFile(this));
     const n = writePages(inode, target, at);
     if (n > 0) {
       inode.mtime = inode.ctime = task.kernel.realtime();

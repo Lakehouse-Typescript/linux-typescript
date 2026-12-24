@@ -2,7 +2,7 @@
 import { PAGE_SIZE, TASK_SIZE } from '../cpu/layout.ts';
 import { MS_NOEXEC, MS_NOSUID } from '../fs/mount.ts';
 import type { PathRef } from '../fs/mount.ts';
-import { demand, MAY_EXEC, MAY_READ, pathString, permitted, walk } from '../fs/walk.ts';
+import { demand, MAY_EXEC, MAY_READ, pathString, permittedAt, walk } from '../fs/walk.ts';
 import type { Place } from '../fs/walk.ts';
 import { isDir, isReg, O_CLOEXEC, S_ISGID, S_ISUID } from '../fs/vfs.ts';
 import type { Inode, OpenFile } from '../fs/vfs.ts';
@@ -12,7 +12,7 @@ import { AddressSpace, pageDown, pageUp } from '../mm/address-space.ts';
 import { PROT_EXEC, PROT_READ, PROT_WRITE } from '../mm/vma.ts';
 import { CAPS_ALL, CAPS_NONE } from './cred.ts';
 import type { CapSet, Cred } from './cred.ts';
-import { E2BIG, EACCES, ELIBBAD, ELOOP, ENODATA, ENOENT, ENOEXEC, ENOMEM, ENOTDIR, EOPNOTSUPP, Errno, fail } from './errno.ts';
+import { E2BIG, EACCES, ELIBBAD, ELOOP, ENOENT, ENOEXEC, ENOMEM, Errno, fail } from './errno.ts';
 import { ET_DYN, ET_EXEC, parseElf, PF_R, PF_W, PF_X, PT_GNU_STACK, PT_INTERP, PT_LOAD, PT_PHDR } from './elf.ts';
 import type { ElfHeader } from './elf.ts';
 import { RLIMIT_NOFILE, RLIMIT_STACK } from './limits.ts';
@@ -20,6 +20,7 @@ import { SI_KERNEL, SIG_DFL, SIG_IGN, SIGKILL } from './signals.ts';
 import { SignalHandlers } from './task.ts';
 import type { Task } from './task.ts';
 import type { Blocking } from './wait.ts';
+import { readFileCaps } from '../fs/filecaps.ts';
 
 /** Longest single argument, and all of them together, see execve(2). */
 const MAX_ARG = 131072;
@@ -250,16 +251,17 @@ export class Exec {
     const { inode, place } = program;
     let { euid, egid } = old;
     const mayGain = !(place.mount.flags & MS_NOSUID) && !t.noNewPrivs && place.mount.namespace?.userns !== undefined && old.userns.isDescendantOf(place.mount.sb.userns ?? t.kernel.initUserns);
-    const mapped = old.userns.uidFromHost(inode.uid) >= 0 && old.userns.gidFromHost(inode.gid) >= 0;
+    const owner = place.mount.ownerOf(inode);
+    const mapped = old.userns.uidFromHost(owner.uid) >= 0 && old.userns.gidFromHost(owner.gid) >= 0;
     const traced = t.tracing !== null && !t.tracing.mayGainPrivileges(t);
     if (mayGain && mapped && !traced) {
-      if (inode.mode & S_ISUID) euid = inode.uid;
-      if ((inode.mode & (S_ISGID | 0o010)) === (S_ISGID | 0o010)) egid = inode.gid;
+      if (inode.mode & S_ISUID) euid = owner.uid;
+      if ((inode.mode & (S_ISGID | 0o010)) === (S_ISGID | 0o010)) egid = owner.gid;
     }
     const changedId = euid !== old.euid || egid !== old.egid || euid !== old.uid || egid !== old.gid;
     const root = old.userns.uidToHost(0);
     const noRoot = (old.securebits & 1) !== 0;
-    let fileCaps = mayGain && !traced ? readFileCaps(inode, old) : null;
+    let fileCaps = mayGain && !traced ? readFileCaps(inode, place.mount, old) : null;
     let filePermitted: CapSet = fileCaps?.permitted ?? CAPS_NONE;
     let fileInheritable: CapSet = fileCaps?.inheritable ?? CAPS_NONE;
     let fileEffective = fileCaps?.effective ?? false;
@@ -514,7 +516,7 @@ export class Exec {
     t.altStack = { sp: 0, size: 0, flags: 2 };
     if (cred.secure || cred.euid !== t.cred.euid || cred.egid !== t.cred.egid) t.parentDeathSignal = 0;
     const { secure, ...plain } = cred;
-    const readable = permitted(t, program.inode, MAY_READ);
+    const readable = permittedAt(t, program.place, MAY_READ);
     space.dumpable = secure || !readable ? kernel.settings.suidDumpable : 1;
     t.cred = t.cred.with(plain);
     t.keepCaps = false;
@@ -547,33 +549,4 @@ function imageSpan(elf: ElfHeader): number {
   if (loads.length === 0) fail(ELIBBAD);
   const last = loads[loads.length - 1]!;
   return pageUp(last.vaddr + last.memSize) - pageDown(loads[0]!.vaddr);
-}
-
-/** The security.capability attribute, see capabilities(7), "File capability extended attribute versioning". */
-export function readFileCaps(inode: Inode, cred: Cred): { permitted: CapSet; inheritable: CapSet; effective: boolean } | null {
-  let raw: Uint8Array;
-  try {
-    raw = inode.getXattr('security.capability');
-  } catch (e) {
-    if (e instanceof Errno && (e.errno === ENODATA || e.errno === EOPNOTSUPP || e.errno === ENOTDIR)) return null;
-    throw e;
-  }
-  if (raw.length < 12) return null;
-  const r = new StructReader(raw);
-  const magic = r.u32();
-  const revision = magic >>> 24;
-  let permittedSet = BigInt(r.u32());
-  let inheritable = BigInt(r.u32());
-  if (revision >= 2 && raw.length >= 20) {
-    permittedSet |= BigInt(r.u32()) << 32n;
-    inheritable |= BigInt(r.u32()) << 32n;
-  }
-  if (revision === 3 && raw.length >= 24) {
-    // Only counts in namespaces whose root is this user.
-    const root = r.u32();
-    let ns: Cred['userns'] | null = cred.userns;
-    while (ns && ns.uidToHost(0) !== root) ns = ns.parent;
-    if (!ns) return null;
-  }
-  return { permitted: permittedSet & CAPS_ALL, inheritable: inheritable & CAPS_ALL, effective: (magic & 1) !== 0 };
 }

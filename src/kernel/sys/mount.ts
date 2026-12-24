@@ -23,6 +23,7 @@ import type { IoBuf } from '../iobuf.ts';
 import type { Task } from '../task.ts';
 import { AT_EMPTY_PATH, AT_FDCWD, AT_NO_AUTOMOUNT, AT_SYMLINK_NOFOLLOW, pathArg, placeAt, readGrowing } from './common.ts';
 import type { Table } from './common.ts';
+import { CAP_SYS_ADMIN } from '../cred.ts';
 
 const PROPAGATION = MS_SHARED | MS_SLAVE | MS_PRIVATE | MS_UNBINDABLE;
 const SYNC_FLAGS = MS_SYNCHRONOUS | MS_DIRSYNC | MS_MANDLOCK | MS_LAZYTIME;
@@ -546,6 +547,7 @@ function readAttributeChange(t: Task, attrAt: number, size: number): AttributeCh
     const f = t.files.get(usernsFd);
     idmap = f instanceof NsFile && f.target.kind === 'user' ? f.target.ns : fail(EINVAL);
     if (idmap === t.kernel.initUserns) fail(EPERM);
+    if (idmap.uidMap.length === 0 || idmap.gidMap.length === 0) fail(EINVAL);
   }
   return { set, clear, propagation, idmap };
 }
@@ -567,13 +569,16 @@ function changeMount(t: Task, place: Place, recursive: boolean, change: Attribut
     checkLockedFlags(m, next[i]!);
     if (next[i]! & MS_RDONLY && !(m.flags & MS_RDONLY) && m.writers > 0) fail(EBUSY);
     if (idmap) {
-      if (m.idmap) fail(EPERM);
-      if (!m.namespace?.detached || m.sb.userns !== null) fail(EINVAL);
+      if (m.ids) fail(EPERM);
+      if (idmap === m.sb.userns || !m.sb.type.idMappable) fail(EINVAL);
+      if (!t.capable(CAP_SYS_ADMIN, m.sb.userns ?? undefined)) fail(EPERM);
+      if (!m.namespace?.detached) fail(EINVAL);
+      if (m.writers > 0) fail(EBUSY);
     }
   });
   targets.forEach((m, i) => {
     m.flags = next[i]!;
-    if (idmap) m.idmap = idmap;
+    if (idmap) m.mapIds(idmap);
     if (propagation) setPropagation(m, propagation, false);
   });
   place.mount.namespace?.changed();

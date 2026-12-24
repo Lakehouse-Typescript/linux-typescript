@@ -178,9 +178,10 @@ export class Cred {
   }
 
   /** Over a file: its owner has to exist in this user namespace. */
-  capableOver(cap: number, inode: { uid: number; gid: number }): boolean {
+  capableOver(cap: number, owner: { uid: number; gid: number }): boolean {
     const { userns } = this;
-    if (userns.parent && (userns.uidFromHost(inode.uid) < 0 || userns.gidFromHost(inode.gid) < 0)) return false;
+    if (owner.uid < 0 || owner.gid < 0) return false;
+    if (userns.parent && (userns.uidFromHost(owner.uid) < 0 || userns.gidFromHost(owner.gid) < 0)) return false;
     return this.capable(cap, userns);
   }
 

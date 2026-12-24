@@ -455,10 +455,12 @@ export class TmpFsType implements FileSystemType {
   readonly name: string;
   readonly nodev = true;
   readonly userMountable = true;
+  readonly idMappable: boolean;
   private readonly kernel: KernelServices;
   constructor(kernel: KernelServices, name = 'tmpfs') {
     this.kernel = kernel;
     this.name = name;
+    this.idMappable = name === 'tmpfs';
   }
   mount(r: MountRequest): MemFs {
     const { userns } = r.task.cred;
