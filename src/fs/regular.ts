@@ -142,21 +142,21 @@ export class RegularFile extends OpenFile {
   }
 
   override read(task: TaskContext, buf: IoBuf, at: number): Maybe<number> {
-    if (this.flags & O_DIRECT) this.checkDirect(buf.left, at);
+    if (this.flags & O_DIRECT && at < this.inode.size) this.checkDirect(buf, at);
     const n = at >= this.inode.size ? 0 : readPages(this.inode, buf, at);
     // Reading at the end of the file counts as well.
     if (!(this.flags & O_NOATIME) && this.path) (task as Task).touchAtime(this.path as PathRef);
     return n;
   }
-  private checkDirect(length: number, at: number): void {
+  private checkDirect(buf: IoBuf, at: number): void {
     if (this.inode.pages!.permanent) return;
-    if (length % 512 !== 0 || at % 512 !== 0) fail(EINVAL);
+    if (at % 512 !== 0 || !buf.aligned(512)) fail(EINVAL);
   }
 
   override write(task: TaskContext, buf: IoBuf, at: number): Maybe<number> {
     const { inode } = this;
     if (this.flags & O_APPEND) at = inode.size;
-    if (this.flags & O_DIRECT) this.checkDirect(buf.left, at);
+    if (this.flags & O_DIRECT) this.checkDirect(buf, at);
     if (buf.left === 0) return 0;
     let room = inode.sb.maxFileSize - at;
     const limit = task.limit(RLIMIT_FSIZE);
@@ -249,6 +249,9 @@ export class Limited implements IoBuf {
     const out = this.inner.takeAll(Math.min(n, this.left));
     this.left -= out.length;
     return out;
+  }
+  aligned(n: number): boolean {
+    return this.left % n === 0 && this.inner.aligned(n);
   }
 }
 

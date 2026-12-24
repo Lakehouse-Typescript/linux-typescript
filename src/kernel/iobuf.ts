@@ -44,6 +44,10 @@ export abstract class IoBuf {
   abstract take(dst: Uint8Array): number;
   /** Skip bytes without looking at them. */
   abstract skip(n: number): void;
+  /** Whether every piece begins and ends at a multiple of n, which direct I/O asks for. */
+  aligned(n: number): boolean {
+    return this.left % n === 0;
+  }
   /** Same as put with n zero bytes. */
   putZeros(n: number): number {
     let done = 0;
@@ -118,6 +122,9 @@ export class UserBuf extends IoBuf {
   }
   override get left(): number {
     return this.rest;
+  }
+  override aligned(n: number): boolean {
+    return this.vecs.every((v) => v.length === 0 || (v.addr % n === 0 && v.length % n === 0));
   }
   /** Step over finished and empty pieces. */
   private settle(): void {
