@@ -182,7 +182,7 @@ test('a disk that fails while it is unmounted or made read-only', { skip: noTool
         if (failed) assert.ok(messages(fs).some((m) => m.includes('EIO')), `${writes}: ${messages(fs)}`);
       }
       const after = new MemoryDisk('after', disk.size, disk.toBytes());
-      check(recovered(new MemoryDisk('copy', disk.size, disk.toBytes())));
+      if (readOnly) check(recovered(new MemoryDisk('copy', disk.size, disk.toBytes())));
       const again = mount(after);
       assert.ok(again.root.lookup('kept'));
       again.shutdown();

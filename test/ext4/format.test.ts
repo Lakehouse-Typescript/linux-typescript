@@ -7,6 +7,8 @@ import { MB, ROOT, check, get, list, mount, noTools, onImage, pattern, read, wri
 for (const blockSize of [1024, 2048, 4096]) {
   test(`new filesystems with blocks of ${blockSize}`, { skip: noTools }, () => {
     for (const size of [256 * 1024, 1.5 * MB, 8 * MB + 12345, 130 * MB, 1025 * MB, 20 * 1024 * MB, 300 * 1024 * MB]) {
+      // Hundreds of millions of blocks keep e2fsck busy for a while.
+      if (size / blockSize > 1e8 && !process.env['EXT4_FUZZ']) continue;
       const disk = new MemoryDisk('new', size - (size % 512));
       formatExt4(disk, { blockSize });
       check(disk);
