@@ -81,6 +81,8 @@ export interface FuzzOptions {
   memory?: number;
   /** Keep as little in memory as possible. */
   forgetful?: boolean;
+  /** Many small commits, some of them with next to nothing in them. */
+  hasty?: boolean;
   /** Called after every step. */
   after?: (fuzzer: Fuzzer) => void;
 }
@@ -201,12 +203,15 @@ export class Fuzzer {
     [0.3, 'burst', () => this.burst()],
     [0.3, 'purge', () => this.purge()],
   ];
-  private readonly total = this.operations.reduce((n, [w]) => n + w, 0);
+
+  private weight(weight: number, name: string): number {
+    return this.options.hasty && ['fsync', 'commit', 'attributes'].includes(name) ? weight * 20 : weight;
+  }
 
   step(): void {
-    let r = this.random.next() * this.total;
+    let r = this.random.next() * this.operations.reduce((n, [w, name]) => n + this.weight(w, name), 0);
     for (const [weight, name, run] of this.operations) {
-      r -= weight;
+      r -= this.weight(weight, name);
       if (r >= 0) continue;
       this.log.push(name);
       run();

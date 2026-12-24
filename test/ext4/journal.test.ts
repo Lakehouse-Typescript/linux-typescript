@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { writeFileSync } from 'node:fs';
 import { test } from 'node:test';
-import { EINVAL, EROFS, Errno } from '../../src/kernel/errno.ts';
+import { EINVAL, EIO, EROFS, Errno } from '../../src/kernel/errno.ts';
 import { MemoryDisk } from '../../src/fs/block.ts';
 import { MB, ROOT, check, contents, get, loadDisk, makeImage, messages, mount, noTools, pattern, read, recovered, run, saveDisk, tempFile, write } from './support.ts';
 
@@ -134,3 +134,61 @@ function mountAndLink(disk: MemoryDisk, target: string): void {
   fs.root.symlink('link', target, ROOT);
   fs.commit();
 }
+
+test('the disk can be mounted after every commit', { skip: noTools }, () => {
+  const disk = makeImage(4 * MB, ['-t', 'ext4', '-b', '1024', '-J', 'size=1']);
+  const fs = mount(disk);
+  const file = fs.root.create('file', 0o100644, ROOT, 0);
+  // Commits that leave all counters alone, until the journal was emptied a few times.
+  for (let i = 0; i < 150; i++) {
+    file.setAttributes({ mode: 0o600 | (i % 2) });
+    fs.sync();
+    // Without recovery, which could hide what is wrong.
+    mount(disk, { readOnly: true, options: 'noload' }).shutdown();
+  }
+  fs.shutdown();
+  check(disk);
+});
+
+test('a disk that fails while it is unmounted or made read-only', { skip: noTools }, () => {
+  const image = makeImage(4 * MB, ['-t', 'ext4', '-b', '1024', '-J', 'size=1']).toBytes();
+  for (const readOnly of [true, false]) {
+    for (let writes = 0; writes < 12; writes++) {
+      const disk = new MemoryDisk('failing', image.length, image);
+      const fs = mount(disk);
+      fs.root.create('kept', 0o100644, ROOT, 0);
+      fs.sync();
+      fs.root.create('new', 0o100644, ROOT, 0);
+      const { write } = disk;
+      let left = writes;
+      disk.write = (offset, data) => {
+        if (left-- === 0) throw new Errno(EIO);
+        write.call(disk, offset, data);
+      };
+      let failed = false;
+      if (readOnly) {
+        try {
+          fs.remount(true, '');
+        } catch (e) {
+          failed = true;
+          assert.equal((e as Errno).errno, EIO);
+          // Nothing may go to a journal that was closed already.
+          assert.throws(() => fs.root.create('late', 0o100644, ROOT, 0), { errno: EROFS });
+          fs.sync();
+        }
+      } else {
+        fs.shutdown();
+        failed = left < 0;
+        if (failed) assert.ok(messages(fs).some((m) => m.includes('EIO')), `${writes}: ${messages(fs)}`);
+      }
+      const after = new MemoryDisk('after', disk.size, disk.toBytes());
+      check(recovered(new MemoryDisk('copy', disk.size, disk.toBytes())));
+      const again = mount(after);
+      assert.ok(again.root.lookup('kept'));
+      again.shutdown();
+      check(after);
+      if (!failed) break;
+      assert.notEqual(writes, 11, 'too few rounds');
+    }
+  }
+});

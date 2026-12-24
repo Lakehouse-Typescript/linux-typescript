@@ -1,4 +1,5 @@
 /** Helpers for the ext4 tests: images made by e2fsprogs, and files used the way the common code does. */
+import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { closeSync, ftruncateSync, mkdtempSync, openSync, readFileSync, readSync, rmSync, statSync, writeFileSync, writeSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -7,7 +8,9 @@ import { MemoryDisk } from '../../src/fs/block.ts';
 import type { BlockDevice } from '../../src/fs/block.ts';
 import type { Ext4Super } from '../../src/fs/ext4/filesystem.ts';
 import type { Ext4Inode } from '../../src/fs/ext4/inode.ts';
+import { crc32c } from '../../src/fs/ext4/crc.ts';
 import { ext4FileSystem } from '../../src/fs/ext4/index.ts';
+import type { Journal } from '../../src/fs/ext4/journal.ts';
 import { isDir } from '../../src/fs/vfs.ts';
 import { Errno } from '../../src/kernel/errno.ts';
 import type { Inode } from '../../src/fs/vfs.ts';
@@ -126,6 +129,29 @@ export function dump(disk: BlockDevice, path: string): Buffer {
   return content;
 }
 
+/**
+ * Whatever goes to its place must have been in the journal with exactly this
+ * content. Otherwise a crash at the wrong time leaves what nothing can repair.
+ */
+function watchJournal(fs: Ext4Super): void {
+  const { store } = fs;
+  const { journal } = fs as unknown as { journal: Journal | null };
+  if (!journal) return;
+  const committed = new Map<number, number>();
+  const { commit } = journal;
+  journal.commit = (blocks, revoked, time) => {
+    commit.call(journal, blocks, revoked, time);
+    for (const nr of revoked) committed.delete(nr);
+    for (const b of blocks) committed.set(b.nr, crc32c(0, b.data));
+  };
+  const { writeHome } = store;
+  store.writeHome = (blocks) => {
+    const list = [...blocks];
+    for (const b of list) assert.equal(crc32c(0, b.data), committed.get(b.nr), `block ${b.nr} changed after its commit`);
+    writeHome.call(store, list);
+  };
+}
+
 export interface MountOptions {
   options?: string;
   readOnly?: boolean;
@@ -140,6 +166,7 @@ export function mount(disk: BlockDevice, o: MountOptions = {}): Ext4Super {
     task: new FakeTask(kernel), source: '/dev/test', readOnly: o.readOnly ?? false, options: o.options ?? '', blockDevice: () => disk,
   }) as Ext4Super;
   fs.root.pin();
+  watchJournal(fs);
   // What the kernel does when memory runs out.
   kernel.phys.reclaim ??= () => {
     let freed = 0;

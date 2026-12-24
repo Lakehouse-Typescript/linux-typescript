@@ -358,17 +358,23 @@ export class Ext4Super extends SuperBlock {
     }
     this.commit();
     if (this.store.frozen) return;
-    this.checkpoint(false);
-    this.journal?.close();
-    this.disk.flush();
-    const v = this.superBlock.view;
-    const at = this.superAt;
-    if (this.journal) this.setBits(SB.incompat, INCOMPAT.RECOVER, false);
-    if (this.orphans.empty) this.setRoCompat(RO_COMPAT.ORPHAN_PRESENT, false);
-    if (!this.errors) v.setUint16(at + SB.state, v.getUint16(at + SB.state, true) | STATE_CLEAN, true);
-    this.fillSuper();
-    this.writeSuperNow();
-    this.guard?.release(this.kernel.realtime());
+    try {
+      this.checkpoint(false);
+      this.journal?.close();
+      this.disk.flush();
+      const v = this.superBlock.view;
+      const at = this.superAt;
+      if (this.journal) this.setBits(SB.incompat, INCOMPAT.RECOVER, false);
+      if (this.orphans.empty) this.setRoCompat(RO_COMPAT.ORPHAN_PRESENT, false);
+      if (!this.errors) v.setUint16(at + SB.state, v.getUint16(at + SB.state, true) | STATE_CLEAN, true);
+      this.fillSuper();
+      this.writeSuperNow();
+      this.guard?.release(this.kernel.realtime());
+    } catch (e) {
+      // There is no way back to a journal that is half closed.
+      if (e instanceof Errno) this.freeze(`could not finish writing (${e.name}), nothing is written any more`);
+      throw e;
+    }
     this.guard = null;
     this.readOnly = true;
   }
@@ -420,14 +426,25 @@ export class Ext4Super extends SuperBlock {
     this.roCompat |= bits;
   }
 
-  /** Counters and features. Returns true if anything changed. */
-  private fillSuper(): boolean {
+  private get freeBlocks(): number {
+    return this.groups.freeClusters * this.blocksPerCluster;
+  }
+
+  /** Is there anything that `fillSuper` has to bring up to date? The times alone are not worth a write. */
+  private get superIsOld(): boolean {
+    return this.superPair(SB.freeBlocksLo, SB.freeBlocksHi) !== this.freeBlocks || this.superU32(SB.freeInodes) !== this.groups.freeInodes ||
+      this.superU32(SB.compat) !== this.compat >>> 0 || this.superU32(SB.roCompat) !== this.roCompat >>> 0 || this.errors !== null;
+  }
+
+  /**
+   * Counters and features. The superblock has to be written after this: an
+   * earlier version can still be on its way to its place, and must not go
+   * there with new content and an old checksum.
+   */
+  private fillSuper(): void {
     const v = this.superBlock.view;
     const at = this.superAt;
-    const free = this.groups.freeClusters * this.blocksPerCluster;
-    const same =
-      this.superPair(SB.freeBlocksLo, SB.freeBlocksHi) === free && this.superU32(SB.freeInodes) === this.groups.freeInodes &&
-      this.superU32(SB.compat) === this.compat >>> 0 && this.superU32(SB.roCompat) === this.roCompat >>> 0 && !this.errors;
+    const free = this.freeBlocks;
     v.setUint32(at + SB.freeBlocksLo, free, true);
     if (this.wide) v.setUint32(at + SB.freeBlocksHi, Math.floor(free / 2 ** 32), true);
     v.setUint32(at + SB.freeInodes, this.groups.freeInodes, true);
@@ -440,7 +457,6 @@ export class Ext4Super extends SuperBlock {
     this.countedBytes += kbytes * 1024;
     v.setBigUint64(at + SB.kbytesWritten, v.getBigUint64(at + SB.kbytesWritten, true) + BigInt(kbytes), true);
     if (this.errors) this.fillErrors(this.errors);
-    return !same;
   }
 
   private fillErrors(e: { count: number; first: string; last: string; time: bigint }): void {
@@ -544,7 +560,10 @@ export class Ext4Super extends SuperBlock {
       disk.flush();
       return;
     }
-    if (this.fillSuper()) store.put(this.superBlock);
+    if (this.superIsOld) {
+      this.fillSuper();
+      store.put(this.superBlock);
+    }
     const list = [...store.changed.values()].sort((a, b) => a.order - b.order || a.nr - b.nr);
     for (const block of list) block.seal?.(block);
     if (journal) {

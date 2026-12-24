@@ -81,7 +81,7 @@ export function crashTest(flavour: string, seed: number, steps: number, chance: 
   const random = new Random(seed * 7919);
   const image = FLAVOURS[flavour]!();
   const disk = new CrashDisk(image, 1024);
-  const f = new Fuzzer(disk, seed, { steps, maxFile: 300_000, burst: 60, mountOptions, forgetful: seed % 2 === 0 });
+  const f = new Fuzzer(disk, seed, { steps, maxFile: 300_000, burst: 60, mountOptions, forgetful: seed % 2 === 0, hasty: seed % 3 !== 0 });
   /** What has to be there after a crash, unless it was changed again. */
   let promised = new Map<string, Safe>();
   let crashed: { disk: MemoryDisk; promised: Map<string, Safe> }[] = [];
