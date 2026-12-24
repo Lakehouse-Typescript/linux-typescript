@@ -153,7 +153,7 @@ export function shmat(t: Task, id: number, addr: number, flags: number): number 
     if (!(flags & SHM_REMAP) && !space.isFree(addr, addr + length)) fail(EINVAL);
   }
   if (space.totalPages * PAGE_SIZE + length > t.limit(RLIMIT_AS)) fail(ENOMEM);
-  if (space.vmas.length >= t.kernel.settings.maxMapCount) fail(ENOMEM);
+  if (space.vmas.length > t.kernel.settings.maxMapCount) fail(ENOMEM);
   space.map({ start: addr, length, prot, maxProt: readOnly ? PROT_READ | PROT_EXEC : 7, shared: true, pages: seg.file.inode.pages, file: seg.file, segment: seg });
   return addr;
 }

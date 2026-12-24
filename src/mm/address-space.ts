@@ -77,6 +77,8 @@ export interface Machine {
    * PageNeeded when that is null.
    */
   readonly patience: { readonly late: LateStore[] | null } | null;
+  /** About how many mappings a program may have. */
+  readonly settings: { readonly maxMapCount: number };
 }
 
 export interface MapRequest {
@@ -105,6 +107,8 @@ export class AddressSpace implements UserMemory {
   /** Sorted by address, never overlapping. */
   vmas: Vma[] = [];
   private lastHit: Vma | null = null;
+  /** There is no gap from `from` up to `base`, where the search for free addresses begins. */
+  private full = { base: 0, from: 0 };
   /** Pages that madvise(MADV_GUARD_INSTALL) made off limits, whatever the mapping allows. */
   guards: PageSet | null = null;
   /** Pages that a watcher declared broken, and those it write protected. */
@@ -353,8 +357,8 @@ export class AddressSpace implements UserMemory {
   }
 
   private remove(vma: Vma): void {
-    const i = this.vmas.indexOf(vma);
-    this.vmas.splice(i, 1);
+    this.vmas.splice(this.position(vma.start), 1);
+    this.full.from = Math.max(this.full.from, Math.min(this.full.base, vma.end));
     if (this.lastHit === vma) this.lastHit = null;
     this.account(vma, -1);
     vma.detach();
@@ -387,11 +391,18 @@ export class AddressSpace implements UserMemory {
     this.insert(upper);
   }
 
+  /** Fails when there is no room for `more` mappings in addition. */
+  private demandRoom(more: number): void {
+    if (this.vmas.length + more > this.machine.settings.maxMapCount) fail(ENOMEM);
+  }
+
   /** Make sure mapping borders exist at both ends, and return the mappings in between. */
-  private carve(start: number, end: number): Vma[] {
+  private carve(start: number, end: number, limited = true): Vma[] {
     for (const edge of [start, end]) {
       const v = this.vmas[this.position(edge)];
-      if (v && v.start < edge && v.end > edge) this.split(v, edge);
+      if (!v || v.start >= edge || v.end <= edge) continue;
+      if (limited) this.demandRoom(1);
+      this.split(v, edge);
     }
     return this.overlapping(start, end);
   }
@@ -407,6 +418,7 @@ export class AddressSpace implements UserMemory {
         this.remove(b);
         this.account(a, -1);
         a.end = stop;
+        a.origin ??= b.origin;
         this.account(a, 1);
       } else {
         i++;
@@ -416,14 +428,19 @@ export class AddressSpace implements UserMemory {
 
   /** The highest free range of this length below mmapBase, or above it if there is none. */
   findFree(length: number, align = PAGE_SIZE, limit = this.mmapBase, floor = 0x10000): number {
-    let top = limit;
-    for (let i = this.position(limit - 1); i >= 0; i--) {
+    const usual = limit === this.mmapBase;
+    if (usual && this.full.base !== limit) this.full = { base: limit, from: limit };
+    let top = usual ? this.full.from : limit;
+    let dense = usual;
+    for (let i = this.position(top - 1); i >= 0; i--) {
       const v = this.vmas[i];
       if (v !== undefined) {
         if (v.end <= top) {
           const at = Math.floor((top - length) / align) * align;
           if (at >= v.end) return at;
         }
+        dense &&= v.end >= top && !v.growsDown;
+        if (dense) this.full.from = Math.min(top, v.start);
         // Leave room for a stack to grow.
         top = Math.min(top, v.growsDown ? v.start - STACK_GUARD : v.start);
       }
@@ -467,7 +484,10 @@ export class AddressSpace implements UserMemory {
   }
 
   unmap(start: number, end: number): void {
-    const list = this.carve(start, end);
+    const first = this.vmas[this.position(start)];
+    // Cutting a hole into a mapping makes one more of them.
+    if (first && first.start < start && first.end > end) this.demandRoom(1);
+    const list = this.carve(start, end, false);
     if (list.length === 0) return;
     if (list.some((v) => v.sealed)) fail(EPERM);
     for (const v of list) {
@@ -578,6 +598,8 @@ export class AddressSpace implements UserMemory {
       }
       if (!mayMove) fail(ENOMEM);
     }
+    // Moving can need three more on the way.
+    this.demandRoom(4);
     if (v.accounted && !this.machine.mayCommit(newLength / PAGE_SIZE, this)) fail(ENOMEM);
     const at = target ?? this.findFree(newLength);
     if (target !== null) this.unmap(at, at + newLength);
@@ -589,6 +611,7 @@ export class AddressSpace implements UserMemory {
     const moved = source!.slice(old, old + oldLength);
     moved.start = at;
     moved.end = at + newLength;
+    if (moved.origin !== null && moved.pages === null) moved.moved += at - old;
     const { watcher } = moved;
     if (watcher && !watcher.hearsMoves) {
       moved.watcher = null;
@@ -778,6 +801,7 @@ export class AddressSpace implements UserMemory {
       this.setEntry(this.makeEntry(page), page, ((this.machine.zeroFrame << PAGE_SHIFT) | this.placed(vma, page, false, protect) | PTE_ZERO) >>> 0);
       return;
     }
+    this.noteWrite(vma);
     const frame = phys.alloc(false);
     phys.u8.set(content, frame * PAGE_SIZE);
     this.fill(this.makeEntry(page), page, frame, this.placed(vma, page, true, protect) | PTE_DIRTY);
@@ -899,6 +923,7 @@ export class AddressSpace implements UserMemory {
     }
     const base = AddressSpace.readable(vma.prot) | PTE_ACCESSED;
     const { phys } = this;
+    if (write) this.noteWrite(vma);
     if (vma.pages === null) {
       if (write) this.fill(i, page, phys.alloc(), base | PTE_WRITE | PTE_DIRTY);
       else this.setEntry(i, page, ((this.machine.zeroFrame << PAGE_SHIFT) | base | PTE_ZERO) >>> 0);
@@ -927,6 +952,12 @@ export class AddressSpace implements UserMemory {
     phys.get(frame);
     this.fill(i, page, frame, base | kind | (direct ? PTE_WRITE : 0) | (write ? PTE_DIRTY : 0));
     if (!write && !(vma.watched & (WATCH_WRITES | WATCH_MINOR))) this.mapAround(vma, page, base | kind | (direct ? PTE_WRITE : 0));
+  }
+
+  private noteWrite(vma: Vma): void {
+    if (vma.origin !== null || vma.shared) return;
+    const i = this.position(vma.start);
+    vma.noteWrite(this.vmas[i - 1], this.vmas[i + 1]);
   }
 
   private fill(index: number, va: number, frame: number, bits: number): void {
@@ -982,6 +1013,7 @@ export class AddressSpace implements UserMemory {
       this.setEntry(index, page, e | PTE_WRITE | PTE_DIRTY | PTE_ACCESSED);
       return;
     }
+    this.noteWrite(vma);
     const zero = (e & PTE_ZERO) !== 0;
     const copy = phys.alloc(zero);
     if (!zero) phys.u8.copyWithin(copy * PAGE_SIZE, frame * PAGE_SIZE, (frame + 1) * PAGE_SIZE);
@@ -1031,6 +1063,10 @@ export class AddressSpace implements UserMemory {
         if (v.dontFork) continue;
         const copy = v.slice(v.start, v.end, child);
         copy.locked = copy.lockOnFault = false;
+        if (v.origin !== null) {
+          copy.origin = {};
+          copy.inherited = true;
+        }
         if (v.watcher) {
           if (!watchers.has(v.watcher)) watchers.set(v.watcher, v.watcher.forChild(child));
           copy.watcher = watchers.get(v.watcher)!;

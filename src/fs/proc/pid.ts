@@ -13,6 +13,7 @@ import { Scheduler } from '../../kernel/scheduler.ts';
 import { SIG_DFL, SIG_IGN, sigBit } from '../../kernel/signals.ts';
 import type { SigSet } from '../../kernel/signals.ts';
 import { SCHED_DEADLINE } from '../../kernel/task.ts';
+import { policyOf } from '../../kernel/mempolicy.ts';
 import type { Process, Task } from '../../kernel/task.ts';
 import { ProcessTimers } from '../../kernel/timers.ts';
 import type { Maybe } from '../../kernel/wait.ts';
@@ -22,7 +23,7 @@ import { StructReader, StructWriter } from '../../lib/struct.ts';
 import type { AddressSpace } from '../../mm/address-space.ts';
 import { PROT_EXEC, PROT_READ, PROT_WRITE } from '../../mm/vma.ts';
 import { WATCH_MINOR, WATCH_MISSING, WATCH_WRITES } from '../../mm/watch.ts';
-import type { Vma } from '../../mm/vma.ts';
+import type { MemoryPolicy, Vma } from '../../mm/vma.ts';
 import type { MountNode } from '../mount.ts';
 import { NS_NAMES, namespaceOf, nsTitle } from '../nsfs.ts';
 import { readPages, RegularFile } from '../regular.ts';
@@ -439,6 +440,33 @@ function countPages(space: AddressSpace, v: Vma): Counters {
 }
 const counterLines = (c: Counters): string => COUNTERS.map((n) => `${`${n}:`.padEnd(16)}${String(Math.floor(c[n])).padStart(8)} kB\n`).join('');
 
+const POLICIES = ['default', 'prefer', 'bind', 'interleave', 'local', 'prefer (many)', 'weighted interleave'];
+const POLICY_FLAGS = [[0x8000, '=static'], [0x4000, '=relative'], [0x2000, '=balancing']] as const;
+/** A line of /proc/PID/numa_maps, see numa(7). */
+function nodeLine(space: AddressSpace, v: Vma, reader: Task, usual: MemoryPolicy): string {
+  const { mode, nodes } = v.policy ?? usual;
+  const flags = POLICY_FLAGS.filter(([bit]) => mode & bit).map(([, name]) => name).join('');
+  const words = [hex(v.start), `${POLICIES[mode & 7]}${flags}${nodes ? ':0' : ''}`];
+  const name = vmaTitle(space, v, reader.fs.root);
+  if (v.file) words.push(`file=${name.replace(/[ \t\\]/g, (c) => `\\${c.charCodeAt(0).toString(8).padStart(3, '0')}`)}`);
+  else if (name === '[heap]' || name === '[stack]') words.push(name.slice(1, -1));
+  let [pages, anon, dirty, most] = [0, 0, 0, 0];
+  for (let va = v.start; va < v.end; va += PAGE_SIZE) {
+    const page = space.inspect(va);
+    if (!page) continue;
+    pages++;
+    if (page.anon) anon++;
+    if (page.dirty) dirty++;
+    most = Math.max(most, page.uses);
+  }
+  if (anon) words.push(`anon=${anon}`);
+  if (dirty) words.push(`dirty=${dirty}`);
+  if (pages !== anon && pages !== dirty) words.push(`mapped=${pages}`);
+  if (most > 1) words.push(`mapmax=${most}`);
+  if (pages) words.push(`N0=${pages}`, 'kernelpagesize_kB=4');
+  return `${words.join(' ')}\n`;
+}
+
 function vmFlags(space: AddressSpace, v: Vma): string {
   const out: string[] = [];
   if (v.prot & PROT_READ) out.push('rd');
@@ -844,12 +872,7 @@ const PER_THREAD: Record<string, Maker> = {
   mounts: mountTable(0o444, mounts),
   net: (who) => who.fs.netDir(who),
   ns: (who) => new NsDir(who, 0o511),
-  numa_maps: memory(0o444, (who, t) =>
-    (who.space?.vmas ?? []).map((v) => {
-      const file = v.file ? ` file=${describeFile(v.file, t.fs.root)}` : '';
-      const pages = countPages(who.space!, v);
-      return `${hex(v.start)} default${file}${pages.Rss ? ` ${v.file ? 'mapped' : 'anon'}=${pages.Rss / 4} N0=${pages.Rss / 4} kernelpagesize_kB=4` : ''}\n`;
-    }).join('')),
+  numa_maps: memory(0o444, (who, t) => (who.space?.vmas ?? []).map((v) => nodeLine(who.space!, v, t, policyOf(who.task))).join('')),
   oom_adj: text(0o644, (who) => ({
     read: () => `${who.process.oomScoreAdj === 1000 ? 15 : Math.trunc((who.process.oomScoreAdj * 17) / 1000)}\n`,
     write: (t, v) => {

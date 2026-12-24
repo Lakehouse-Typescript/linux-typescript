@@ -9,6 +9,12 @@ export const PROT_WRITE = 2;
 export const PROT_EXEC = 4;
 export const PROT_ALL = 7;
 
+/** Where the pages should come from, see mbind(2). There is one node, so it is only kept to be shown. */
+export interface MemoryPolicy {
+  readonly mode: number;
+  readonly nodes: number;
+}
+
 /** One contiguous mapping with the same properties throughout. Addresses are page aligned. */
 export class Vma implements PageUser {
   readonly space: AddressSpace;
@@ -39,6 +45,16 @@ export class Vma implements PageUser {
   huge = 0;
   /** Label in /proc/PID/maps: [heap], [stack], [vdso] or [anon:NAME]. */
   label = '';
+  policy: MemoryPolicy | null = null;
+
+  // Private mappings get an identity with the first page that is written. Only
+  // mappings of the same origin, or without any, can become one.
+  origin: object | null = null;
+  /** The origin came with fork, and nothing new can join it. */
+  inherited = false;
+  /** How far memory without a file was moved after it was written, in bytes. */
+  moved = 0;
+
   /** Attached by shmat: tells the segment about attach and detach. */
   segment: { attach(space: AddressSpace): void; detach(space: AddressSpace): void } | null = null;
 
@@ -107,14 +123,27 @@ export class Vma implements PageUser {
     v.segment = this.segment;
     v.watcher = this.watcher;
     v.watched = this.watched;
+    v.policy = this.policy;
+    v.origin = this.origin;
+    v.inherited = this.inherited;
+    v.moved = this.moved;
     return v;
   }
 
   /** Whether `next`, which starts where this ends, could be the same mapping. */
   joins(next: Vma): boolean {
+    if (this.prot !== next.prot || !this.goesOnAs(next)) return false;
+    if (this.origin === null || next.origin === null) return !this.inherited && !next.inherited;
+    return this.origin === next.origin;
+  }
+
+  /** Whether `next` differs in nothing but access rights and origin. */
+  private goesOnAs(next: Vma): boolean {
     return (
       this.end === next.start &&
-      this.prot === next.prot &&
+      this.moved === next.moved &&
+      this.policy?.mode === next.policy?.mode &&
+      this.policy?.nodes === next.policy?.nodes &&
       this.maxProt === next.maxProt &&
       this.shared === next.shared &&
       this.pages === next.pages &&
@@ -136,5 +165,11 @@ export class Vma implements PageUser {
       this.segment === null &&
       next.segment === null
     );
+  }
+
+  /** A private page is about to be written. A neighbour that could be the same mapping shares its origin. */
+  noteWrite(before: Vma | undefined, after: Vma | undefined): void {
+    if (after && !after.inherited && after.origin && this.goesOnAs(after)) this.origin = after.origin;
+    else this.origin = before && !before.inherited && before.origin && before.goesOnAs(this) ? before.origin : {};
   }
 }

@@ -9,7 +9,7 @@ import { permitted, MAY_WRITE } from '../../fs/walk.ts';
 import { pageDown, pageUp } from '../../mm/address-space.ts';
 import type { AddressSpace } from '../../mm/address-space.ts';
 import { PROT_ALL, PROT_EXEC, PROT_READ, PROT_WRITE } from '../../mm/vma.ts';
-import type { Vma } from '../../mm/vma.ts';
+import type { MemoryPolicy, Vma } from '../../mm/vma.ts';
 import type { Segment } from '../ipc/shm.ts';
 import { CAP_IPC_LOCK, CAP_SYS_ADMIN, CAP_SYS_NICE, CAP_SYS_RAWIO } from '../cred.ts';
 import {
@@ -24,6 +24,7 @@ import type { Userfault } from '../userfaultfd.ts';
 import { settle } from '../wait.ts';
 import type { Blocking, Maybe } from '../wait.ts';
 import { checkFlags } from './common.ts';
+import { policyOf, setPolicy } from '../mempolicy.ts';
 import type { Table } from './common.ts';
 
 const MAP_SHARED = 1;
@@ -53,7 +54,7 @@ export const mayLock = (t: Task): boolean => t.limit(RLIMIT_MEMLOCK) > 0 || t.ca
 export function checkGrowth(t: Task, space: AddressSpace, pages: number, data: boolean): void {
   if ((space.totalPages + pages) * PAGE_SIZE > t.limit(RLIMIT_AS)) fail(ENOMEM);
   if (data && (space.dataPages + pages) * PAGE_SIZE > t.limit(RLIMIT_DATA)) fail(ENOMEM);
-  if (space.vmas.length >= t.kernel.settings.maxMapCount) fail(ENOMEM);
+  if (space.vmas.length > t.kernel.settings.maxMapCount) fail(ENOMEM);
 }
 
 function mmap(t: Task, addr: number, length: number, prot: number, flags: number, fd: number, offset: number): number {
@@ -476,11 +477,7 @@ export const memoryCalls: Table = {
   munmap: (t, addr, length) => {
     if (length <= 0 || addr % PAGE_SIZE !== 0) fail(EINVAL);
     const { start, end } = range(addr, length);
-    const space = t.space!;
-    const inside = space.overlapping(start, end);
-    // Cutting a hole into a mapping makes one more of them.
-    if (inside.length === 1 && inside[0]!.start < start && inside[0]!.end > end && space.vmas.length >= t.kernel.settings.maxMapCount) fail(ENOMEM);
-    space.unmap(start, end);
+    t.space!.unmap(start, end);
     return 0;
   },
   brk: (t, addr) => brk(t, addr),
@@ -569,30 +566,34 @@ export const memoryCalls: Table = {
     return 0;
   },
 
-  // Memory policies: there is one node, so every valid policy is already in effect.
+  // Memory policies: there is one node, so every valid policy is in effect anyway.
   mbind: (t, addr, length, mode, mask, maxNode, flags) => {
     checkFlags(flags, 7);
     if (addr % PAGE_SIZE !== 0) fail(EINVAL);
     if (flags & 4 && !t.capable(CAP_SYS_NICE)) fail(EPERM);
-    readPolicy(t, mode, mask, maxNode);
-    if (length > 0 && !t.space!.covers(addr, addr + pageUp(length))) fail(EFAULT);
+    const policy = readPolicy(t, mode, mask, maxNode);
+    if (length === 0) return 0;
+    const end = addr + pageUp(length);
+    if (!t.space!.covers(addr, end)) fail(EFAULT);
+    t.space!.update(addr, end, (v) => (v.policy = policy.mode === 0 ? null : policy));
     return 0;
   },
   set_mempolicy: (t, mode, mask, maxNode) => {
-    t.extra.set(policyKey, readPolicy(t, mode, mask, maxNode));
+    setPolicy(t, readPolicy(t, mode, mask, maxNode));
     return 0;
   },
   get_mempolicy: (t, mode, mask, maxNode, addr, flags) => {
     checkFlags(flags, 7);
-    const policy = (t.extra.get(policyKey) as Policy | undefined) ?? { mode: 0, nodes: 0 };
+    let policy = policyOf(t);
     if (flags & 4) {
       if (flags & 3) fail(EINVAL);
+      if (mode !== 0) t.mem.writeU32(mode, 0);
       if (mask !== 0) t.mem.writeU64(mask, 1);
       return 0;
     }
     if (flags & 2) {
-      if (!t.space!.find(addr)) fail(EFAULT);
-    } else if (addr !== 0) {
+      policy = (t.space!.find(addr) ?? fail(EFAULT)).policy ?? { mode: 0, nodes: 0 };
+    } else if (addr !== 0 || (flags & 1 && !interleaves(policy))) {
       fail(EINVAL);
     }
     if (mask !== 0 && maxNode < 1) fail(EINVAL);
@@ -625,11 +626,8 @@ export const memoryCalls: Table = {
   },
 };
 
-interface Policy {
-  mode: number;
-  nodes: number;
-}
-const policyKey = Symbol('mempolicy');
+const [PREFERRED, LOCAL] = [1, 4];
+const interleaves = (p: MemoryPolicy): boolean => [3, 6].includes(p.mode & ~0xe000);
 
 function readNodes(t: Task, mask: number, maxNode: number): number {
   if (mask === 0 || maxNode <= 1) return 0;
@@ -645,14 +643,14 @@ function readNodes(t: Task, mask: number, maxNode: number): number {
   if (first > 1) fail(EINVAL);
   return first;
 }
-function readPolicy(t: Task, mode: number, mask: number, maxNode: number): Policy {
+function readPolicy(t: Task, mode: number, mask: number, maxNode: number): MemoryPolicy {
   const flags = mode & 0xe000;
   const kind = mode & ~0xe000;
   if (kind < 0 || kind > 6 || (flags & 0xc000) === 0xc000) fail(EINVAL);
   const nodes = readNodes(t, mask, maxNode);
   // MPOL_DEFAULT and MPOL_LOCAL take no nodes, MPOL_PREFERRED may, the others need some.
   if ((kind === 0 || kind === 4) && nodes !== 0) fail(EINVAL);
-  if (kind !== 0 && kind !== 4 && kind !== 1 && nodes === 0) fail(EINVAL);
-  return { mode, nodes };
+  if (nodes === 0 && kind !== 0 && kind !== LOCAL && mode !== PREFERRED) fail(EINVAL);
+  return mode === PREFERRED && nodes === 0 ? { mode: LOCAL, nodes } : { mode, nodes };
 }
 
