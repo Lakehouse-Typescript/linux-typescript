@@ -598,8 +598,9 @@ export class Ext4Inode extends Inode implements WindowOwner {
         else if (run.unwritten) this.pending.add(pos, pos + n);
       }
       pos += n;
+      // With each part, because the next one may fail.
+      this.storedSize = Math.max(this.storedSize, Math.min(this.size, pos * size));
     }
-    this.storedSize = Math.max(this.storedSize, Math.min(this.size, offset + length));
     this.markDirty();
     if (this.pending.ranges.length > 1000) this.settle();
   }

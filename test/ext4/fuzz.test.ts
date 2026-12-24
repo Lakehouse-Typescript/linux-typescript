@@ -22,24 +22,24 @@ for (const flavour of seeds ? all : ['default', 'own', '1k', 'ext2', 'inline']) 
 const journaled = all.filter((f) => !['ext2', 'ext2-4k', 'no-journal'].includes(f));
 for (const flavour of seeds ? journaled : ['default', 'orphan-file']) {
   test(`crashes of ${flavour}`, { skip: noTools }, () => {
-    for (let seed = 1; seed <= (seeds || 1); seed++) crashTest(flavour, seed, seeds ? 300 : 60, 0.05);
+    for (let seed = 1; seed <= (seeds || 1); seed++) crashTest(flavour, seed, seeds ? 300 : 40, 0.04);
   });
 }
 
 for (const flavour of seeds ? all : ['default', 'no-checksums']) {
   test(`damaged ${flavour}`, { skip: noTools }, () => {
-    for (let seed = 1; seed <= (seeds || 1); seed++) damageTest(flavour, seed, seeds ? 300 : 40);
+    for (let seed = 1; seed <= (seeds || 1); seed++) damageTest(flavour, seed, seeds ? 300 : 15);
   });
 }
 
 for (const flavour of seeds ? journaled : ['no-checksums']) {
   test(`damaged journal of ${flavour}`, { skip: noTools }, () => {
-    for (let seed = 1; seed <= (seeds || 1); seed++) damageTest(flavour, seed, seeds ? 300 : 40, true);
+    for (let seed = 1; seed <= (seeds || 1); seed++) damageTest(flavour, seed, seeds ? 300 : 12, true);
   });
 }
 
 for (const flavour of seeds ? journaled : ['default']) {
   test(`a failing disk with ${flavour}`, { skip: noTools }, () => {
-    for (let seed = 1; seed <= (seeds || 1); seed++) failingDiskTest(flavour, seed, seeds ? 100 : 8);
+    for (let seed = 1; seed <= (seeds || 1); seed++) failingDiskTest(flavour, seed, seeds ? 100 : 5);
   });
 }

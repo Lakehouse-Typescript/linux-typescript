@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { MemoryDisk } from '../../src/fs/block.ts';
+import { EIO, fail } from '../../src/kernel/errno.ts';
 import type { Ext4Inode } from '../../src/fs/ext4/inode.ts';
 import type { Ext4Super } from '../../src/fs/ext4/filesystem.ts';
 import { MB, ROOT, check, debugfs, dump, fallocate, fsync, get, makeImage, messages, mount, noTools, pattern, read, truncate, write } from './support.ts';
@@ -214,4 +215,25 @@ test('fdatasync does not commit when only data changed', { skip: noTools }, () =
   write(file, 8192, pattern(100, 2));
   fsync(file, true);
   assert.equal(fs.transaction, before + 1);
+});
+
+test('a page of which only the first part could be written', { skip: noTools }, () => {
+  const disk = makeImage(16 * MB, ['-t', 'ext4', '-b', '1024']);
+  const fs = mount(disk);
+  const file = open(fs);
+  // The space for the page is in two pieces.
+  fallocate(file, 1, 33 * 1024, 1024);
+  assert.equal(write(file, 32 * 1024, pattern(4096, 1)), 4096);
+  const real = disk.write.bind(disk);
+  let writes = 0;
+  disk.write = (at, data) => (++writes === 2 ? fail(EIO) : real(at, data));
+  assert.throws(() => fsync(file), /EIO/);
+  disk.write = real;
+  assert.equal(writes, 2);
+  file.unpin();
+  fs.shutdown();
+  check(disk);
+  const again = get(mount(disk), 'file');
+  assert.deepEqual(read(again, 32 * 1024, 1024), pattern(4096, 1).slice(0, 1024));
+  assert.ok(read(again, 33 * 1024).every((b) => b === 0));
 });
