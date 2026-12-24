@@ -2,7 +2,6 @@
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { BootOptions, ImageConfig, Linux } from './api.ts';
-import { LinuxError } from './error.ts';
 import { SparseDisk } from './fs/sparse-disk.ts';
 import type { Disk } from './fs/sparse-disk.ts';
 import { NodeFile } from './host/disk-node.ts';
@@ -11,6 +10,7 @@ import { hostUser, NodeFolder } from './host/folder-node.ts';
 import { NodeNetwork } from './host/net-node.ts';
 import { nodeHost } from './host/node.ts';
 import { LinuxMachine } from './linux.ts';
+import { checkMachine } from './machine/limits.ts';
 import { Machine } from './machine/machine.ts';
 
 export * from './api.ts';
@@ -50,7 +50,8 @@ async function openImage(options: NodeBootOptions): Promise<Disk> {
 /** Start a machine. */
 export async function boot(options: NodeBootOptions = {}): Promise<Linux> {
   const hostname = options.hostname ?? 'linux-ts';
-  if (!/^[A-Za-z0-9][A-Za-z0-9.-]{0,62}$/.test(hostname)) throw new LinuxError('EINVAL', `"${hostname}" is no name for a machine`);
+  const memoryMB = options.memory ?? 512;
+  checkMachine(hostname, memoryMB);
   let disk: Disk;
   if (options.disk !== undefined) {
     const path = resolve(options.disk);
@@ -78,7 +79,7 @@ export async function boot(options: NodeBootOptions = {}): Promise<Linux> {
     host: nodeHost(options.onLog),
     disk,
     keep: options.disk !== undefined,
-    memoryMB: options.memory ?? 512,
+    memoryMB,
     hostname,
     network: network === false ? null : new NodeNetwork(),
     loopback: typeof network === 'object' && network.loopback === true,

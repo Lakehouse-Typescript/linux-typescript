@@ -52,10 +52,16 @@ export function checkPlatform(o: Options): void {
   if (platform !== undefined && platform !== 'linux/riscv64') throw new UsageError(`programs run on linux/riscv64, not on ${platform}`);
 }
 const optional = <T>(text: string | undefined, fn: (text: string) => T): T | undefined => (text === undefined ? undefined : fn(text));
+/** In bytes unless there is a unit, as elsewhere. */
+function memorySize(text: string): number {
+  const mb = Math.floor(parseSize(text, 1) / 2 ** 20);
+  if (mb < 4 || mb > 4096) throw new UsageError(`--memory takes 4m to 4g, and not ${text}${/^\d+$/.test(text) ? ' bytes' : ''}`);
+  return mb;
+}
 /** Those options of a machine that are the same in Node and on a page. */
 export const machineOptions = (o: Options): Pick<BootOptions, 'diskSize' | 'memory' | 'hostname' | 'env' | 'network'> => ({
   diskSize: optional(o.get('disk-size'), (s) => parseSize(s, 1)),
-  memory: optional(o.get('memory'), (s) => Math.floor(parseSize(s, 1) / 2 ** 20)),
+  memory: optional(o.get('memory'), memorySize),
   hostname: o.get('hostname'),
   env: environment(o),
   network: o.has('no-network') ? false : { loopback: o.has('host-access') },

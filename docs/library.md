@@ -18,7 +18,7 @@ const linux = await boot({
 | `image` | what to start from, `"alpine"` by default |
 | `disk` | keep all changes: the path of an ext4 disk image in Node, a name in the storage of the site in a browser. It is made from `image` the first time |
 | `diskSize` | size of a new disk in bytes, 16 GiB by default. It takes the room of its files |
-| `memory` | MiB, 512 by default |
+| `memory` | MiB from 4 to 4096, 512 by default |
 | `hostname`, `env` | name of the machine, environment of all programs |
 | `network` | `true`, `false`, or `{ loopback: true }` to let programs reach services of this computer as 10.0.2.2 |
 | `mounts` | directories of this computer, `[{ host: './site', guest: '/www', readOnly: true }]` (Node) |

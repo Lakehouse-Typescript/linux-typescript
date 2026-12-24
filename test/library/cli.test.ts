@@ -41,6 +41,7 @@ test('help and mistakes', () => {
   assert.match(linux(['--version']).out, /^linux-ts \d+\.\d+\.\d+\n$/);
   assert.equal(linux(['fly']).code, 2);
   assert.match(linux(['run', '--fly', 'alpine']).err, /no option --fly/);
+  assert.match(linux(['run', '-m', '512', 'alpine']).err, /4m to 4g, and not 512 bytes/);
 });
 
 test('a program in a pipe', options, () => {

@@ -4,6 +4,7 @@ import { LinuxError } from './error.ts';
 import { diskDirectory, fileNameOf } from './host/disk-browser.ts';
 import type { DiskOptions } from './host/open-browser.ts';
 import { LinuxMachine } from './linux.ts';
+import { checkMachine } from './machine/limits.ts';
 import { errorFrom, RemoteMachine } from './machine/remote.ts';
 import type { BootMessage, WorkerMessage } from './worker.ts';
 
@@ -45,7 +46,8 @@ function imageOf(image: string | URL | Uint8Array | Blob): DiskOptions['image'] 
 export async function boot(options: BrowserBootOptions = {}): Promise<Linux> {
   const { hostname = 'linux-ts', network = true, onProgress, onLog } = options;
   if (options.mounts?.length) throw new LinuxError('ENOTSUP', 'a page has no directories that it could share');
-  if (!/^[A-Za-z0-9][A-Za-z0-9.-]{0,62}$/.test(hostname)) throw new LinuxError('EINVAL', `"${hostname}" is no name for a machine`);
+  const memoryMB = options.memory ?? 512;
+  checkMachine(hostname, memoryMB);
   let server: string | null = null;
   if (options.server !== undefined) {
     const url = new URL(options.server, document.baseURI);
@@ -59,7 +61,7 @@ export async function boot(options: BrowserBootOptions = {}): Promise<Linux> {
   const { port1, port2 } = new MessageChannel();
   const message: BootMessage = {
     image: imageOf(options.image ?? 'alpine'), server, disk: options.disk ?? null, diskSize: options.diskSize ?? null,
-    port: port2, memoryMB: options.memory ?? 512, hostname, relay: network === false ? null : (relay?.replace(/^http/, 'ws') ?? null), loopback,
+    port: port2, memoryMB, hostname, relay: network === false ? null : (relay?.replace(/^http/, 'ws') ?? null), loopback,
     init: options.init ?? null, env: options.env ?? {},
   };
   let machine: RemoteMachine | null = null;
