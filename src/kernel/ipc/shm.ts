@@ -90,7 +90,7 @@ export class Segment extends IpcObject {
   /** IPC_RMID */
   condemn(): void {
     this.doomed = true;
-    this.key = 0;
+    this.ns.shm.hide(this);
     if (this.attaches === 0) this.destroy();
   }
   destroy(): void {
@@ -112,10 +112,10 @@ export function shmget(t: Task, key: number, size: number, flags: number): numbe
   return ns.shm.open(
     t, key, flags, ns.shmMni,
     () => {
-      if (size < 1 || size > ns.shmMax) fail(EINVAL);
-      if (flags & SHM_HUGETLB) fail(ENOMEM);
+      if (size < 1 || BigInt(size) > ns.shmMax) fail(EINVAL);
+      if (flags & SHM_HUGETLB) fail(EINVAL);
       const used = ns.shm.all().reduce((n, s) => n + s.pages, 0);
-      if (used + Math.ceil(size / PAGE_SIZE) > ns.shmAll) fail(ENOSPC);
+      if (BigInt(used + Math.ceil(size / PAGE_SIZE)) > ns.shmAll) fail(ENOSPC);
       if (ns.shm.size >= ns.shmMni) fail(ENOSPC);
       return new Segment(t, ns, key, size, flags);
     },
@@ -177,7 +177,7 @@ export function shmctl(t: Task, id: number, cmd: number, buf: number): number {
   if (id < 0) fail(EINVAL);
   switch (cmd) {
     case IPC_INFO:
-      t.mem.write(buf, new StructWriter(72).u64(big(ns.shmMax)).u64(1).u64(ns.shmMni).u64(ns.shmMni).u64(big(ns.shmAll)).bytes);
+      t.mem.write(buf, new StructWriter(72).u64(ns.shmMax).u64(1).u64(ns.shmMni).u64(ns.shmMni).u64(ns.shmAll).bytes);
       return ns.shm.highest;
     case SHM_INFO: {
       const all = ns.shm.all();

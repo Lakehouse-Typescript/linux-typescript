@@ -51,8 +51,7 @@ function* sleepFor(t: Task, clock: AnyClock, until: bigint, left: number): Block
 
 function nanosleep(t: Task, id: number, flags: number, request: number, left: number): Maybe<number> {
   const clock = clockArg(t, id);
-  if (id === CLOCK_THREAD_CPUTIME_ID) fail(EINVAL);
-  if (id === 4 || id === CLOCK_REALTIME_COARSE || id === CLOCK_MONOTONIC_COARSE) fail(EOPNOTSUPP);
+  if (id === CLOCK_THREAD_CPUTIME_ID || id === 4 || id === CLOCK_REALTIME_COARSE || id === CLOCK_MONOTONIC_COARSE) fail(EOPNOTSUPP);
   if ((id === CLOCK_REALTIME_ALARM || id === CLOCK_BOOTTIME_ALARM) && !t.capable(CAP_WAKE_ALARM)) fail(EPERM);
   const ns = readTime(t.mem, request);
   if (flags & TIMER_ABSTIME) {
@@ -180,8 +179,7 @@ export const timeCalls: Table = {
     return 0;
   },
   clock_settime: (t, id, value) => {
-    if (!clockArg(t, id | 0).settable) fail((id | 0) < 0 || id === 2 || id === 3 ? EPERM : EINVAL);
-    if ((id | 0) !== CLOCK_REALTIME) fail(EINVAL);
+    if (!clockArg(t, id | 0).settable || (id | 0) !== CLOCK_REALTIME) fail(EINVAL);
     const ns = readTime(t.mem, value);
     if (ns / NS > 8277292036n) fail(EINVAL);
     if (!t.capable(CAP_SYS_TIME)) fail(EPERM);

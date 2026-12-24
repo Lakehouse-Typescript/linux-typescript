@@ -1,9 +1,10 @@
 /** /proc/PID, see proc(5). */
 import { PAGE_SIZE } from '../../cpu/layout.ts';
 import { CAP_SYS_ADMIN, CAP_SYS_NICE, CAP_SYS_RESOURCE } from '../../kernel/cred.ts';
-import { EACCES, EINVAL, EIO, ENOENT, EPERM, ESRCH, fail } from '../../kernel/errno.ts';
+import { E2BIG, EACCES, EINVAL, EIO, ENAMETOOLONG, ENOENT, ENOTTY, EPERM, ESRCH, fail } from '../../kernel/errno.ts';
 import type { FdTable } from '../../kernel/files.ts';
 import { showMap, writeMap, writeSetgroups } from '../../kernel/idmap.ts';
+import { KernelBuf } from '../../kernel/iobuf.ts';
 import type { IoBuf } from '../../kernel/iobuf.ts';
 import { RLIMIT_RSS, RLIMIT_SIGPENDING } from '../../kernel/limits.ts';
 import type { Pid } from '../../kernel/pid.ts';
@@ -15,14 +16,15 @@ import { SCHED_DEADLINE } from '../../kernel/task.ts';
 import type { Process, Task } from '../../kernel/task.ts';
 import { ProcessTimers } from '../../kernel/timers.ts';
 import type { Maybe } from '../../kernel/wait.ts';
+import { toBytes } from '../../lib/bytes.ts';
 import type { ByteString } from '../../lib/bytes.ts';
-import { StructWriter } from '../../lib/struct.ts';
+import { StructReader, StructWriter } from '../../lib/struct.ts';
 import type { AddressSpace } from '../../mm/address-space.ts';
 import { PROT_EXEC, PROT_READ, PROT_WRITE } from '../../mm/vma.ts';
 import type { Vma } from '../../mm/vma.ts';
 import type { MountNode } from '../mount.ts';
 import { NS_NAMES, namespaceOf, nsTitle } from '../nsfs.ts';
-import { RegularFile } from '../regular.ts';
+import { readPages, RegularFile } from '../regular.ts';
 import { MemFs } from '../tmpfs.ts';
 import { devMajor, devMinor, dirType, O_CLOEXEC, OpenFile, SEEK_CUR, SEEK_SET } from '../vfs.ts';
 import type { DirEmit, Inode, Path } from '../vfs.ts';
@@ -337,6 +339,71 @@ function mapLine(space: AddressSpace, v: Vma, root: Place): string {
 }
 const maps = (space: AddressSpace, root: Place): string => space.vmas.map((v) => mapLine(space, v, root)).join('');
 
+/** The PROCMAP_QUERY ioctl: one mapping as a structure, without reading the whole list. */
+function queryMap(t: Task, space: AddressSpace, root: Place, arg: number): number {
+  const said = t.mem.readU64(arg);
+  if (said < 24) fail(EINVAL);
+  if (said > PAGE_SIZE) fail(E2BIG);
+  const raw = new Uint8Array(MAP_QUERY_SIZE);
+  raw.set(t.mem.read(arg, Math.min(said, MAP_QUERY_SIZE)));
+  if (said > MAP_QUERY_SIZE && t.mem.read(arg + MAP_QUERY_SIZE, said - MAP_QUERY_SIZE).some((b) => b !== 0)) fail(E2BIG);
+  const r = new StructReader(raw).at(8);
+  const flags = r.u64();
+  const addr = r.u64();
+  const nameSize = r.at(80).u32();
+  const idSize = r.u32();
+  const nameAt = r.u64();
+  const idAt = r.u64();
+  if (flags > 0x3f || (nameSize === 0) !== (nameAt === 0) || (idSize === 0) !== (idAt === 0)) fail(EINVAL);
+  const orNext = (flags & 0x10) !== 0;
+  const fits = (v: Vma): boolean => {
+    const have = (v.prot & 7) | (v.shared ? 8 : 0);
+    return (flags & 0xf & ~have) === 0 && (!(flags & 0x20) || v.file !== null);
+  };
+  let v = space.vmas.find((x) => x.end > addr);
+  if (v && !orNext && (v.start > addr || !fits(v))) v = undefined;
+  if (orNext) v = space.vmas.find((x) => x.end > addr && fits(x));
+  if (!v) return fail(ENOENT);
+  const id = idSize > 0 && v.file ? buildId(v.file.inode) : new Uint8Array(0);
+  if (id.length > idSize) fail(ENAMETOOLONG);
+  const title = nameSize > 0 ? vmaTitle(space, v, root) : '';
+  if (title !== '' && title.length + 1 > nameSize) fail(ENAMETOOLONG);
+  if (id.length > 0) t.mem.write(idAt, id);
+  if (title !== '') t.mem.write(nameAt, toBytes(`${title}\0`));
+  const inode = v.file?.inode;
+  const w = new StructWriter(MAP_QUERY_SIZE).u64(said).u64(flags).u64(addr).u64(v.start).u64(v.end);
+  w.u64((v.prot & 7) | (v.shared ? 8 : 0)).u64(PAGE_SIZE).u64(inode ? v.pageOffset * PAGE_SIZE : 0).u64(inode?.ino ?? 0);
+  w.u32(inode ? devMajor(inode.sb.dev) : 0).u32(inode ? devMinor(inode.sb.dev) : 0);
+  w.u32(title === '' ? 0 : title.length + 1).u32(id.length).u64(nameAt).u64(idAt);
+  t.mem.write(arg, w.bytes.subarray(0, Math.min(said, MAP_QUERY_SIZE)));
+  return 0;
+}
+const MAP_QUERY_SIZE = 104;
+
+/** The number that the linker gave a program, from its notes: see elf(5), NT_GNU_BUILD_ID. */
+function buildId(inode: Inode): Uint8Array {
+  const none = new Uint8Array(0);
+  if (!inode.pages) return none;
+  const buf = new KernelBuf(new Uint8Array(PAGE_SIZE));
+  const page = buf.bytes.subarray(0, readPages(inode, buf, 0));
+  if (page.length < 64 || page[0] !== 0x7f || page[1] !== 0x45 || page[2] !== 0x4c || page[3] !== 0x46 || page[4] !== 2) return none;
+  const r = new StructReader(page);
+  const at = r.at(32).u64();
+  const count = r.at(56).u16();
+  for (let i = 0; i < count && at + i * 56 + 56 <= page.length; i++) {
+    if (r.at(at + i * 56).u32() !== 4) continue;
+    let n = r.at(at + i * 56 + 8).u64();
+    const end = Math.min(page.length, n + r.at(at + i * 56 + 32).u64());
+    while (n + 12 <= end) {
+      const [nameLength, length, type] = [r.at(n).u32(), r.u32(), r.u32()];
+      const desc = n + 12 + Math.ceil(nameLength / 4) * 4;
+      if (type === 3 && nameLength === 4 && length <= 20 && desc + length <= end) return page.slice(desc, desc + length);
+      n = desc + Math.ceil(length / 4) * 4;
+    }
+  }
+  return none;
+}
+
 const COUNTERS = [
   'Rss', 'Pss', 'Pss_Dirty', 'Shared_Clean', 'Shared_Dirty', 'Private_Clean', 'Private_Dirty', 'Referenced', 'Anonymous', 'KSM', 'LazyFree', 'AnonHugePages',
   'ShmemPmdMapped', 'FilePmdMapped', 'Shared_Hugetlb', 'Private_Hugetlb', 'Swap', 'SwapPss', 'Locked',
@@ -361,7 +428,7 @@ function countPages(space: AddressSpace, v: Vma): Counters {
 }
 const counterLines = (c: Counters): string => COUNTERS.map((n) => `${`${n}:`.padEnd(16)}${String(Math.floor(c[n])).padStart(8)} kB\n`).join('');
 
-function vmFlags(v: Vma): string {
+function vmFlags(space: AddressSpace, v: Vma): string {
   const out: string[] = [];
   if (v.prot & PROT_READ) out.push('rd');
   if (v.prot & PROT_WRITE) out.push('wr');
@@ -381,7 +448,7 @@ function vmFlags(v: Vma): string {
   if (v.wipeOnFork) out.push('wf');
   if (v.huge > 0) out.push('hg');
   if (v.huge < 0) out.push('nh');
-  if (v.mergeable) out.push('mg');
+  if (space.guards?.some(v.start, v.end)) out.push('gu');
   if (v.sealed) out.push('sl');
   return `VmFlags: ${out.join(' ')} \n`;
 }
@@ -390,7 +457,7 @@ function smaps(space: AddressSpace, root: Place): string {
   for (const v of space.vmas) {
     out += mapLine(space, v, root);
     out += `Size:           ${String(kB(v.pageCount)).padStart(8)} kB\nKernelPageSize: ${'4'.padStart(8)} kB\nMMUPageSize:    ${'4'.padStart(8)} kB\n`;
-    out += `${counterLines(countPages(space, v))}THPeligible:           0\n${vmFlags(v)}`;
+    out += `${counterLines(countPages(space, v))}THPeligible:           0\n${vmFlags(space, v)}`;
   }
   return out;
 }
@@ -730,7 +797,14 @@ const PER_THREAD: Record<string, Maker> = {
   io: secret(0o400, (who) => io(who.process)),
   limits: text(0o644, (who) => ({ read: () => limits(who.process) })),
   loginuid: note(0o644, 'loginuid', '4294967295', (v) => String(parseNumber(v, 0, 0xffffffff))),
-  maps: secret(0o444, (who, t) => (who.space ? maps(who.space, t.fs.root) : '')),
+  maps: text(0o444, (who) => ({
+    open: (t) => who.inspect(t),
+    read: (t) => (who.space ? maps(who.space, t.fs.root) : ''),
+    ioctl: (t, request, arg) => {
+      if (request % 65536 !== 0x6611 || request >>> 30 !== 3) return fail(ENOTTY);
+      return queryMap(t, who.space ?? fail(ESRCH), t.fs.root, arg);
+    },
+  })),
   mem: (who) => new MemoryInode(who),
   mountinfo: mountTable(0o444, mountInfo),
   mounts: mountTable(0o444, mounts),
@@ -815,7 +889,7 @@ const PER_PROCESS: Record<string, Maker> = {
     },
     write: (t, v) => {
       if (t.process !== who.process && !t.capable(CAP_SYS_NICE, who.task.cred.userns)) fail(EPERM);
-      who.task.timerSlack = parseNumber(v, 0) || 50000;
+      who.task.timerSlack = parseNumber(v, 0) || who.task.defaultSlack;
     },
   })),
 };

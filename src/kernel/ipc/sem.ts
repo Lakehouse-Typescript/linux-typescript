@@ -5,7 +5,7 @@ import type { Pid } from '../pid.ts';
 import { deadlineAfter, readTime } from '../sys/common.ts';
 import type { Task } from '../task.ts';
 import { WaitQueue } from '../wait.ts';
-import type { Blocking, Maybe } from '../wait.ts';
+import type { Blocking, Maybe, WakeReason } from '../wait.ts';
 import type { IpcNamespace } from './namespace.ts';
 import { IPC_INFO, IPC_NOWAIT, IPC_RMID, IPC_SET, IPC_STAT, IpcObject, seconds, showPid } from './table.ts';
 
@@ -107,17 +107,20 @@ export function semget(t: Task, key: number, count: number, flags: number): numb
   const ns = t.ns.ipc;
   const [perSet, total, , sets] = ns.sem as [number, number, number, number];
   if (count < 0 || count > perSet) fail(EINVAL);
-  return ns.sems.open(
+  const before = ns.sems.size;
+  const id = ns.sems.open(
     t, key, flags, sets,
     () => {
       if (count === 0) fail(EINVAL);
-      if (ns.sems.all().reduce((n, s) => n + s.values.length, 0) + count > total) fail(ENOSPC);
+      if (ns.semCount + count > total) fail(ENOSPC);
       return new SemSet(t, key, count, flags);
     },
     (s) => {
       if (count > s.values.length) fail(EINVAL);
     },
   );
+  if (ns.sems.size > before) ns.semCount += count;
+  return id;
 }
 
 export function semop(t: Task, id: number, opsAt: number, count: number, timeoutAt: number): Maybe<number> {
@@ -144,7 +147,8 @@ export function semop(t: Task, id: number, opsAt: number, count: number, timeout
 }
 
 function* wait(t: Task, set: SemSet, w: Waiter, deadline: number): Blocking<number> {
-  const why = yield* t.sleep(w.queue, { deadline });
+  let why: WakeReason = 'event';
+  while (w.result === null && why === 'event') why = yield* t.sleep(w.queue, { deadline });
   if (w.result !== null) return -w.result;
   const i = set.waiters.indexOf(w);
   if (i >= 0) set.waiters.splice(i, 1);
@@ -176,6 +180,7 @@ export function applyUndo(t: Task): void {
 
 export function removeSet(ns: IpcNamespace, set: SemSet): void {
   ns.sems.remove(set);
+  ns.semCount -= set.values.length;
   for (const w of set.waiters.splice(0)) {
     w.result = EIDRM;
     w.queue.wakeAll();

@@ -10,9 +10,10 @@ import { pageDown, pageUp } from '../../mm/address-space.ts';
 import type { AddressSpace } from '../../mm/address-space.ts';
 import { PROT_ALL, PROT_EXEC, PROT_READ, PROT_WRITE } from '../../mm/vma.ts';
 import type { Vma } from '../../mm/vma.ts';
+import type { Segment } from '../ipc/shm.ts';
 import { CAP_IPC_LOCK, CAP_SYS_ADMIN, CAP_SYS_NICE, CAP_SYS_RAWIO } from '../cred.ts';
 import {
-  E2BIG, EACCES, EAGAIN, EBADF, EBUSY, EEXIST, EFAULT, EINVAL, ENODEV, ENOMEM, EOPNOTSUPP, EOVERFLOW, EPERM, Errno, ESRCH, fail,
+  E2BIG, EACCES, EAGAIN, EBADF, EBUSY, EEXIST, EFAULT, EIDRM, EINVAL, ENODEV, ENOMEM, EOPNOTSUPP, EOVERFLOW, EPERM, Errno, ESRCH, fail,
 } from '../errno.ts';
 import { RLIMIT_AS, RLIMIT_DATA, RLIMIT_MEMLOCK } from '../limits.ts';
 import { READ_IMPLIES_EXEC } from '../exec.ts';
@@ -38,7 +39,7 @@ const MAP_HUGETLB = 0x40000;
 const MAP_SYNC = 0x80000;
 const MAP_FIXED_NOREPLACE = 0x100000;
 /** Flags that every kernel knows and MAP_SHARED_VALIDATE therefore accepts. */
-const MAP_OLD_FLAGS = 0x3fff | MAP_NORESERVE | MAP_POPULATE | MAP_NONBLOCK | 0x20000 | MAP_HUGETLB | 0x4000000;
+const MAP_OLD_FLAGS = 0x393f | MAP_NORESERVE | MAP_POPULATE | MAP_NONBLOCK | 0x20000 | MAP_HUGETLB | 0x4000000;
 
 const PROT_GROWSDOWN = 0x01000000;
 const PROT_GROWSUP = 0x02000000;
@@ -55,8 +56,8 @@ export function checkGrowth(t: Task, space: AddressSpace, pages: number, data: b
 function mmap(t: Task, addr: number, length: number, prot: number, flags: number, fd: number, offset: number): number {
   const space = t.space!;
   if (offset % PAGE_SIZE !== 0) fail(EINVAL);
-  if (length <= 0) return length === 0 ? fail(EINVAL) : fail(ENOMEM);
   const file = flags & MAP_ANONYMOUS ? null : t.files.get(fd);
+  if (length <= 0) return length === 0 ? fail(EINVAL) : fail(ENOMEM);
   if (flags & MAP_HUGETLB) fail(file ? EINVAL : ENOMEM);
   const size = pageUp(length);
   if (size > TASK_SIZE) fail(ENOMEM);
@@ -91,7 +92,7 @@ function mmap(t: Task, addr: number, length: number, prot: number, flags: number
     }
     if (flags & MAP_GROWSDOWN) fail(EINVAL);
     if (shared && file.inode instanceof MemInode) maxProt &= sealedProt(file, prot);
-    pages = file.mappable(t, shared, (prot & PROT_WRITE) !== 0).pages;
+    pages = file.mappable(t, shared, (prot & PROT_WRITE) !== 0, offset, size).pages;
   } else if (shared && flags & MAP_GROWSDOWN) {
     fail(EINVAL);
   }
@@ -308,9 +309,10 @@ function mlock(t: Task, addr: number, length: number, onFault: boolean): number 
 // ---------------------------------------------------------------------------
 
 const MADV = {
-  NORMAL: 0, RANDOM: 1, SEQUENTIAL: 2, WILLNEED: 3, DONTNEED: 4, FREE: 8, REMOVE: 9, DONTFORK: 10, DOFORK: 11, MERGEABLE: 12, UNMERGEABLE: 13,
+  NORMAL: 0, RANDOM: 1, SEQUENTIAL: 2, WILLNEED: 3, DONTNEED: 4, FREE: 8, REMOVE: 9, DONTFORK: 10, DOFORK: 11,
   HUGEPAGE: 14, NOHUGEPAGE: 15, DONTDUMP: 16, DODUMP: 17, WIPEONFORK: 18, KEEPONFORK: 19, COLD: 20, PAGEOUT: 21, POPULATE_READ: 22,
   POPULATE_WRITE: 23, DONTNEED_LOCKED: 24, COLLAPSE: 25,
+  GUARD_INSTALL: 102, GUARD_REMOVE: 103,
 } as const;
 const KNOWN_ADVICE = new Set<number>(Object.values(MADV));
 
@@ -377,9 +379,6 @@ function adviseOne(t: Task, space: AddressSpace, v: Vma, from: number, to: numbe
       return change((m) => (m.dontFork = true));
     case MADV.DOFORK:
       return change((m) => (m.dontFork = false));
-    case MADV.MERGEABLE:
-    case MADV.UNMERGEABLE:
-      return change((m) => (m.mergeable = advice === MADV.MERGEABLE && !m.shared));
     case MADV.HUGEPAGE:
       return change((m) => (m.huge = 1));
     case MADV.NOHUGEPAGE:
@@ -401,6 +400,11 @@ function adviseOne(t: Task, space: AddressSpace, v: Vma, from: number, to: numbe
         space.discard(from, to);
       }
       return;
+    case MADV.GUARD_INSTALL:
+      if (v.locked) fail(EINVAL);
+      return space.guard(from, to);
+    case MADV.GUARD_REMOVE:
+      return space.unguard(from, to);
     case MADV.COLLAPSE:
       return fail(EINVAL);
   }
@@ -522,7 +526,13 @@ export const memoryCalls: Table = {
     const space = t.space!;
     const v = space.find(start);
     if (!v || !v.shared || !v.pages || start + length > v.end) return fail(EINVAL);
-    space.map({ start, length, prot: v.prot, maxProt: v.maxProt, shared: true, pages: v.pages, file: v.file, pageOffset: page });
+    const segment = v.segment as Segment | null;
+    if (segment?.doomed && segment.attaches === 1 && v.start === start && v.end === start + length) {
+      // The old mapping has to go first, and it is all that keeps the segment.
+      space.unmap(start, start + length);
+      return fail(EIDRM);
+    }
+    space.map({ start, length, prot: v.prot, maxProt: v.maxProt, shared: true, pages: v.pages, file: v.file, pageOffset: page, segment });
     return 0;
   },
 

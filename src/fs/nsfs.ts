@@ -87,6 +87,10 @@ export class NsFile extends OpenFile {
         if (target.kind !== 'user') return fail(EINVAL);
         t.mem.writeU32(arg, t.cred.userns.showUid(target.ns.owner));
         return 0;
+      case 0x8008b705: // NS_GET_MNTNS_ID
+        if (target.kind !== 'mnt') return fail(EINVAL);
+        t.mem.writeU64(arg, target.ns.inum);
+        return 0;
       case 0x8004b706: // NS_GET_PID_FROM_PIDNS
       case 0x8004b707: // NS_GET_TGID_FROM_PIDNS
         return target.kind === 'pid' ? (target.ns.numbers.get(arg | 0)?.in(t.pidRef.ns) || fail(ESRCH)) : fail(EINVAL);

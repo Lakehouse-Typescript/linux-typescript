@@ -34,7 +34,6 @@ export class Vma implements PageUser {
   sealed = false;
   /** madvise(MADV_HUGEPAGE / NOHUGEPAGE): 1 or -1. Only shown, there are no huge pages. */
   huge = 0;
-  mergeable = false;
   /** Label in /proc/PID/maps: [heap], [stack], [vdso] or [anon:NAME]. */
   label = '';
   /** Attached by shmat: tells the segment about attach and detach. */
@@ -94,7 +93,6 @@ export class Vma implements PageUser {
     v.noReserve = this.noReserve;
     v.sealed = this.sealed;
     v.huge = this.huge;
-    v.mergeable = this.mergeable;
     v.label = this.label;
     v.segment = this.segment;
     return v;
@@ -119,7 +117,6 @@ export class Vma implements PageUser {
       this.noReserve === next.noReserve &&
       this.sealed === next.sealed &&
       this.huge === next.huge &&
-      this.mergeable === next.mergeable &&
       this.label === next.label &&
       this.segment === null &&
       next.segment === null

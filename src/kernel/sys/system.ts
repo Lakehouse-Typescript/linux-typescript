@@ -4,7 +4,7 @@ import { fromBytes, toBytes } from '../../lib/bytes.ts';
 import { StructReader, StructWriter } from '../../lib/struct.ts';
 import { CAP_SYS_ADMIN, CAP_SYS_BOOT, CAP_SYS_MODULE, CAP_SYS_PACCT, CAP_SYS_RESOURCE, CAP_SYS_TTY_CONFIG, CAP_SYSLOG } from '../cred.ts';
 import type { TaskContext } from '../context.ts';
-import { EAGAIN, EINVAL, ENOEXEC, ENOSYS, EPERM, ESRCH, fail, RESTART_IF_ALLOWED } from '../errno.ts';
+import { EAGAIN, EINVAL, ENOENT, ENOEXEC, ENOSYS, EPERM, ESRCH, fail, RESTART_IF_ALLOWED } from '../errno.ts';
 import { UserBuf } from '../iobuf.ts';
 import type { IoBuf } from '../iobuf.ts';
 import type { Kernel, LogRecord } from '../kernel.ts';
@@ -297,7 +297,11 @@ export const systemCalls: Table = {
   swapoff: (t) => (t.capable(CAP_SYS_ADMIN) ? fail(EINVAL) : fail(EPERM)),
   init_module: (t) => (t.capable(CAP_SYS_MODULE) ? fail(ENOEXEC) : fail(EPERM)),
   finit_module: (t) => (t.capable(CAP_SYS_MODULE) ? fail(ENOEXEC) : fail(EPERM)),
-  delete_module: (t) => (t.capable(CAP_SYS_MODULE) ? fail(2) : fail(EPERM)),
+  delete_module: (t, name) => {
+    if (!t.capable(CAP_SYS_MODULE)) fail(EPERM);
+    t.mem.readString(name, 56);
+    return fail(ENOENT);
+  },
   quotactl: refuse(CAP_SYS_ADMIN),
 };
 

@@ -276,6 +276,8 @@ export class Task implements TaskContext, HeapItem, Waiter {
   /** Position in the queue of equal real-time priority. */
   queued = false;
   timerSlack = 50000;
+  /** What prctl(PR_SET_TIMERSLACK, 0) goes back to: the value of the creating thread. */
+  defaultSlack = 50000;
   readonly usage = noUsage();
   readonly startTime: number;
   ioPriority = 0;
@@ -470,7 +472,9 @@ export class Task implements TaskContext, HeapItem, Waiter {
       timer?.cancel();
       this.interruptible = false;
     }
-    return this.wakeReason ?? 'event';
+    // A signal may come together with what the thread waited for. The caller
+    // looks for that first, and hears about the signal when it goes back to sleep.
+    return this.wakeReason === 'timeout' ? 'timeout' : 'event';
   }
 
   /** Waiter: a queue this thread sleeps on was woken. */

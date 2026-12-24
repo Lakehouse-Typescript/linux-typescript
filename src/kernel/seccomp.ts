@@ -6,7 +6,7 @@ import type { TaskContext } from './context.ts';
 import { EBUSY, EINPROGRESS, EINVAL, ENOENT, ENOSYS, ENOTTY, fail, RESTART_IF_ALLOWED } from './errno.ts';
 import type { Kernel } from './kernel.ts';
 import { NR } from './nr.ts';
-import { SIGSYS, SYS_SECCOMP } from './signals.ts';
+import { SIGKILL, SIGSYS, SYS_SECCOMP } from './signals.ts';
 import type { Task } from './task.ts';
 import { POLLHUP, POLLIN, POLLOUT, POLLRDNORM, POLLWRNORM, WaitQueue } from './wait.ts';
 import type { Blocking, Maybe } from './wait.ts';
@@ -200,7 +200,7 @@ export class SeccompState {
   *check(t: Task, nr: number): Blocking<number | null> {
     if (this.strict) {
       if (nr === NR.read || nr === NR.write || nr === NR.exit || nr === NR.rt_sigreturn) return null;
-      SeccompState.kill(t, false);
+      yield* SeccompState.kill(t, SIGKILL, false);
       return 0;
     }
     const data = SeccompState.data(t, nr);
@@ -242,14 +242,15 @@ export class SeccompState {
         if (!by?.listener?.alive) return -ENOSYS;
         return yield* by.listener.ask(t, data.bytes, by.onlyKill);
       default:
-        SeccompState.kill(t, action === KILL_PROCESS || action !== KILL_THREAD);
+        yield* SeccompState.kill(t, SIGSYS, action !== KILL_THREAD);
         return 0;
     }
   }
 
-  private static kill(t: Task, whole: boolean): void {
+  private static *kill(t: Task, signo: number, whole: boolean): Blocking<void> {
     if (whole || t.process.tasks.size === 1) {
-      t.kernel.processes.exitGroup(t, SIGSYS | (whole ? 0x80 : 0));
+      const dumped = signo === SIGSYS && (yield* t.kernel.processes.dumpCore(t, { signo, code: SYS_SECCOMP }));
+      t.kernel.processes.exitGroup(t, signo | (dumped ? 0x80 : 0));
       t.attention = true;
     } else {
       t.killedByExec = true; // only this thread

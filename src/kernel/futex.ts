@@ -165,6 +165,7 @@ export class Futexes {
     const a = this.word(t, from, sharedFrom);
     const b = this.word(t, to, sharedTo);
     const value = t.mem.readU32(from);
+    t.mem.readU32(to);
     if (expected !== null && value !== expected >>> 0) fail(EAGAIN);
     const woken = wakeCount > 0 ? this.wakeWord(a, wakeCount, FUTEX_BITSET_MATCH_ANY) : 0;
     let moved = 0;

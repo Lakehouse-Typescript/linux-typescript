@@ -75,6 +75,12 @@ function kill(t: Task, pid: number, signo: number): number {
   return 0;
 }
 
+/** The number of any thread leads to its process. */
+function processOf(t: Task, nr: number): Process | null {
+  const pid = t.pidRef.ns.numbers.get(nr);
+  return pid?.process ?? pid?.task?.process ?? null;
+}
+
 function killThread(t: Task, tgid: number | null, tid: number, signo: number, info: SigInfo | null): number {
   if (tid <= 0 || (tgid !== null && tgid <= 0) || signo < 0 || signo > SIGMAX) fail(EINVAL);
   const target = t.pidRef.ns.numbers.get(tid)?.task ?? fail(ESRCH);
@@ -181,7 +187,7 @@ export const signalCalls: Table = {
   rt_sigtimedwait: (t, set, info, timeout, size) => sigtimedwait(t, set, info, timeout, size),
   rt_sigqueueinfo: (t, pid, signo, info) => {
     pid |= 0;
-    const p = t.pidRef.ns.numbers.get(pid)?.process ?? null;
+    const p = processOf(t, pid);
     const given = givenInfo(t, info, signo | 0, p === t.process);
     if (!p) return fail(ESRCH);
     const { signals } = t.kernel;

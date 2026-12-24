@@ -1,4 +1,5 @@
 /** Puts the parts of the kernel together and starts the first program. */
+import { PAGE_SIZE } from '../cpu/layout.ts';
 import { attachMount, MountNamespace, MS_RELATIME, PathRef } from '../fs/mount.ts';
 import type { MountNode } from '../fs/mount.ts';
 import { Notifier } from '../fs/inotify.ts';
@@ -107,8 +108,9 @@ function makeConsole(kernel: Kernel, c: ConsoleOptions): Terminal {
 
 /** An empty filesystem in memory that can be the root. */
 export function memoryRoot(kernel: Kernel): MemFs {
-  const fs = new MemFs(new TmpFsType(kernel), kernel, { mode: 0o755 });
-  fs.source = 'rootfs';
+  // Files must not take all the memory away from the programs.
+  const fs = new MemFs(new TmpFsType(kernel), kernel, { mode: 0o755, size: kernel.phys.total * PAGE_SIZE * 0.75 });
+  fs.source = 'tmpfs';
   return fs;
 }
 

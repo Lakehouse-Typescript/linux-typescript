@@ -67,7 +67,7 @@ export class Pid {
   /** Woken when the process exits: poll on a pidfd. */
   readonly exitQueue = new WaitQueue();
   /** Kept for PIDFD_GET_INFO after the process is gone. */
-  exitCode: number | null = null;
+  ended: { status: number; cgroup: number } | null = null;
 
   constructor(ns: PidNamespace, wanted: readonly number[] = []) {
     const numbers: { ns: PidNamespace; nr: number }[] = [];

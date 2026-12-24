@@ -10,8 +10,8 @@ export class IpcNamespace {
   readonly inum: number;
   readonly userns: UserNamespace;
   /** Limits, see "/proc interfaces" in shmget(2), msgget(2), semget(2) and mq_overview(7). */
-  shmMax = 2 ** 64 - 2 ** 24;
-  shmAll = 2 ** 64 - 2 ** 24;
+  shmMax = 2n ** 64n - 2n ** 24n - 1n;
+  shmAll = 2n ** 64n - 2n ** 24n - 1n;
   shmMni = 4096;
   shmRmidForced = 0;
   msgMax = 8192;
@@ -26,6 +26,8 @@ export class IpcNamespace {
   mqMsgSizeDefault = 8192;
   readonly shm = new IpcTable<Segment>();
   readonly sems = new IpcTable<SemSet>();
+  /** Semaphores in all sets together. */
+  semCount = 0;
   readonly msgs = new IpcTable<MsgQueue>();
   /** The filesystem with the POSIX message queues, made when it is needed. */
   queues: SuperBlock | null = null;

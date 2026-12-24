@@ -80,12 +80,13 @@ function table(fs: ProcFs): Record<string, Sysctl> {
       t.ns.uts[name] = text.replace(/\n.*$/s, '').slice(0, 64);
     },
   });
-  const ipc = (name: 'shmMax' | 'shmAll' | 'shmMni' | 'shmRmidForced' | 'msgMax' | 'msgMnb' | 'msgMni' | 'mqQueuesMax' | 'mqMsgMax' | 'mqMsgSizeMax' | 'mqMsgDefault' | 'mqMsgSizeDefault', min = 0, max = 0x7fffffff): Sysctl =>
+  const ipc = (name: 'shmMni' | 'shmRmidForced' | 'msgMax' | 'msgMnb' | 'msgMni' | 'mqQueuesMax' | 'mqMsgMax' | 'mqMsgSizeMax' | 'mqMsgDefault' | 'mqMsgSizeDefault', min = 0, max = 0x7fffffff): Sysctl =>
     number((t) => t.ns.ipc[name], (v, t) => void (t.ns.ipc[name] = v), min, max);
   const big = (name: 'shmMax' | 'shmAll'): Sysctl => ({
-    read: (t) => `${BigInt(t.ns.ipc[name])}\n`,
-    write: (t, text) => void (t.ns.ipc[name] = parseNumber(text, 0, 2 ** 64)),
+    read: (t) => `${t.ns.ipc[name]}\n`,
+    write: (t, text) => void (t.ns.ipc[name] = /^\s*\d{1,20}\s*$/.test(text) ? BigInt.asUintN(64, BigInt(text)) : fail(EINVAL)),
   });
+  const nextId = (table: 'msgs' | 'sems' | 'shm'): Sysctl => number((t) => t.ns.ipc[table].next, (v, t) => void (t.ns.ipc[table].next = v), 0);
   const bootId = uuid(kernel.random(16));
   let logged = SECCOMP_ACTIONS.replace(' allow', '');
 
@@ -113,7 +114,7 @@ function table(fs: ProcFs): Record<string, Sysctl> {
     'kernel/msgmax': ipc('msgMax'),
     'kernel/msgmnb': ipc('msgMnb'),
     'kernel/msgmni': ipc('msgMni', 0, 32768),
-    'kernel/msg_next_id': kept(-1),
+    'kernel/msg_next_id': nextId('msgs'),
     'kernel/ngroups_max': fixed(65536),
     'kernel/ns_last_pid': {
       read: (t) => `${t.pidRef.ns.last}\n`,
@@ -172,8 +173,8 @@ function table(fs: ProcFs): Record<string, Sysctl> {
       },
     },
     'kernel/sem': list((t) => t.ns.ipc.sem, (v, t) => void (v[3]! > 32768 ? fail(EINVAL) : (t.ns.ipc.sem = v))),
-    'kernel/sem_next_id': kept(-1),
-    'kernel/shm_next_id': kept(-1),
+    'kernel/sem_next_id': nextId('sems'),
+    'kernel/shm_next_id': nextId('shm'),
     'kernel/shm_rmid_forced': ipc('shmRmidForced', 0, 1),
     'kernel/shmall': big('shmAll'),
     'kernel/shmmax': big('shmMax'),

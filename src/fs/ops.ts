@@ -35,7 +35,7 @@ import type { Kernel } from '../kernel/kernel.ts';
 import { RLIMIT_FSIZE } from '../kernel/limits.ts';
 import { SIGXFSZ } from '../kernel/signals.ts';
 import type { Task } from '../kernel/task.ts';
-import { isBlocking } from '../kernel/wait.ts';
+import { after, isBlocking } from '../kernel/wait.ts';
 import type { Maybe } from '../kernel/wait.ts';
 import type { ByteString } from '../lib/bytes.ts';
 import { ACL_ACCESS, ACL_DEFAULT, aclMode, chmodAcl, forgetAcl, formatAcl, inheritAcl, isMinimal, parseAcl, validateAcl } from './acl.ts';
@@ -43,7 +43,7 @@ import { DentryNode } from './dentry.ts';
 import { MS_NOATIME, MS_NODEV, MS_NODIRATIME, MS_RELATIME, PathRef } from './mount.ts';
 import type { MountNode } from './mount.ts';
 import type { Notifier } from './inotify.ts';
-import { IN_ATTRIB, IN_CREATE, IN_DELETE, IN_MOVED_FROM, IN_MOVED_TO, IN_OPEN } from './inotify.ts';
+import { IN_ATTRIB, IN_CREATE, IN_DELETE, IN_MOVED_FROM, IN_MOVED_TO, IN_OPEN, IN_SAME_DIR } from './inotify.ts';
 import { openFifo } from './pipe.ts';
 import { DevPts } from '../tty/pty.ts';
 import { countWriter, DirectoryFile, PathFile, RegularFile, writersOf } from './regular.ts';
@@ -150,7 +150,10 @@ export class FileOps {
         if (!slot.found) {
           const d = this.create(t, slot, S_IFREG | (mode & 0o7777), 0);
           // The creator may write to it even when the mode forbids it.
-          return this.openPlace(t, { mount: slot.dir.mount, dentry: d }, flags & ~O_TRUNC, true);
+          return after(this.openPlace(t, { mount: slot.dir.mount, dentry: d }, flags & ~O_TRUNC, true), (file) => {
+            file.created = true;
+            return file;
+          });
         }
         if (flags & O_EXCL) fail(EEXIST);
         if (isLink(slot.found.inode.mode)) fail(ELOOP);
@@ -483,7 +486,8 @@ export class FileOps {
     from_.inode.rename(a.name, source.inode, to_.inode, b.name, target?.inode ?? null, exchange);
     if (flags & RENAME_WHITEOUT) from_.inode.create(a.name, S_IFCHR, { uid: t.cred.fsuid, gid: t.cred.fsgid }, 0);
     const cookie = this.notifier.newCookie();
-    this.notifier.nameEvent(from_, a.name, source.inode, IN_MOVED_FROM, cookie);
+    const inPlace = from_ === to_ ? IN_SAME_DIR : 0;
+    this.notifier.nameEvent(from_, a.name, source.inode, IN_MOVED_FROM | inPlace, cookie);
     if (exchange) {
       target!.moveTo(from_, a.name);
       source.moveTo(to_, b.name);
@@ -499,7 +503,7 @@ export class FileOps {
     this.touchTimes(source.inode, false);
     this.touchTimes(from_.inode, true);
     if (to_ !== from_) this.touchTimes(to_.inode, true);
-    this.notifier.nameEvent(to_, b.name, source.inode, IN_MOVED_TO, cookie);
+    this.notifier.nameEvent(to_, b.name, source.inode, IN_MOVED_TO | inPlace, cookie);
     this.notifier.moved(source.inode);
   }
 

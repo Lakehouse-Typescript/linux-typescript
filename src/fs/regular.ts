@@ -36,6 +36,8 @@ export function countWriter(inode: Inode, by: number): void {
   else inode.attached.set(writerCount, n);
 }
 
+const ZEROS = new Uint8Array(PAGE_SIZE);
+
 /** Read through the page cache. */
 export function readPages(inode: Inode, buf: IoBuf, at: number): number {
   const cache = inode.pages!;
@@ -45,23 +47,23 @@ export function readPages(inode: Inode, buf: IoBuf, at: number): number {
     const n = Math.min(buf.left, inode.size - pos, PAGE_SIZE - (pos % PAGE_SIZE));
     if (n <= 0) break;
     const within = pos % PAGE_SIZE;
-    let frame: number;
-    try {
-      frame = cache.load(Math.floor(pos / PAGE_SIZE));
-    } catch (e) {
-      if (done > 0) break;
-      throw e;
-    }
-    // The copy may run into a page fault that evicts cached pages.
-    cache.phys.get(frame);
+    const index = Math.floor(pos / PAGE_SIZE);
+    // A hole in a file that lives in memory stays one.
+    const hole = cache.permanent && cache.peek(index) === undefined;
     let got: number;
+    let frame = -1;
     try {
-      got = buf.put(cache.phys.page(frame).subarray(within, within + n));
+      if (!hole) {
+        frame = cache.load(index);
+        // The copy may run into a page fault that evicts cached pages.
+        cache.phys.get(frame);
+      }
+      got = buf.put(hole ? ZEROS.subarray(0, n) : cache.phys.page(frame).subarray(within, within + n));
     } catch (e) {
       if (done > 0) break;
       throw e;
     } finally {
-      cache.phys.put(frame);
+      if (frame >= 0) cache.phys.put(frame);
     }
     done += got;
     if (got < n) break;
@@ -141,9 +143,9 @@ export class RegularFile extends OpenFile {
 
   override read(task: TaskContext, buf: IoBuf, at: number): Maybe<number> {
     if (this.flags & O_DIRECT) this.checkDirect(buf.left, at);
-    if (at >= this.inode.size) return 0;
-    const n = readPages(this.inode, buf, at);
-    if (n > 0 && !(this.flags & O_NOATIME) && this.path) (task as Task).touchAtime(this.path as PathRef);
+    const n = at >= this.inode.size ? 0 : readPages(this.inode, buf, at);
+    // Reading at the end of the file counts as well.
+    if (!(this.flags & O_NOATIME) && this.path) (task as Task).touchAtime(this.path as PathRef);
     return n;
   }
   private checkDirect(length: number, at: number): void {

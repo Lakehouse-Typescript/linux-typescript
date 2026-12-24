@@ -43,8 +43,8 @@ class Interest implements Waiter {
     // The mask may be 0 for "unknown". Anything else that is not asked for can be skipped.
     if ((this.events & EVENTS) === 0) return false;
     if (events !== 0 && (events & (this.events | ALWAYS)) === 0) return false;
-    this.owner.mark(this);
-    return true;
+    // With EPOLLEXCLUSIVE the event is only used up when somebody hears about it.
+    return this.owner.mark(this);
   }
 }
 
@@ -65,11 +65,14 @@ export class EpollFile extends AnonFile {
   }
 
   /** The file of an interest may have something to report. */
-  mark(i: Interest): void {
-    if (i.listed || this.closing) return;
+  mark(i: Interest): boolean {
+    if (this.closing) return false;
+    const heard = !this.queue.empty;
+    if (i.listed) return heard;
     i.listed = true;
     this.ready.push(i);
     this.queue.wake(POLLIN | POLLRDNORM, 1);
+    return heard;
   }
 
   private depth(seen: number): number {

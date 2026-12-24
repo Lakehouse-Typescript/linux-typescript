@@ -13,6 +13,8 @@ import {
   EAGAIN, EBADF, EFBIG, EINVAL, EISDIR, ENODEV, ENOENT, ENOTDIR, EOPNOTSUPP, EOVERFLOW, EPERM, ESPIPE, EXDEV, Errno, fail, EPIPE, ETXTBSY,
   RESTART_IF_ALLOWED,
 } from '../errno.ts';
+import { CAP_FOWNER } from '../cred.ts';
+import { MAY_WRITE, permitted } from '../../fs/walk.ts';
 import { KernelBuf, UserBuf } from '../iobuf.ts';
 import type { IoBuf } from '../iobuf.ts';
 import { RLIMIT_FSIZE } from '../limits.ts';
@@ -61,8 +63,8 @@ export function readFile(t: Task, f: OpenFile, buf: IoBuf, at: number | null = n
 }
 
 export function writeFile(t: Task, f: OpenFile, buf: IoBuf, at: number | null = null, nonBlocking = false): Maybe<number> {
-  if (!f.writable) fail(EBADF);
   if (at !== null && !f.seekable) fail(ESPIPE);
+  if (!f.writable) fail(EBADF);
   const own = at === null && f.seekable;
   const from = own && f.flags & O_APPEND ? f.inode.size : (at ?? f.pos);
   const r = f.write(t, buf, from, nonBlocking || f.nonBlocking);
@@ -99,6 +101,7 @@ const position = (at: number): number => (at < 0 ? fail(EINVAL) : at);
 
 function vectored(t: Task, fd: number, vecs: number, count: number, at: number | null, flags: number, write: boolean): Maybe<number> {
   const f = t.files.get(fd);
+  if (at !== null && !f.seekable) fail(ESPIPE);
   if (write ? !f.writable : !f.readable) fail(EBADF);
   return transfer(t, f, new UserBuf(t.mem, readVecs(t.mem, vecs, count)), at, flags, write);
 }
@@ -247,8 +250,8 @@ function* splice(t: Task, inFd: number, inOffset: number, outFd: number, outOffs
   if (a && b && from.pipe === to.pipe) return -EINVAL;
   if (inOffset !== 0 && !from.seekable) return -ESPIPE;
   if (outOffset !== 0 && !to.seekable) return -ESPIPE;
-  if (!b && to.flags & O_APPEND) return -EINVAL;
-  if (isDir(from.inode.mode)) return -EINVAL;
+  if (!b && (to.flags & O_APPEND || !to.spliceable)) return -EINVAL;
+  if (isDir(from.inode.mode) || !from.spliceable) return -EINVAL;
   const noWait = (flags & SPLICE_F_NONBLOCK) !== 0;
   const start = inOffset === 0 ? null : t.mem.readI64(inOffset);
   const end = outOffset === 0 ? null : t.mem.readI64(outOffset);
@@ -318,7 +321,15 @@ function vmsplice(t: Task, fd: number, vecs: number, count: number, flags: numbe
   const buf = new UserBuf(t.mem, readVecs(t.mem, vecs, count));
   if (buf.left === 0) return 0;
   const noWait = (flags & SPLICE_F_NONBLOCK) !== 0;
-  return f.writable ? writeFile(t, f, buf, null, noWait) : readFile(t, f, buf, null, noWait);
+  if (!f.writable) return readFile(t, f, buf, null, noWait);
+  // Unlike write(2) it only waits for the first free place, and then takes what fits.
+  if (noWait || f.nonBlocking || f.pipe.fits(1, true) || f.pipe.readers === 0) return writeFile(t, f, buf, null, true);
+  return (function* (): Blocking<number> {
+    while (!f.pipe.fits(1, true) && f.pipe.readers > 0) {
+      if ((yield* t.sleep(f.pipe.roomQueue)) === 'signal') return -RESTART_IF_ALLOWED;
+    }
+    return yield* settle(writeFile(t, f, buf, null, true));
+  })();
 }
 
 // ---------------------------------------------------------------------------
@@ -508,6 +519,7 @@ export const rwCalls: Table = {
     if (flags !== 0) fail(EINVAL);
     const { pages } = f.inode;
     if (!pages) return fail(EOPNOTSUPP);
+    if (!f.writable && t.cred.fsuid !== f.inode.uid && !t.capableOver(CAP_FOWNER, f.inode) && !permitted(t, f.inode, MAY_WRITE)) fail(EPERM);
     const end = length === 0 ? Infinity : Math.ceil((offset + length) / PAGE_SIZE);
     let cached = 0;
     let dirty = 0;

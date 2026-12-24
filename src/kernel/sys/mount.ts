@@ -9,6 +9,7 @@ import { NsFile } from '../../fs/nsfs.ts';
 import { FileSystems } from '../../fs/registry.ts';
 import { PathFile } from '../../fs/regular.ts';
 import { isDir, O_CLOEXEC, O_PATH } from '../../fs/vfs.ts';
+import { LinkInode } from '../../fs/virtual.ts';
 import type { OpenFile, SuperBlock } from '../../fs/vfs.ts';
 import { samePlace, walk } from '../../fs/walk.ts';
 import type { Place } from '../../fs/walk.ts';
@@ -185,6 +186,8 @@ function mount(t: Task, sourceAt: number, targetAt: number, typeAt: number, flag
   const options = dataAt === 0 || flags & (MS_BIND | MS_MOVE | PROPAGATION) ? '' : pathArg(t, dataAt);
   const on = walk(t, pathArg(t, targetAt));
   mayMount(t);
+  // /proc/PID/fd/N comes and goes with the descriptor, so nothing can be mounted there.
+  if (on.dentry.inode instanceof LinkInode && on.dentry.inode.magic) fail(ENOENT);
   if ((flags & (MS_REMOUNT | MS_BIND)) === (MS_REMOUNT | MS_BIND) || flags & MS_REMOUNT) return remount(t, on, flags, options);
   if (flags & MS_BIND) return bind(t, source, on, (flags & MS_REC) !== 0);
   if (flags & PROPAGATION) return changePropagation(t, on, flags);
@@ -393,6 +396,9 @@ class ConfigFile extends AnonFile {
     this.messages.shift();
     return buf.put(text);
   }
+  override get pollable(): boolean {
+    return false;
+  }
   protected override release(): void {
     this.target?.release();
   }
@@ -402,6 +408,9 @@ const configArg = (t: Task, fd: number): ConfigFile => {
   const f = t.files.get(fd);
   return f instanceof ConfigFile ? f : fail(EINVAL);
 };
+
+/** Options that every filesystem knows, and that make no difference when all storage is synchronous. */
+const GENERAL = new Set(['sync', 'async', 'dirsync', 'lazytime', 'nolazytime', 'mand', 'nomand', 'posixacl', 'silent']);
 
 function configure(t: Task, fd: number, cmd: number, keyAt: number, value: number, aux: number): number {
   if (fd < 0) fail(EINVAL);
@@ -421,22 +430,35 @@ function configure(t: Task, fd: number, cmd: number, keyAt: number, value: numbe
   const c = configArg(t, fd);
   const key = keyAt === 0 ? '' : t.mem.readString(keyAt, 256);
   if (cmd <= 5) {
+    if (key === '') fail(EINVAL);
     if (c.spent || c.made) fail(EBUSY);
     switch (cmd) {
       case 0:
+        if (GENERAL.has(key)) return 0;
         if (key === 'ro') c.readOnly = true;
         else if (key === 'rw') c.readOnly = false;
         else c.options.push(key);
         return 0;
       case 1: {
         const text = t.mem.readString(value, 256);
+        if (GENERAL.has(key)) return 0;
         if (key === 'source') {
           if (c.source !== null) fail(EINVAL);
           c.source = text;
         } else c.options.push(`${key}=${text}`);
         return 0;
       }
+      case 3:
+      case 4: {
+        const path = t.mem.readString(value, 4096);
+        if (path === '' && cmd === 3) fail(ENOENT);
+        if (GENERAL.has(key)) return 0;
+        const base = aux === AT_FDCWD ? '' : `/proc/self/fd/${(t.files.get(aux, true), aux)}/`;
+        c.options.push(`${key}=${path.startsWith('/') ? path : base + path}`);
+        return 0;
+      }
       case 5:
+        if (GENERAL.has(key)) return 0;
         // Filesystems here take paths, and a descriptor has one.
         c.options.push(`${key}=/proc/self/fd/${(t.files.get(aux), aux)}`);
         return 0;
@@ -480,7 +502,7 @@ function setAttributes(t: Task, dirfd: number, path: number, flags: number, attr
   const propagation = r.u64();
   const usernsFd = r.u64();
   if (set === 0 && clear === 0 && propagation === 0) return 0;
-  if (propagation !== 0 && (propagation & ~PROPAGATION || propagation & (propagation - 1))) fail(EINVAL);
+  if (propagation !== 0 && (propagation > 0xffffffff || propagation & ~PROPAGATION || propagation & (propagation - 1))) fail(EINVAL);
   if (set > 0x3fffff || clear > 0x3fffff || (set | clear) & ~ATTR_ALL) fail(EINVAL);
   if (clear & ATTR_ATIME && (clear & ATTR_ATIME) !== ATTR_ATIME) fail(EINVAL);
   if (set & ATTR_ATIME && !(clear & ATTR_ATIME)) fail(EINVAL);

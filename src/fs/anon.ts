@@ -55,4 +55,7 @@ export abstract class AnonFile extends OpenFile {
   override get label(): string {
     return `anon_inode:${this.kind}`;
   }
+  override get spliceable(): boolean {
+    return false;
+  }
 }

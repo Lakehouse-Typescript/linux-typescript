@@ -17,7 +17,7 @@ import { SI_MESGQ } from '../signals.ts';
 import { pathArg, readTime } from '../sys/common.ts';
 import type { Table } from '../sys/common.ts';
 import { POLLIN, POLLOUT, POLLRDNORM, POLLWRNORM, WaitQueue } from '../wait.ts';
-import type { Blocking, Maybe } from '../wait.ts';
+import type { Blocking, Maybe, WakeReason } from '../wait.ts';
 import type { IpcNamespace } from './namespace.ts';
 
 const HARD_MSGMAX = 65536;
@@ -332,7 +332,8 @@ function untilArg(t: Task, addr: number): number {
 
 function* wait(t: Task, list: Waiting[], w: Waiting, deadline: number): Blocking<number> {
   list.push(w);
-  const why = deadline <= t.kernel.now() ? 'timeout' : yield* t.sleep(w.queue, { deadline });
+  let why: WakeReason = deadline <= t.kernel.now() ? 'timeout' : 'event';
+  while (!w.done && why === 'event') why = yield* t.sleep(w.queue, { deadline });
   if (w.done) return 0;
   const i = list.indexOf(w);
   if (i >= 0) list.splice(i, 1);

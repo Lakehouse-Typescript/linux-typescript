@@ -80,8 +80,8 @@ function runOne(name: string): Promise<{ code: number; output: string }> {
   const root = memoryRoot(kernel);
   for (const archive of (images ??= base.split(',').map((f) => (f.endsWith('gz') ? gunzipSync(readFileSync(f)) : new Uint8Array(readFileSync(f)))))) unpackTar(archive, root.root);
   unpackTar(packTar(filesFor(command.split(/\s/)[0]!)), root.root);
-  const script = `mkdir -p /tmp /dev/shm; cd /tmp; ulimit -c 0; ${command}; exit $?`;
-  const env = ['PATH=/opt/ltp/testcases/bin:/usr/sbin:/usr/bin:/sbin:/bin', 'LTPROOT=/opt/ltp', 'TMPDIR=/tmp', 'HOME=/root', 'LTP_COLORIZE_OUTPUT=0', 'LTP_TIMEOUT_MUL=1'];
+  const script = `mkdir -p /tmp /dev/shm; printf '#!/bin/sh\\necho vm-other\\n' > /usr/bin/systemd-detect-virt; chmod 755 /usr/bin/systemd-detect-virt; cd /tmp; ulimit -c 0; ip link set lo up; ${command}; exit $?`;
+  const env = ['PATH=/opt/ltp/testcases/bin:/usr/sbin:/usr/bin:/sbin:/bin', 'LTPROOT=/opt/ltp', 'TMPDIR=/tmp', 'HOME=/root', 'LTP_COLORIZE_OUTPUT=0', 'LTP_TIMEOUT_MUL=1', 'LTP_RUNTIME_MUL=0.05'];
   return new Promise((done) => {
     const end = (code: number): void => {
       kernel.halt();
@@ -128,7 +128,7 @@ class Worker {
 }
 
 async function runAll(): Promise<void> {
-  const queue = names.length > 0 ? names : [...tests.keys()];
+  const queue = names.length > 0 ? [...names] : [...tests.keys()];
   const alone = queue.length === 1;
   const results: Record<string, Result> = {};
   const next = async (): Promise<void> => {

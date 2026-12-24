@@ -36,10 +36,14 @@ export const IN_MASK_ADD = 0x20000000;
 export const IN_ISDIR = 0x40000000;
 export const IN_ONESHOT = 0x80000000;
 export const IN_ALL_EVENTS = 0xfff;
+/** Not for programs: a rename that stays in its directory. */
+export const IN_SAME_DIR = 0x100000;
 
 /** Who gets the events of a watch. */
 interface Listener {
   queue(wd: number, mask: number, cookie: number, name: ByteString): void;
+  /** For listeners that look closer than the mask of the watch. */
+  wants?(mask: number): boolean;
   forget(w: Watch, tell: boolean): void;
 }
 interface Watch {
@@ -91,7 +95,8 @@ export class Notifier {
     for (const w of [...list]) {
       if ((w.mask & mask & IN_ALL_EVENTS) === 0) continue;
       if (unlinked && w.mask & IN_EXCL_UNLINK) continue;
-      w.instance.queue(w.wd, mask, cookie, name);
+      if (w.instance.wants?.(mask) === false) continue;
+      w.instance.queue(w.wd, mask & ~IN_SAME_DIR, cookie, name);
       if (w.mask & IN_ONESHOT) w.instance.forget(w, true);
     }
   }
@@ -168,6 +173,13 @@ class DirectoryNotice implements Listener {
     this.watch = { wd: 0, instance: this, inode: file.inode, mask };
     notifier.attach(this.watch);
   }
+  wants(mask: number): boolean {
+    const what = this.watch.mask;
+    if ((mask & (IN_MOVED_FROM | IN_MOVED_TO)) === 0) return true;
+    // One signal for a new name in the same directory. Otherwise a file has come or gone.
+    if (mask & IN_SAME_DIR) return (what & DN_RENAME_BIT) !== 0 && (mask & IN_MOVED_TO) !== 0;
+    return (what & (mask & IN_MOVED_TO ? IN_CREATE : IN_DELETE)) !== 0;
+  }
   queue(_wd: number, mask: number): void {
     if (mask & (IN_IGNORED | IN_UNMOUNT)) return;
     this.notifier.onNotice?.(this.file, this.fd);
@@ -177,9 +189,11 @@ class DirectoryNotice implements Listener {
     this.notifier.notices.delete(this);
   }
 }
+/** Marks a watch that wants renames, apart from files that come and go. */
+const DN_RENAME_BIT = 0x1000000;
 /** DN_* bits and the events they stand for. */
 const DN_EVENTS: [number, number][] = [
-  [1, IN_ACCESS], [2, IN_MODIFY], [4, IN_CREATE | IN_MOVED_TO], [8, IN_DELETE | IN_MOVED_FROM], [16, IN_MOVED_FROM | IN_MOVED_TO], [32, IN_ATTRIB],
+  [1, IN_ACCESS], [2, IN_MODIFY], [4, IN_CREATE | IN_MOVED_TO], [8, IN_DELETE | IN_MOVED_FROM], [16, IN_MOVED_TO | DN_RENAME_BIT], [32, IN_ATTRIB],
 ];
 const DN_MULTISHOT = 0x80000000;
 

@@ -80,7 +80,10 @@ export const showPid = (t: Task, pid: Pid | null): number => pid?.in(t.pidRef.ns
 
 export class IpcTable<T extends IpcObject> {
   private readonly slots = new Map<number, T>();
+  private readonly keys = new Map<number, T>();
   private last = -1;
+  /** /proc/sys/kernel/*_next_id: the id that the next object should get, or -1. */
+  next = -1;
   private sequence = 0;
 
   get size(): number {
@@ -95,6 +98,14 @@ export class IpcTable<T extends IpcObject> {
   }
   add(o: T, limit: number): number {
     if (this.slots.size >= limit) fail(ENOSPC);
+    if (o.key !== 0) this.keys.set(o.key, o);
+    const wanted = this.next;
+    this.next = -1;
+    if (wanted >= 0 && !this.slots.has(wanted % SLOTS)) {
+      o.id = wanted;
+      this.slots.set(wanted % SLOTS, o);
+      return wanted;
+    }
     // Numbers go round, so that an old id does not soon mean something else.
     do {
       if (++this.last >= SLOTS) {
@@ -106,7 +117,13 @@ export class IpcTable<T extends IpcObject> {
     this.slots.set(this.last, o);
     return o.id;
   }
+  /** Nobody finds it by its key any more, although it is still there. */
+  hide(o: T): void {
+    this.keys.delete(o.key);
+    o.key = 0;
+  }
   remove(o: T): void {
+    this.keys.delete(o.key);
     o.removed = true;
     this.slots.delete(o.id % SLOTS);
   }
@@ -120,8 +137,7 @@ export class IpcTable<T extends IpcObject> {
     return this.slots.get(index) ?? fail(EINVAL);
   }
   byKey(key: number): T | undefined {
-    for (const o of this.slots.values()) if (o.key === key) return o;
-    return undefined;
+    return this.keys.get(key);
   }
 
   /** shmget, semget and msgget. */

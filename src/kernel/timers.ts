@@ -99,6 +99,8 @@ export function findClock(t: Task, id: number): AnyClock | null {
   return cpuClock(kernel, () => (which === 1 ? p.usage().utime : processCpu(p)));
 }
 
+const SHORTEST_PERIOD = 20_000;
+
 /** Something that goes off at a time of a clock, once or again and again. */
 export class ClockTimer {
   private readonly kernel: Kernel;
@@ -107,9 +109,15 @@ export class ClockTimer {
   private timer: Timer | null = null;
   private at: bigint | null = null;
   interval = 0n;
-  private readonly moved = (): void => this.plan();
+  /** After it went off it waits for resume(), because nobody would notice more expirations before that. */
+  private readonly parks: boolean;
+  private parked = false;
+  private readonly moved = (): void => {
+    if (!this.parked) this.plan();
+  };
 
-  constructor(kernel: Kernel, clock: AnyClock, expired: (times: bigint) => void) {
+  constructor(kernel: Kernel, clock: AnyClock, expired: (times: bigint) => void, parks = false) {
+    this.parks = parks;
     this.kernel = kernel;
     this.clock = clock;
     this.expired = expired;
@@ -119,18 +127,35 @@ export class ClockTimer {
   get left(): bigint {
     if (this.at === null) return 0n;
     const d = this.at - this.clock.now();
-    return d > 0n ? d : 1n;
+    if (d > 0n) return d;
+    return this.parked ? this.interval - (-d % this.interval) : 1n;
   }
   set(value: bigint, interval: bigint, absolute: boolean): void {
     this.interval = interval;
+    this.parked = false;
     this.at = value === 0n ? null : absolute ? value : this.clock.now() + value;
     this.plan();
   }
-  private plan(): void {
+  private plan(again = false): void {
     this.timer?.cancel();
     this.timer = null;
     if (this.at === null) return;
-    this.timer = this.kernel.addTimer(this.clock.when(this.at), () => this.fire());
+    // An interval of some nanoseconds must leave time for the programs. Nothing gets lost, the expirations are counted.
+    const soonest = again ? this.kernel.now() + SHORTEST_PERIOD : 0;
+    this.timer = this.kernel.addTimer(Math.max(soonest, this.clock.when(this.at)), () => this.fire());
+  }
+  /** Go on after parking. Returns the number of expirations in the meantime. */
+  resume(): bigint {
+    if (!this.parked) return 0n;
+    this.parked = false;
+    const now = this.clock.now();
+    let times = 0n;
+    if (this.at !== null && now >= this.at) {
+      times = (now - this.at) / this.interval + 1n;
+      this.at += times * this.interval;
+    }
+    this.plan(true);
+    return times;
   }
   private fire(): void {
     this.timer = null;
@@ -141,12 +166,13 @@ export class ClockTimer {
       if (this.interval > 0n) {
         times = (now - at) / this.interval + 1n;
         this.at = at + times * this.interval;
+        this.parked = this.parks;
       } else {
         this.at = null;
       }
       this.expired(times);
     }
-    if (this.timer === null) this.plan();
+    if (this.timer === null && !this.parked) this.plan(true);
   }
   stop(): void {
     this.timer?.cancel();
@@ -214,34 +240,35 @@ export class ProcessTimers {
 
   create(clock: AnyClock, clockId: number, notify: number, signo: number, value: bigint | null, target: Task | null): PosixTimer {
     const id = this.lastId++;
-    const timer = new ClockTimer(this.kernel, clock, (times) => this.fired(p, times));
+    const timer = new ClockTimer(this.kernel, clock, (times) => this.fired(p, times), true);
     const p: PosixTimer = { id, clockId, timer, missed: 0, overrun: 0, notify, signo, value: value ?? BigInt(id), target, queued: null };
     this.posix.set(id, p);
     return p;
   }
   private fired(p: PosixTimer, times: bigint): void {
-    if (p.notify === 1) return; // SIGEV_NONE
+    if (p.notify === 1) return void p.timer.resume(); // SIGEV_NONE
     const more = Number(times);
     if (p.queued) {
       p.missed = Math.min(0x7fffffff, p.missed + more);
       return;
     }
-    p.missed = more - 1;
+    p.missed = Math.min(0x7fffffff, more - 1);
     const info: SigInfo = {
       signo: p.signo,
       code: SI_TIMER,
       timerId: p.id,
       value: p.value,
       onDequeue: (i) => {
-        p.overrun = p.missed;
-        i.overrun = p.missed;
+        p.overrun = i.overrun = Math.min(0x7fffffff, p.missed + Number(p.timer.resume()));
         p.missed = 0;
         p.queued = null;
       },
     };
     p.queued = info;
     const ok = p.target ? this.kernel.signals.sendToTask(p.target, info) : this.kernel.signals.sendToProcess(this.process, info);
-    if (!ok || !this.isPending(p, info)) p.queued = null;
+    if (ok && this.isPending(p, info)) return;
+    p.queued = null;
+    p.timer.resume();
   }
   /** A signal that is ignored or already pending never gets dequeued. */
   private isPending(p: PosixTimer, info: SigInfo): boolean {

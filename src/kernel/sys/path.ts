@@ -1,5 +1,5 @@
 /** Calls that take a path: open(2), stat(2), rename(2), xattr(7) and the rest of section 2 about names. */
-import { MS_NOATIME, MS_NODEV, MS_NODIRATIME, MS_NOEXEC, MS_NOSUID, MS_RELATIME, PathRef } from '../../fs/mount.ts';
+import { MS_NOATIME, MS_NODEV, MS_NODIRATIME, MS_NOEXEC, MS_NOSUID, MS_NOSYMFOLLOW, MS_RELATIME, PathRef } from '../../fs/mount.ts';
 import type { MountNode } from '../../fs/mount.ts';
 import { DentryNode } from '../../fs/dentry.ts';
 import type { TimeChange } from '../../fs/ops.ts';
@@ -115,7 +115,7 @@ function statfs(t: Task, sb: SuperBlock, mount: MountNode | null, out: number): 
   let flags = 0x20;
   if (mount) {
     if (mount.readOnly) flags |= 1;
-    const pairs: [number, number][] = [[MS_NOSUID, 2], [MS_NODEV, 4], [MS_NOEXEC, 8], [MS_NOATIME, 1024], [MS_NODIRATIME, 2048], [MS_RELATIME, 4096]];
+    const pairs: [number, number][] = [[MS_NOSUID, 2], [MS_NODEV, 4], [MS_NOEXEC, 8], [MS_NOATIME, 1024], [MS_NODIRATIME, 2048], [MS_RELATIME, 4096], [MS_NOSYMFOLLOW, 0x2000]];
     for (const [a, b] of pairs) if (mount.flags & a) flags |= b;
   }
   const w = new StructWriter(120).u64(s.type).u64(s.blockSize).u64(s.blocks).u64(s.free).u64(s.available).u64(s.files).u64(s.filesFree);
@@ -210,7 +210,7 @@ function getcwd(t: Task, addr: number, size: number): number {
   if (cwd.dentry.gone) fail(ENOENT);
   const path = pathString(cwd, root) ?? `(unreachable)${pathString(cwd, rootOf(cwd)) ?? '/'}`;
   if (path.length + 1 > PATH_MAX) fail(ENAMETOOLONG);
-  if (size < path.length + 1) fail(ERANGE);
+  if (size >= 0 && size < path.length + 1) fail(ERANGE);
   t.mem.write(addr, toBytes(path + '\0'));
   return path.length + 1;
 }

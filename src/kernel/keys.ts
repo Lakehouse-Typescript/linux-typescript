@@ -25,6 +25,7 @@ const [THREAD, PROCESS, SESSION, USER, USER_SESSION, GROUP, AUTHORITY, REQUESTOR
 const MAX_DEPTH = 6;
 const LINK_COST = 4;
 const MAX_PAYLOAD = (1 << 20) - 1;
+const NEGATIVE_FOR = 60_000_000_000n;
 
 interface KeyType {
   readonly name: string;
@@ -50,6 +51,8 @@ class Key {
   expires: bigint | null = null;
   revoked = false;
   invalid = false;
+  /** Stands for "there is no such key", so that nobody has to look again for a while. */
+  negative = false;
   /** KEYCTL_RESTRICT_KEYRING: no more links. */
   closed = false;
   readonly owner: UserNamespace;
@@ -151,13 +154,14 @@ export class Keys {
   /** Keys that ended some time ago lose their links. */
   private sweep(): void {
     const limit = this.kernel.realtime() - BigInt(this.kernel.settings.keysGcDelay) * 1000000000n;
-    const old = (k: Key): boolean => k.invalid || (k.expires !== null && k.expires < limit);
+    const old = (k: Key): boolean => k.invalid || (k.expires !== null && k.expires < (k.negative ? this.kernel.realtime() : limit));
     for (const ring of [...this.all.values()]) {
       for (const k of ring.links.filter(old)) this.detach(ring, k);
     }
   }
   private state(k: Key): number {
     if (k.revoked) return EKEYREVOKED;
+    if (k.negative) return ENOKEY;
     if (k.expires !== null && k.expires <= this.kernel.realtime()) return EKEYEXPIRED;
     return 0;
   }
@@ -238,7 +242,7 @@ export class Keys {
   }
 
   /** The key behind a number. Asks for rights, and unless `anyState` also that it is good. */
-  find(t: Task, id: number, wanted: number, options: { create?: boolean; anyState?: boolean } = {}): Key {
+  find(t: Task, id: number, wanted: number, options: { create?: boolean; anyState?: boolean; negative?: boolean } = {}): Key {
     let key: Key | null = null;
     let possessed = true;
     switch (id) {
@@ -270,7 +274,7 @@ export class Keys {
         possessed = key !== null && this.possesses(t, key);
     }
     if (!key || key.invalid) return fail(ENOKEY);
-    if (!options.anyState) this.demandAlive(key);
+    if (!options.anyState && !(options.negative && key.negative)) this.demandAlive(key);
     if (!this.grants(t, key, wanted, possessed)) fail(EACCES);
     return key;
   }
@@ -348,6 +352,7 @@ export class Keys {
     this.quota(k.uid, 0, payload.length - k.payload.length);
     k.payload = payload;
     k.expires = null;
+    k.negative = false;
   }
   private typeArg(t: Task, at: number): ByteString {
     const s = t.mem.readString(at, 32, EINVAL);
@@ -365,15 +370,34 @@ export class Keys {
     if (calloutAt !== 0) t.mem.readString(calloutAt, 4096, EINVAL);
     const ring = ringId === 0 ? null : this.findRing(t, ringId, WRITE);
     const type = TYPES.get(typeName) ?? fail(ENOKEY);
+    this.sweep();
     try {
       const k = this.match(t, this.roots(t), true, type, description);
       if (ring) this.link(ring, k);
       return k.id;
     } catch (e) {
-      // There is no helper program that could make the key.
-      if (e instanceof Errno && e.errno === ENOKEY && calloutAt !== 0) fail(ENOENT);
-      throw e;
+      if (!(e instanceof Errno) || e.errno !== ENOKEY || calloutAt === 0) throw e;
     }
+    const known = this.roots(t).some((root) => this.search(t, root, true, (k) => k.negative && k.type === type && k.description === description));
+    if (known) fail(ENOKEY);
+    // There is no helper program that could make the key.
+    const to = ring ?? this.defaultRing(t);
+    if (!this.grants(t, to, WRITE, true)) fail(EACCES);
+    const k = this.hold(this.make(type, description, t.cred.fsuid, t.cred.fsgid, 0x3f010000, t.cred.userns));
+    k.negative = true;
+    k.expires = this.kernel.realtime() + NEGATIVE_FOR;
+    try {
+      this.link(to, k);
+    } finally {
+      this.drop(k);
+    }
+    return fail(ENOENT);
+  }
+  /** Where request_key puts a new key when the caller names no keyring, see keyctl(2). */
+  private defaultRing(t: Task): Key {
+    const chosen = t.keys.defaultRing;
+    if (chosen >= 1 && chosen <= 5) return this.findRing(t, -chosen, 0);
+    return t.keys.thread ?? this.processRing(t.process) ?? t.keys.session ?? this.userKeys(t).session;
   }
 
   private joinSession(t: Task, nameAt: number): number {
@@ -395,7 +419,7 @@ export class Keys {
     return ring.id;
   }
   private describe(t: Task, id: number, out: number, size: number): number {
-    const k = this.find(t, id, VIEW);
+    const k = this.find(t, id, VIEW, { negative: true });
     const { userns } = t.cred;
     const text = toBytes(`${k.type.name};${userns.showUid(k.uid)};${k.gid < 0 ? 65534 : userns.showGid(k.gid)};${k.permissions.toString(16).padStart(8, '0')};${k.description}\0`);
     if (out !== 0 && size >= text.length) t.mem.write(out, text);
@@ -465,10 +489,10 @@ export class Keys {
   }
   private restrict(t: Task, id: number, typeAt: number, restriction: number): number {
     const type = typeAt === 0 ? null : this.typeArg(t, typeAt);
-    if (type === null && restriction !== 0) fail(EINVAL);
+    if ((type === null) !== (restriction === 0)) fail(EINVAL);
     const ring = this.findRing(t, id, SETATTR, false);
     // No type of key here knows rules of its own.
-    if (type !== null) fail(ENOENT);
+    if (type !== null) fail(TYPES.has(type) ? ENOENT : ENOKEY);
     if (ring.closed) fail(EEXIST);
     ring.closed = true;
     return 0;
@@ -548,13 +572,19 @@ export class Keys {
         return was;
       }
       case 15: {
-        const k = this.find(t, int(a), SETATTR);
+        const k = this.find(t, int(a), SETATTR, { negative: true });
         k.expires = b === 0 ? null : this.kernel.realtime() + BigInt(b % 2 ** 32) * 1000000000n;
         return 0;
       }
       case 16: return int(a) === 0 ? 0 : fail(int(a) < 0 ? EINVAL : ENOKEY);
       case 17: {
-        this.find(t, int(a), VIEW);
+        try {
+          this.find(t, int(a), VIEW);
+        } catch (e) {
+          // Without the right to see it, only a key under construction would do.
+          if (e instanceof Errno && e.errno === EACCES) fail(ENOKEY);
+          throw e;
+        }
         if (b !== 0 && c > 0) t.mem.write(b, new Uint8Array(1));
         return 1;
       }
@@ -625,12 +655,12 @@ export class Keys {
     let out = '';
     for (const k of [...this.all.values()].sort((a, b) => a.id - b.id)) {
       if (!this.grants(t, k, VIEW, this.possesses(t, k))) continue;
-      const flags = `I${k.revoked ? 'R' : '-'}-Q--${k.invalid ? 'i' : '-'}`;
+      const flags = `I${k.revoked ? 'R' : '-'}-Q-${k.negative ? 'N' : '-'}${k.invalid ? 'i' : '-'}`;
       const extra = k.isRing ? (k.links.length === 0 ? 'empty' : k.links.length) : k.type.name === 'big_key' ? `${k.payload.length} [buff]` : k.payload.length;
       const p = (v: string | number, n: number): string => String(v).padStart(n);
       out +=
         `${k.id.toString(16).padStart(8, '0')} ${flags} ${p(k.uses, 5)} ${p(left(k), 4)} ${k.permissions.toString(16).padStart(8, '0')} ` +
-        `${p(userns.showUid(k.uid), 5)} ${p(k.gid < 0 ? 65534 : userns.showGid(k.gid), 5)} ${k.type.name.padEnd(9)} ${k.description}: ${extra}\n`;
+        `${p(userns.showUid(k.uid), 5)} ${p(k.gid < 0 ? 65534 : userns.showGid(k.gid), 5)} ${k.type.name.padEnd(9)} ${k.description}${k.negative ? '' : `: ${extra}`}\n`;
     }
     return out;
   }

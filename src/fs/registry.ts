@@ -14,6 +14,7 @@ import type { Pty } from '../tty/pty.ts';
 import { HiddenFs, HiddenInode } from './anon.ts';
 import type { BlockDevice } from './block.ts';
 import { DentryNode } from './dentry.ts';
+import { ext4FileSystem } from './ext4/index.ts';
 import { IN_ACCESS, IN_CLOSE_NOWRITE, IN_CLOSE_WRITE, IN_MODIFY, IN_UNMOUNT } from './inotify.ts';
 import { FileLocks } from './locks.ts';
 import { MountNode, MS_NODEV, PathRef } from './mount.ts';
@@ -86,6 +87,7 @@ export class FileSystems implements Keeper {
     this.shmFs.keeper = this;
     this.register(new TmpFsType(kernel));
     this.register(new TmpFsType(kernel, 'ramfs'));
+    for (const name of ['ext4', 'ext3', 'ext2'] as const) this.register(ext4FileSystem(kernel, name));
     kernel.phys.reclaim = () => this.reclaim();
     this.planWriteback();
   }

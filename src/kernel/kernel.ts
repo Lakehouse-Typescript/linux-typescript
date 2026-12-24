@@ -445,8 +445,10 @@ export class Kernel implements KernelServices, Machine, CpuHost {
   private systemCall(t: Task): void {
     this.syscallCount++;
     const nr = t.x(17) | 0;
-    t.syscallNr = nr;
     t.syscallArg0 = t.xBig(10);
+    // No such call. The number also stands for "not in a call" below.
+    if (nr === -1) return t.setX(10, -ENOSYS);
+    t.syscallNr = nr;
     if (t.seccomp !== null || t.tracing?.wantsSyscalls === true) {
       t.routine = this.watchedCall(t);
       return;

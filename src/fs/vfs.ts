@@ -421,6 +421,8 @@ export abstract class OpenFile {
   /** Who gets SIGIO, see fcntl(2) F_SETOWN. */
   owner: unknown = null;
   ownerSignal = 0;
+  /** The open that made this also made the file. */
+  created = false;
 
   constructor(inode: Inode, path: Path | null, flags: number) {
     this.inode = inode;
@@ -484,6 +486,10 @@ export abstract class OpenFile {
   pollQueues(task?: TaskContext): readonly WaitQueue[] {
     return NO_QUEUES;
   }
+  /** Works with splice(2). Files that move whole messages do not. */
+  get spliceable(): boolean {
+    return true;
+  }
   /** Regular files are always ready and cannot be added to epoll. */
   get pollable(): boolean {
     return true;
@@ -494,8 +500,8 @@ export abstract class OpenFile {
   ioctl(task: TaskContext, request: number, arg: number): Maybe<number> {
     return fail(ENOTTY);
   }
-  /** The object to map, for mmap(2). */
-  mappable(task: TaskContext, shared: boolean, writable: boolean): Mappable {
+  /** The object to map, for mmap(2). Some devices only accept the range they have. */
+  mappable(task: TaskContext, shared: boolean, writable: boolean, offset = 0, length = 0): Mappable {
     return fail(ENODEV);
   }
   sync(dataOnly: boolean): void {

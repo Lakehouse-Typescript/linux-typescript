@@ -138,13 +138,14 @@ function readLock(t: Task, f: OpenFile, addr: number, ofd: boolean): { lock: Ran
   else if (whence !== SEEK_SET) fail(EINVAL);
   let end = FileLocks.END;
   if (length > 0) {
-    end = start + length - 1;
-    if (end >= 2 ** 63) fail(EOVERFLOW);
+    end = start + length;
+    if (end > 2 ** 63) fail(EOVERFLOW);
   } else if (length < 0) {
-    end = start - 1;
+    end = start;
     start += length;
   }
   if (start < 0) fail(EINVAL);
+  if (end === 2 ** 63) end = FileLocks.END;
   return { type, lock: { owner: ofd ? f : t.files, write: type === F_WRLCK, start, end, pid: ofd ? -1 : t.pid, ofd } };
 }
 
@@ -161,7 +162,7 @@ function lockCall(t: Task, fd: number, addr: number, how: 'get' | 'set' | 'wait'
     }
     const pid = hit.ofd ? -1 : (t.kernel.initPidns.numbers.get(hit.pid)?.in(t.pidRef.ns) ?? 0);
     const w = new StructWriter(32).u16(hit.write ? F_WRLCK : F_RDLCK).u16(SEEK_SET).u32(0).u64(hit.start);
-    w.u64(hit.end === FileLocks.END ? 0 : hit.end - hit.start + 1).u32(pid);
+    w.u64(hit.end === FileLocks.END ? 0 : hit.end - hit.start).u32(pid);
     t.mem.write(addr, w.bytes.subarray(0, 28));
     return 0;
   }
@@ -274,11 +275,11 @@ function fcntl(t: Task, fd: number, cmd: number, arg: number): Maybe<number> {
     case 1027: // F_DUPFD_QUERY
       return t.files.get(arg | 0, true) === f ? 1 : 0;
     case 1028: // F_CREATED_QUERY
-      return f.flags & 0o100 ? 1 : 0;
+      return f.created ? 1 : 0;
     case 1031: { // F_SETPIPE_SZ
       if (!(f instanceof PipeFile)) return fail(EBADF);
       const size = arg >>> 0;
-      if (size > 0x80000000 || size === 0) fail(EINVAL);
+      if (size > 0x80000000) fail(EINVAL);
       f.pipe.mayResize(t, size, t.kernel.settings.pipeMaxSize, t.capable(CAP_SYS_RESOURCE));
       return f.pipe.resize(size);
     }
@@ -451,9 +452,12 @@ function pollCall(t: Task, addr: number, count: number, deadline: number): { lis
   return { list, store, run: () => waitFiles(t, list, deadline) };
 }
 
+/** See personality(2). */
+const STICKY_TIMEOUTS = 0x4000000;
+
 /** Write back how much time is left, as ppoll and pselect do. */
 function storeLeft(t: Task, addr: number, deadline: number): void {
-  if (addr === 0 || deadline === Infinity) return;
+  if (addr === 0 || deadline === Infinity || t.personality & STICKY_TIMEOUTS) return;
   t.mem.writeSome(addr, timeBytes(BigInt(Math.max(0, deadline - t.kernel.now()))));
 }
 
@@ -479,7 +483,8 @@ function* select(t: Task, count: number, addrs: number[], timeout: number, maskA
     const size = t.mem.readU64(maskArg + 8);
     if (mask !== 0) useMask(t, readMask(t, mask, size));
   }
-  const n = Math.min(count, Math.max(t.files.size, 1), 1 << 20);
+  // Descriptors far above the highest open one are not even looked at, see BUGS in select(2).
+  const n = Math.min(count, Math.max(1, Math.ceil(t.files.size / 64)) * 64, 1 << 20);
   const bytes = Math.ceil(n / 64) * 8;
   const wanted = addrs.map((a) => (a === 0 ? null : t.mem.read(a, bytes)));
   const has = (set: Uint8Array | null, fd: number): boolean => set !== null && (set[fd >> 3]! & (1 << (fd & 7))) !== 0;

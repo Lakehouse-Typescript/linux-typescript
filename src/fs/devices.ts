@@ -76,6 +76,9 @@ class MemoryDevice extends OpenFile {
   override mappable(): Mappable {
     return this.minor === 5 ? { pages: null } : fail(ENODEV);
   }
+  override get pollable(): boolean {
+    return this.minor >= 8;
+  }
   override ioctl(task: TaskContext, request: number, arg: number): number {
     if (this.minor !== 8 && this.minor !== 9) return fail(ENOTTY);
     switch (request >>> 0) {
@@ -218,6 +221,9 @@ class BlockFile extends OpenFile {
   override mappable(): Mappable {
     return { pages: this.content.pages };
   }
+  override get pollable(): boolean {
+    return false;
+  }
   override sync(): void {
     this.content.pages!.writeOut();
     this.content.device.flush();
@@ -283,7 +289,7 @@ class BlockFile extends OpenFile {
         return 0;
       }
       default:
-        if (device instanceof LoopDisk) return this.devices.loopIoctl(t, device, request >>> 0, arg, this);
+        if (device instanceof Disk && device.inner instanceof LoopDisk) return this.devices.loopIoctl(t, device.inner, request >>> 0, arg, this);
         return fail(ENOTTY);
     }
   }
@@ -650,17 +656,17 @@ export class Devices {
         return 0;
       case 0x4c02: { // LOOP_SET_STATUS
         bound();
-        const r = new StructReader(mem.read(arg, 168));
-        loop.offset = r.at(36).i32();
-        loop.flags = (loop.flags & LO_FLAGS_READ_ONLY) | (r.at(48).u32() & (LO_FLAGS_AUTOCLEAR | LO_FLAGS_PARTSCAN));
-        loop.title = cString(r.at(52).raw(64));
+        const r = new StructReader(mem.read(arg, 160));
+        loop.offset = r.at(20).i32();
+        loop.flags = (loop.flags & LO_FLAGS_READ_ONLY) | (r.at(32).u32() & (LO_FLAGS_AUTOCLEAR | LO_FLAGS_PARTSCAN));
+        loop.title = cString(r.at(36).raw(64));
         this.capacityChanged(loop);
         return 0;
       }
       case 0x4c03: { // LOOP_GET_STATUS
         const { inode } = loop.file ?? fail(ENXIO);
-        const w = new StructWriter(168).u32(loop.index).skip(4).u64(inode.sb.dev).u64(inode.ino).u64(inode.rdev);
-        w.at(36).u32(loop.offset).u32(0).u32(0).u32(loop.flags).str(loop.title.slice(0, 63), 64);
+        const w = new StructWriter(160).u32(loop.index).u32(inode.sb.dev).u64(inode.ino).u32(inode.rdev);
+        w.u32(loop.offset).u32(0).u32(0).u32(loop.flags).str(loop.title.slice(0, 63), 64);
         mem.write(arg, w.bytes);
         return 0;
       }

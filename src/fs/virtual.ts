@@ -96,6 +96,7 @@ export interface TextSpec {
   open?(t: Task, flags: number): void;
   /** For files that poll(2) can watch for changes: the queue, and a number that grows with each change. */
   watch?: { queue: WaitQueue; version(): number };
+  ioctl?(t: Task, request: number, arg: number): number;
 }
 
 export class TextInode extends VirtualInode {
@@ -157,6 +158,9 @@ export class TextFile extends OpenFile {
   override get pollable(): boolean {
     return this.spec.watch !== undefined;
   }
+  override ioctl(task: TaskContext, request: number, arg: number): Maybe<number> {
+    return this.spec.ioctl ? this.spec.ioctl(task as Task, request, arg) : super.ioctl(task, request, arg);
+  }
 }
 
 /** A symbolic link. With `follow` it leads straight to an object instead of being read. */
@@ -167,6 +171,10 @@ export class LinkInode extends VirtualInode {
     super(sb, S_IFLNK | mode, ino);
     this.text = text;
     this.target = target;
+  }
+  /** Leads to an object and not to a name. */
+  get magic(): boolean {
+    return this.target !== null;
   }
   override readlink(): ByteString {
     return this.text();

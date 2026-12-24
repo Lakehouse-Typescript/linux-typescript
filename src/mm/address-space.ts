@@ -24,6 +24,7 @@ import { EACCES, EFAULT, EINVAL, ENAMETOOLONG, ENOMEM, EPERM, Errno, fail } from
 import type { UserMemory } from '../kernel/iobuf.ts';
 import { fromBytes } from '../lib/bytes.ts';
 import { getI64, getU64, setU64 } from '../lib/struct.ts';
+import { GuardPages } from './guard.ts';
 import type { PhysMem } from './phys.ts';
 import { PROT_EXEC, PROT_READ, PROT_WRITE, Vma } from './vma.ts';
 
@@ -89,6 +90,7 @@ export class AddressSpace implements UserMemory {
   /** Sorted by address, never overlapping. */
   vmas: Vma[] = [];
   private lastHit: Vma | null = null;
+  guards: GuardPages | null = null;
   /** Physical address of the top page table. */
   readonly root: number;
   private tables = 1;
@@ -430,6 +432,7 @@ export class AddressSpace implements UserMemory {
     if (list.some((v) => v.sealed)) fail(EPERM);
     for (const v of list) {
       this.release(v.start, v.end);
+      this.guards?.take(v.start, v.end);
       this.remove(v);
     }
     const i = this.position(start);
@@ -538,6 +541,7 @@ export class AddressSpace implements UserMemory {
       u32[i] = 0;
       u32[this.makeEntry(at + (va - old))] = e;
     });
+    this.guards?.move(old, at, oldLength);
     this.flush(old, old + oldLength);
     if (keepOld) {
       if (source!.locked) this.modify(source!, (s) => (s.locked = false));
@@ -554,6 +558,16 @@ export class AddressSpace implements UserMemory {
     for (const v of this.overlapping(start, end)) this.release(Math.max(v.start, start), Math.min(v.end, end));
   }
 
+  /** madvise(MADV_GUARD_INSTALL): the content goes, and every access is an error. */
+  guard(start: number, end: number): void {
+    this.release(start, end);
+    (this.guards ??= new GuardPages()).add(start, end);
+  }
+  unguard(start: number, end: number): void {
+    this.guards?.take(start, end);
+    if (this.guards?.empty) this.guards = null;
+  }
+
   /** Bring pages in ahead of their use. Problems are ignored unless `strict`. */
   populate(start: number, end: number, strict: boolean, write?: boolean): void {
     for (const v of this.overlapping(start, end)) {
@@ -565,7 +579,7 @@ export class AddressSpace implements UserMemory {
         const i = this.entry(va);
         if (i >= 0 && (this.phys.u32[i]! & need) === need) continue;
         if (!this.fault(va, access)) {
-          if (strict) fail(this.faultSignal === SIGBUS ? EFAULT : ENOMEM);
+          if (strict) fail(this.faultSignal === FAULT_OOM ? ENOMEM : EFAULT);
           break;
         }
       }
@@ -607,6 +621,7 @@ export class AddressSpace implements UserMemory {
     if (!vma) return this.refuse(SIGSEGV, SEGV_MAPERR);
     const need = access === ACCESS_WRITE ? PROT_WRITE : access === ACCESS_EXEC ? PROT_EXEC : PROT_READ | PROT_WRITE;
     if ((vma.prot & need) === 0) return this.refuse(SIGSEGV, SEGV_ACCERR);
+    if (this.guards?.has(va)) return this.refuse(SIGSEGV, SEGV_MAPERR);
     try {
       this.resolve(vma, pageDown(va), access === ACCESS_WRITE);
       this.minorFaults++;
@@ -766,6 +781,7 @@ export class AddressSpace implements UserMemory {
     ] as const;
     for (const f of fields) (child as unknown as Record<string, unknown>)[f] = this[f];
     child.exe = this.exe?.hold() ?? null;
+    child.guards = this.guards?.copy() ?? null;
     let promised = 0;
     for (const v of this.vmas) if (v.accounted && !v.dontFork) promised += v.pageCount;
     if (!this.machine.mayCommit(promised, this)) {
@@ -781,6 +797,7 @@ export class AddressSpace implements UserMemory {
         child.vmas.push(copy);
         copy.attach();
         child.account(copy, 1);
+        if (v.wipeOnFork) child.unguard(v.start, v.end);
         if (v.shared || v.wipeOnFork) continue;
         this.eachEntry(v.start, v.end, (i, va, e) => {
           // Pages of files and zeros are found again by a fault.

@@ -224,6 +224,13 @@ export class Processes {
         });
       }
       const pid = new Pid(ns.pidForChildren, r.setTid);
+      undo.push(() => pid.releaseIfUnused());
+      // The last thing that can go wrong, so it comes before the child is visible to anybody.
+      if (want(CLONE_PIDFD)) {
+        const fd = t.files.install(new PidFile(t, pid, 0, thread), true);
+        undo.push(() => void t.files.close(fd));
+        t.mem.writeU32(r.pidfd, fd);
+      }
       const parts = { space, fs, files, handlers, cred, ns, comm: t.comm };
 
       let p = t.process;
@@ -258,7 +265,7 @@ export class Processes {
       child.noNewPrivs = t.noNewPrivs;
       child.keepCaps = t.keepCaps;
       child.personality = t.personality;
-      child.timerSlack = t.timerSlack;
+      child.timerSlack = child.defaultSlack = t.timerSlack;
       child.ioPriority = t.ioPriority;
       child.seccomp = t.seccomp?.inherit() ?? null;
       child.thpDisabled = t.thpDisabled;
@@ -271,15 +278,16 @@ export class Processes {
         child.semUndo.users++;
       }
 
-      if (want(CLONE_PARENT_SETTID)) t.mem.writeU32(r.parentTid, pid.in(t.pidRef.ns));
-      if (want(CLONE_CHILD_SETTID)) {
+      // Too late to fail: a bad address only means that the number is not there.
+      const tell = (mem: { writeU32(at: number, n: number): void }, at: number, nr: number): void => {
         try {
-          space.writeU32(r.childTid, pid.own);
+          mem.writeU32(at, nr);
         } catch (e) {
           if (!(e instanceof Errno)) throw e;
         }
-      }
-      if (want(CLONE_PIDFD)) t.mem.writeU32(r.pidfd, t.files.install(new PidFile(t, pid, 0, thread), true));
+      };
+      if (want(CLONE_PARENT_SETTID)) tell(t.mem, r.parentTid, pid.in(t.pidRef.ns));
+      if (want(CLONE_CHILD_SETTID)) tell(space, r.childTid, pid.own);
       if (want(CLONE_VFORK)) p.vforkDone = false;
       return child;
     } catch (e) {
@@ -410,7 +418,6 @@ export class Processes {
 
   private processEnd(p: Process, last: Task): void {
     p.zombie = true;
-    p.pid.exitCode = p.exitStatus;
     p.timers?.stopAll();
     for (const fn of this.onProcessExit) fn(p);
 
@@ -507,19 +514,23 @@ export class Processes {
   }
 
   /** The last trace of a process disappears. */
-  reap(p: Process): void {
+  reap(p: Process, waited = false): void {
     if (p.reaped) return;
     p.reaped = true;
     const { parent } = p;
     if (parent) {
-      addUsage(parent.childUsage, p.usage());
-      addUsage(parent.childUsage, p.childUsage);
+      // Only for those who asked, see RUSAGE_CHILDREN in getrusage(2).
+      if (waited) {
+        addUsage(parent.childUsage, p.usage());
+        addUsage(parent.childUsage, p.childUsage);
+      }
       parent.children.delete(p);
     }
     p.leader.tracing?.tracer.process.tracees.delete(p.leader);
     p.group.group.delete(p);
     p.session.session.delete(p);
     p.pid.process = null;
+    p.pid.ended = { status: p.exitStatus, cgroup: p.leader.cgroup.id };
     if (p.pid.ns.init === p) p.pid.ns.init = null;
     for (const id of new Set([p.pid, p.group, p.session])) id.releaseIfUnused();
   }

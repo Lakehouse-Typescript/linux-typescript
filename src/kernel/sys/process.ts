@@ -9,7 +9,7 @@ import {
   CAP_LAST, CAP_SETPCAP, CAP_SYS_ADMIN, CAP_SYS_RESOURCE, capBit, CAPS_NONE, CAP_SYS_PTRACE,
 } from '../cred.ts';
 import {
-  E2BIG, EACCES, EAGAIN, EBADF, ECHILD, EFAULT, EINVAL, EPERM, Errno, ESRCH, fail, RESTART_IF_ALLOWED,
+  E2BIG, EACCES, EAGAIN, EBADF, ECHILD, EFAULT, EINVAL, EMFILE, EPERM, Errno, ESRCH, fail, RESTART_IF_ALLOWED,
 } from '../errno.ts';
 import { Exec } from '../exec.ts';
 import { UserBuf } from '../iobuf.ts';
@@ -191,7 +191,7 @@ function look(t: Task, match: Match, options: number): News | null {
     };
     if (!keep) {
       if (seenByTracer && c.parent !== p) t.kernel.processes.tracerSaw(c);
-      else t.kernel.processes.reap(c);
+      else t.kernel.processes.reap(c, true);
     }
     return news;
   };
@@ -485,7 +485,7 @@ function prctl(t: Task, option: number, a: number, b: number, c: number, d: numb
       const raw = new Uint8Array(16);
       const n = mem.readSome(a, raw);
       const end = raw.subarray(0, 15).indexOf(0);
-      if (end < 0 && n < 15) fail(EFAULT);
+      if (n < 15 && (end < 0 || end >= n)) fail(EFAULT);
       t.setName(fromBytes(raw.subarray(0, end < 0 ? 15 : end)));
       return 0;
     }
@@ -509,7 +509,7 @@ function prctl(t: Task, option: number, a: number, b: number, c: number, d: numb
     case 28:
       return setSecurebits(t, a);
     case 29: // TIMERSLACK
-      t.timerSlack = a <= 0 ? 50000 : a;
+      t.timerSlack = a <= 0 ? t.defaultSlack : a;
       return 0;
     case 30:
       return t.timerSlack;
@@ -660,6 +660,7 @@ function unshare(t: Task, flags: number): number {
   }
   if (flags & (CLONE_NEWIPC | CLONE_SYSVSEM)) t.kernel.processes.onLeaveIpc?.(t);
   if (flags & CLONE_FILES && t.files.users > 1) {
+    if (t.files.size > t.kernel.settings.nrOpen) fail(EMFILE);
     const own = t.files.copy();
     own.limit = t.files.limit;
     t.files.drop();
@@ -826,7 +827,7 @@ function membarrier(t: Task, cmd: number, flags: number): number {
     case 8:
     case 32:
     case 128:
-      return have & (cmd >>> 1) ? 0 : fail(EPERM);
+      return have & (cmd << 1) ? 0 : fail(EPERM);
     case 512:
       return have;
     default:

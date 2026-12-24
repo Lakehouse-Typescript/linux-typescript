@@ -90,7 +90,7 @@ export class Pipe {
       }
       if (got < want) break;
     }
-    if (done > 0) this.dataQueue.wakeAll(POLLIN | POLLRDNORM);
+    if (done > 0) this.dataQueue.wake(POLLIN | POLLRDNORM);
     return done;
   }
 
@@ -121,7 +121,7 @@ export class Pipe {
       }
       if (got < want) break;
     }
-    if (done > 0 && (wasFull || !this.full)) this.roomQueue.wakeAll(POLLOUT | POLLWRNORM);
+    if (done > 0 && (wasFull || !this.full)) this.roomQueue.wake(POLLOUT | POLLWRNORM);
     return done;
   }
 
