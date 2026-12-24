@@ -1,12 +1,12 @@
 /**
  * Run programs of the Linux Test Project, each in a kernel of its own:
  *
- *   node tools/ltp.ts [-j jobs] [-o results.json] [-t seconds] [-d MB] [-v] BASE.tar BUILD INSTALLED [test ...]
+ *   node tools/ltp.ts [-j jobs] [-o results.json] [-t seconds] [-d MB] [-f lists] [-v] BASE.tar BUILD INSTALLED [test ...]
  *   node tools/ltp.ts -one test BASE.tar BUILD INSTALLED      (output as it comes)
  *
  * BASE is a root filesystem with the shared libraries the tests need (several archives with commas between), BUILD a
  * built source tree, INSTALLED the same after `make install`. Tests are names
- * from runtest/syscalls, or all of them. With -d, /tmp is an ext4 disk of that
+ * from runtest/syscalls (or the lists named with -f, commas between), or all of them. With -d, /tmp is an ext4 disk of that
  * size, for the tests that want a filesystem on a device.
  */
 import { fork } from 'node:child_process';
@@ -28,7 +28,7 @@ interface Result {
 }
 
 const args = process.argv.slice(2);
-const options: Record<string, string> = { j: '3', o: '', t: '60', d: '0' };
+const options: Record<string, string> = { j: '3', o: '', t: '60', d: '0', f: 'syscalls' };
 let verbose = false;
 while (args[0]?.startsWith('-')) {
   const a = args.shift()!.slice(1);
@@ -39,23 +39,30 @@ const live = options.one !== undefined;
 let images: Uint8Array[] | null = null;
 const [base, build, installed, ...names] = args as [string, string, string, ...string[]];
 const tests = new Map<string, string>();
-for (const line of readFileSync(join(build, 'runtest/syscalls'), 'utf8').split('\n')) {
-  const m = /^([^#\s]\S*)\s+(.+)$/.exec(line.trim());
-  if (m) tests.set(m[1]!, m[2]!);
+for (const list of options.f!.split(',')) {
+  for (const line of readFileSync(join(build, 'runtest', list), 'utf8').split('\n')) {
+    const m = /^([^#\s]\S*)\s+(.+)$/.exec(line.trim());
+    if (m) tests.set(m[1]!, m[2]!);
+  }
 }
 
 /** Test programs live in one directory with the helpers they start. */
 function filesFor(program: string): TarFile[] {
-  const top = join(build, 'testcases/kernel/syscalls');
+  const kernel = join(build, 'testcases/kernel');
   const bin = join(installed, 'opt/ltp/testcases/bin');
   const found = new Set<string>();
   const list = (dir: string): string[] => readdirSync(dir, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? list(join(dir, e.name)) : [e.name]));
-  for (const dir of readdirSync(top)) {
-    if (!statSync(join(top, dir)).isDirectory()) continue;
-    const inside = list(join(top, dir));
-    if (inside.includes(program)) for (const f of inside) if (existsSync(join(bin, f))) found.add(f);
+  for (const part of options.f === 'syscalls' ? ['syscalls'] : ['syscalls', 'containers', 'controllers']) {
+    for (const dir of readdirSync(join(kernel, part))) {
+      const path = join(kernel, part, dir);
+      if (!statSync(path).isDirectory()) continue;
+      const inside = list(path);
+      if (inside.includes(program)) for (const f of inside) if (existsSync(join(bin, f))) found.add(f);
+    }
   }
   found.add(program);
+  // Shell tests share a library with helper programs.
+  if (program.endsWith('.sh')) for (const f of readdirSync(bin)) if (/^tst_|_lib\.sh$|^(ns|cgroup)_/.test(f)) found.add(f);
   const files = [...found].filter((f) => existsSync(join(bin, f))).map((f) => ({ name: `opt/ltp/testcases/bin/${f}`, data: new Uint8Array(readFileSync(join(bin, f))), mode: 0o755 }));
   const data = join(installed, 'opt/ltp/testcases/data');
   if (existsSync(join(data, program))) {
@@ -127,7 +134,7 @@ class Worker {
     });
   }
   private spawn(): ChildProcess {
-    const child = fork(import.meta.filename, [...(verbose ? ['-v'] : []), '-d', options.d!, '-serve', '1', base, build, installed], { stdio: ['ignore', 'pipe', 'pipe', 'ipc'], execArgv: ['--max-old-space-size=3000'] });
+    const child = fork(import.meta.filename, [...(verbose ? ['-v'] : []), '-d', options.d!, '-f', options.f!, '-serve', '1', base, build, installed], { stdio: ['ignore', 'pipe', 'pipe', 'ipc'], execArgv: ['--max-old-space-size=3000'] });
     for (const s of [child.stdout!, child.stderr!]) s.on('data', (b: Buffer) => void (this.stderr = (this.stderr + b.toString('latin1')).slice(-100000)));
     return child;
   }
