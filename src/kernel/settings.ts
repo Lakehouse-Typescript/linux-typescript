@@ -13,7 +13,7 @@ export class Settings {
   mmapMinAddr = 65536;
   randomizeVaSpace = 2;
   /** /proc/sys/fs/file-max, nr_open */
-  fileMax = 100000;
+  fileMax = 0x7fffffffffffffffn;
   nrOpen = 1048576;
   corePattern = 'core';
   coreUsesPid = 0;

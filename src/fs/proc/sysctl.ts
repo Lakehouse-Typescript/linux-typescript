@@ -67,6 +67,16 @@ function number(get: (t: Task) => number, set: ((v: number, t: Task) => void) | 
     mode: set ? 0o644 : 0o444,
   };
 }
+/** One number of up to 64 bits. */
+const large = (get: (t: Task) => bigint, set: (v: bigint, t: Task) => void, bits: 63 | 64): Sysctl => ({
+  read: (t) => `${get(t)}\n`,
+  write: (t, text) => {
+    const { values, used } = some(text, 1);
+    if (values[0]! < 0n || values[0]! >> BigInt(bits)) fail(EINVAL);
+    set(values[0]!, t);
+    return used;
+  },
+});
 const fixed = (value: string | number): Sysctl => ({ read: () => `${value}\n`, mode: 0o444 });
 /** Kept for programs that look at it. Changes nothing here. */
 function kept(initial: string | number): Sysctl {
@@ -126,15 +136,6 @@ function table(fs: ProcFs): Record<string, Sysctl> {
   });
   const ipc = (name: 'shmMni' | 'shmRmidForced' | 'msgMax' | 'msgMnb' | 'msgMni' | 'mqQueuesMax' | 'mqMsgMax' | 'mqMsgSizeMax' | 'mqMsgDefault' | 'mqMsgSizeDefault', min = 0, max = 0x7fffffff): Sysctl =>
     number((t) => t.ns.ipc[name], (v, t) => void (t.ns.ipc[name] = v), min, max);
-  const big = (name: 'shmMax' | 'shmAll'): Sysctl => ({
-    read: (t) => `${t.ns.ipc[name]}\n`,
-    write: (t, text) => {
-      const { values, used } = some(text, 1);
-      if (values[0]! < 0n || values[0]! >> 64n) fail(EINVAL);
-      t.ns.ipc[name] = values[0]!;
-      return used;
-    },
-  });
   const nextId = (table: 'msgs' | 'sems' | 'shm'): Sysctl => number((t) => t.ns.ipc[table].next, (v, t) => void (t.ns.ipc[table].next = v), 0);
   const bootId = uuid(kernel.random(16));
   let logged = SECCOMP_ACTIONS.replace(' allow', '');
@@ -225,8 +226,8 @@ function table(fs: ProcFs): Record<string, Sysctl> {
     'kernel/sem_next_id': nextId('sems'),
     'kernel/shm_next_id': nextId('shm'),
     'kernel/shm_rmid_forced': ipc('shmRmidForced', 0, 1),
-    'kernel/shmall': big('shmAll'),
-    'kernel/shmmax': big('shmMax'),
+    'kernel/shmall': large((t) => t.ns.ipc.shmAll, (v, t) => void (t.ns.ipc.shmAll = v), 64),
+    'kernel/shmmax': large((t) => t.ns.ipc.shmMax, (v, t) => void (t.ns.ipc.shmMax = v), 64),
     'kernel/shmmni': ipc('shmMni', 0, 32768),
     'kernel/softlockup_panic': kept(0),
     'kernel/sysctl_writes_strict': setting('sysctlWritesStrict', -1, 1),
@@ -253,7 +254,7 @@ function table(fs: ProcFs): Record<string, Sysctl> {
     'fs/dentry-state': fixed('0\t0\t45\t0\t0\t0'),
     'fs/dir-notify-enable': kept(1),
     'fs/epoll/max_user_watches': kept(Math.floor((kernel.phys.total * 4096) / 25 / 160)),
-    'fs/file-max': number(() => s.fileMax, (v) => void (s.fileMax = v), 0, 2 ** 63),
+    'fs/file-max': large(() => s.fileMax, (v) => void (s.fileMax = v), 63),
     'fs/file-nr': { read: () => `${kernel.filesystems.openFiles}\t0\t${s.fileMax}\n`, mode: 0o444 },
     'fs/inode-nr': fixed('0\t0'),
     'fs/inode-state': fixed('0\t0\t0\t0\t0\t0\t0'),
