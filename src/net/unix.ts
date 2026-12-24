@@ -796,7 +796,9 @@ export class UnixSocket extends Socket {
     const { peer } = this;
     if (peer && !this.datagram) {
       peer.readShut = peer.writeShut = true;
-      if (this.awaited || this.queue.some((p) => p.data.length > p.used)) peer.pendingError = ECONNRESET;
+      // Measured: empty messages count as well, except for a single one.
+      const unread = this.queue.some((p) => p.data.length > p.used) || (!this.stream && this.queue.length > 1);
+      if (this.awaited || unread) peer.pendingError = ECONNRESET;
       peer.wakeAll();
     }
     this.empty();

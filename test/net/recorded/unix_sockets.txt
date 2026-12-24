@@ -733,6 +733,48 @@
   a.send(b'x', 0) = EPIPE [2355]
   a.error = 0 [2355]
   a [2355]
+# one end closes and has not read everything
+-- 0
+  b.send(b'', 0) = 0 [304]
+  a.recv(99, 2) = (0, b'') [345]
+  a.close()
+  b [2355]
+  b.error = 0 [2355]
+-- 1
+  b.send(b'x', 0) = 1 [304]
+  a.recv(99, 2) = (1, b'x') [345]
+  a.close()
+  b [235d]
+  b.error = ECONNRESET [2355]
+-- 0 0
+  b.send(b'', 0) = 0 [304]
+  b.send(b'', 0) = 0 [304]
+  a.recv(99, 2) = (0, b'') [345]
+  a.close()
+  b [235d]
+  b.error = ECONNRESET [2355]
+-- 0 1
+  b.send(b'', 0) = 0 [304]
+  b.send(b'x', 0) = 1 [304]
+  a.recv(99, 2) = (0, b'') [345]
+  a.close()
+  b [235d]
+  b.error = ECONNRESET [2355]
+-- 1 0
+  b.send(b'x', 0) = 1 [304]
+  b.send(b'', 0) = 0 [304]
+  a.recv(99, 2) = (1, b'x') [345]
+  a.close()
+  b [235d]
+  b.error = ECONNRESET [2355]
+-- 0 0 0
+  b.send(b'', 0) = 0 [304]
+  b.send(b'', 0) = 0 [304]
+  b.send(b'', 0) = 0 [304]
+  a.recv(99, 2) = (0, b'') [345]
+  a.close()
+  b [235d]
+  b.error = ECONNRESET [2355]
 # shutdown
 -- stream 0
   b.send(b'old', 0) = 3 [304]

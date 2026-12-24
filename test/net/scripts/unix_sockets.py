@@ -111,6 +111,17 @@ for word, kind in KINDS.items():
             a.error()
             a.look()
 
+title('one end closes and has not read everything')
+for sizes in ('',), ('x',), ('', ''), ('', 'x'), ('x', ''), ('', '', ''):
+    print('--', *map(len, sizes))
+    a, b = pair(SEQPACKET)
+    for data in sizes:
+        b.send(data)
+    a.recv(flags=PEEK)
+    a.close()
+    b.look()
+    b.error()
+
 title('shutdown')
 for word, kind in KINDS.items():
     for how in 0, 1, 2:
