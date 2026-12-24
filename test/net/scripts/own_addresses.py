@@ -166,7 +166,7 @@ for device, peer in ('va', 'vb'), ('vb', 'va'):
 title('who gets an answer from ARP')
 wire = S.socket(S.AF_PACKET, S.SOCK_RAW)
 wire.bind(('vb', 0x806))
-wire.settimeout(0.03)
+wire.settimeout(0.01)
 
 
 def learned():

@@ -20,7 +20,7 @@ This table names the document behind each part.
 | Bridge, VLAN, macvlan, ipvlan, veth, tun | IEEE 802.1D and 802.1Q as described in public texts, Documentation/networking/tuntap.rst and ipvlan.rst, ip-link(8), bridge(8), behaviour of a real system |
 | Netlink: routes, links, addresses, rules, neighbours, diagnostics, uevents, generic | netlink(7), rtnetlink(7), sock_diag(7), RFC 3549, Documentation/userspace-api/netlink, messages exchanged by `ip`, `bridge` and `ss` with a real system |
 | Packet filter: nf_tables, extensions of iptables, connection tracking, NAT | nft(8), iptables(8), iptables-extensions(8), conntrack(8), constants and layouts in the uapi headers, Documentation/networking/{nf_conntrack-sysctl,tproxy}.rst, RFC 5382, messages exchanged by `nft`, `iptables` and `conntrack` with a real system, counters of about 110 expressions there |
-| Gateway, DHCP and DNS servers, NAT to the host | RFC 2131, 2132, 1035, 6891, 4787. The addresses follow the user network of QEMU as its manual describes it |
+| Gateway, DHCP and DNS servers, NAT to the host | RFC 2131, 2132, 1035, 6303, 6761, 6891, 4787. The addresses follow the user network of QEMU as its manual describes it |
 | Browser relay | RFC 6455, a protocol of our own |
 | Outputs in test/net/recorded | written by the scripts next to them on a real 6.18 system |
 | Device ioctls | netdevice(7), arp(7), answers of a real system |

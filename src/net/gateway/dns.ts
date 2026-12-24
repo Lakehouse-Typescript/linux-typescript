@@ -70,7 +70,7 @@ export function readQuery(b: Uint8Array): DnsQuery | null {
 }
 
 /** Ask the host and build the answer. `limit` is how long it may be. */
-export async function answer(host: HostNetwork, q: DnsQuery, limit: number): Promise<Uint8Array> {
+export async function answer(host: Pick<HostNetwork, 'resolve'>, q: DnsQuery, limit: number): Promise<Uint8Array> {
   if (q.question.length === 0) return reply(q, FORMERR, [], limit);
   if ((q.flags >> 11) & 15) return reply(q, NOTIMP, [], limit);
   const type = TYPES[q.type];

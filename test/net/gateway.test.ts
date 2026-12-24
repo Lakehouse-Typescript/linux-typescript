@@ -8,8 +8,9 @@ import { StructReader, StructWriter } from '../../src/lib/struct.ts';
 import { formatIp } from '../../src/net/addr.ts';
 import { DhcpServer } from '../../src/net/gateway/dhcp.ts';
 import { answer, readQuery } from '../../src/net/gateway/dns.ts';
-import type { DatagramEvents, HostNetwork, HostStream, StreamEvents } from '../../src/net/gateway/host.ts';
+import type { DatagramEvents, HostNetwork, HostRecord, HostStream, StreamEvents } from '../../src/net/gateway/host.ts';
 import { Gateway } from '../../src/net/gateway.ts';
+import type { GatewayOptions } from '../../src/net/gateway.ts';
 import { startRelay } from '../../tools/net-relay.ts';
 import type { Job } from '../support/fake.ts';
 import { inet, nameOf, World } from './support/program.ts';
@@ -34,7 +35,10 @@ class PaperHost implements HostNetwork {
     this.udp.push(events);
     return { send: (d: Uint8Array, address: string, port: number) => void this.sent.push(`${address}:${port} ${d.length}`), close: () => void this.sent.push('close') };
   }
-  resolve(name: string, type: string) {
+  readonly asked: string[] = [];
+  resolve(name: string, type: string): Promise<HostRecord[]> {
+    this.asked.push(`${name} ${type}`);
+    if (name === 'silent.test') return new Promise(() => {});
     if (name === 'nowhere.test') return Promise.reject(Object.assign(new Error(), { code: 'ENOTFOUND' }));
     if (type === 'MX') return Promise.resolve([{ type, ttl: 9, value: { priority: 10, exchange: 'mail.test' } }]);
     if (type === 'TXT') return Promise.resolve(Array.from({ length: 40 }, () => ({ type, ttl: 9, value: ['x'.repeat(60)] })));
@@ -48,10 +52,10 @@ class PaperHost implements HostNetwork {
   }
 }
 
-function setup() {
+function setup(options: GatewayOptions = {}) {
   const w = new World();
   const host = new PaperHost();
-  const g = new Gateway(w.ns, host);
+  const g = new Gateway(w.ns, host, options);
   g.configureGuest();
   w.pass(2);
   return { w, host, g, p: w.program() };
@@ -242,6 +246,64 @@ test('the DNS server answers over UDP and TCP', async () => {
   await new Promise(setImmediate);
   w.settle();
   assert.equal(p.recv(t).slice(-4), '\xc0\0\x02\x07');
+});
+
+/** Asks the gateway over UDP. Gives the code of the answer, and the end of its first record. */
+async function lookUp({ w, p }: ReturnType<typeof setup>, name: string, type: number, seconds = 0): Promise<string> {
+  const u = p.socket(2, 2);
+  p.send(u, question(name, type), 0, inet('10.0.2.3', 53));
+  w.pass(seconds);
+  // Promises of the host come in between.
+  for (let i = 0; i < 3; i++) await new Promise(setImmediate);
+  w.settle();
+  const b = Buffer.from(p.recv(u, 512, 0x40), 'latin1');
+  p.close(u);
+  if (b.length < 12) return 'nothing';
+  const code = b[3]! & 15;
+  if (code !== 0 || b[7] === 0) return ['empty', 'format', 'failed', 'unknown'][code]!;
+  const value = b.subarray(b.lastIndexOf(Buffer.from([0xc0, 12])) + 12);
+  return type === 1 ? value.join('.') : type === 28 ? value.toString('hex') : value.toString('latin1').replace(/[\0-\x1f]/g, '.');
+}
+
+test('names and addresses that mean nothing outside', async () => {
+  const [A, PTR, AAAA] = [1, 12, 28];
+  const s = setup({ hostname: 'box', domain: 'example.org' });
+  const digits = (low: string, high: string): string => `${[...high.padEnd(31, '0').slice(0, 32 - low.length)].concat([...low]).reverse().join('.')}.ip6.arpa`;
+  assert.equal(await lookUp(s, '0.0.0.0.in-addr.arpa', PTR), 'unknown');
+  assert.equal(await lookUp(s, '1.0.0.127.in-addr.arpa', PTR), 'unknown');
+  assert.equal(await lookUp(s, '127.in-addr.arpa', PTR), 'empty');
+  assert.equal(await lookUp(s, '7.7.254.169.IN-ADDR.arpa', PTR), 'unknown');
+  assert.equal(await lookUp(s, '255.255.255.255.in-addr.arpa', PTR), 'empty');
+  assert.equal(await lookUp(s, digits('0', '0'), PTR), 'empty');
+  assert.equal(await lookUp(s, digits('1', '0'), PTR), 'empty');
+  assert.equal(await lookUp(s, digits('9', 'fe80'), PTR), 'unknown');
+  assert.equal(await lookUp(s, digits('9', 'fec0'), PTR), 'unknown');
+  assert.equal(await lookUp(s, digits('2', 'fec0'), PTR), '.host.internal.');
+  assert.equal(await lookUp(s, '2.2.0.10.in-addr.arpa', PTR), '.host.internal.');
+  assert.equal(await lookUp(s, '3.2.0.10.in-addr.arpa', PTR), 'unknown');
+  assert.equal(await lookUp(s, '15.2.0.10.in-addr.arpa', PTR), '.box.example.org.');
+  assert.equal(await lookUp(s, 'Box', A), '10.0.2.15');
+  assert.equal(await lookUp(s, 'host.internal', A), '10.0.2.2');
+  assert.equal(await lookUp(s, 'host.internal', AAAA), 'fec00000000000000000000000000002');
+  assert.equal(await lookUp(s, 'host.internal', PTR), 'empty');
+  assert.equal(await lookUp(s, 'some.localhost', A), '127.0.0.1');
+  assert.deepEqual(s.host.asked, []);
+  // Other private networks may have names.
+  await lookUp(s, '9.1.168.192.in-addr.arpa', PTR);
+  await lookUp(s, '9.3.0.10.in-addr.arpa', PTR);
+  assert.deepEqual(s.host.asked, ['9.1.168.192.in-addr.arpa PTR', '9.3.0.10.in-addr.arpa PTR']);
+
+  const closed = setup({ loopback: false });
+  assert.equal(await lookUp(closed, '2.2.0.10.in-addr.arpa', PTR), 'unknown');
+  await lookUp(closed, 'host.internal', A);
+  assert.deepEqual(closed.host.asked, ['host.internal A']);
+});
+
+test('an answer even when the host has none', async () => {
+  const s = setup();
+  assert.equal(await lookUp(s, 'silent.test', 1, 2), 'nothing');
+  assert.equal(await lookUp(s, 'silent.test', 1, 3.1), 'failed');
+  assert.equal(await lookUp(s, 'host.test', 1), '192.0.2.7');
 });
 
 test('the DHCP server gives everyone an address of their own', () => {

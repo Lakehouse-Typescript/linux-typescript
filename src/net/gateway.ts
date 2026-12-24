@@ -21,6 +21,7 @@ import { DhcpServer } from './gateway/dhcp.ts';
 import { answer, readQuery, splitMessages, withLength } from './gateway/dns.ts';
 import type { HostListener, HostNetwork, HostStream, StreamEvents } from './gateway/host.ts';
 import { Splice } from './gateway/splice.ts';
+import { Names } from './gateway/names.ts';
 import { sendDatagram, UdpRelay } from './gateway/udp-relay.ts';
 import { NetNamespace } from './namespace.ts';
 import type { Packet } from './packet.ts';
@@ -47,7 +48,7 @@ export interface GatewayOptions {
   mac?: Uint8Array;
   /** Whether 10.0.2.2 leads to the loopback device of the host. On unless switched off. */
   loopback?: boolean;
-  /** Given to the guest over DHCP. */
+  /** Given to the guest over DHCP, and known to the DNS server. */
   hostname?: string;
   domain?: string;
 }
@@ -88,6 +89,7 @@ export class Gateway {
   private readonly door: Door;
   private readonly udp: UdpRelay;
   private readonly dhcp: DhcpServer;
+  private readonly names: Names;
   private readonly splices = new Set<Splice>();
   private readonly listeners = new Set<HostListener>();
 
@@ -127,6 +129,11 @@ export class Gateway {
     this.dhcp = new DhcpServer({
       router: HOST4, mask: MASK >>> 0, dns: DNS4, first: GUEST4, last: LAST4, mtu: 1500, lease: 86400, hostname: options.hostname, domain: options.domain,
     });
+    this.names = new Names(host, kernel, [[HOST4, 3], [HOST6, 8]]);
+    if (this.loopback) this.names.add('host.internal', [HOST4, HOST6]);
+    const { hostname, domain } = options;
+    if (hostname && domain) this.names.add(`${hostname}.${domain}`, [GUEST4, GUEST6]);
+    if (hostname) this.names.add(hostname, [GUEST4, GUEST6]);
     guest.addDevice(this.device);
   }
 
@@ -188,7 +195,7 @@ export class Gateway {
     };
     const isDns = (c.localIp === DNS4 || c.localIp === DNS6) && c.localPort === DNS_PORT;
     const address = this.outside(c.localIp);
-    if (isDns) s.stream = new DnsStream(this.host, s.events);
+    if (isDns) s.stream = new DnsStream(this.names, s.events);
     else if (address === null || c.localIp === DNS4 || c.localIp === DNS6) s.events.close(ECONNREFUSED);
     else s.stream = this.host.connectTcp(address, c.localPort, s.events);
     return false;
@@ -227,7 +234,7 @@ export class Gateway {
     if (dst === DNS4 || dst === DNS6) {
       if (dport !== DNS_PORT) return false;
       const q = readQuery(data);
-      if (q) void answer(this.host, q, q.limit).then((b) => this.kernel.post(() => sendDatagram(this.ns, dst, DNS_PORT, src, sport, b)));
+      if (q) void answer(this.names, q, q.limit).then((b) => this.kernel.post(() => sendDatagram(this.ns, dst, DNS_PORT, src, sport, b)));
       return true;
     }
     const reply = dst === HOST4 ? this.replies.get(dport) : undefined;
@@ -351,14 +358,14 @@ const isLoopback = (address: string): boolean => address === '::1' || address.st
 
 /** DNS over TCP, for answers that are too long for a datagram. */
 class DnsStream implements HostStream {
-  private readonly host: HostNetwork;
+  private readonly names: Names;
   private readonly events: StreamEvents;
   private rest = new Uint8Array(0);
   private open = 0;
   private ending = false;
 
-  constructor(host: HostNetwork, events: StreamEvents) {
-    this.host = host;
+  constructor(names: Names, events: StreamEvents) {
+    this.names = names;
     this.events = events;
     events.open();
   }
@@ -372,7 +379,7 @@ class DnsStream implements HostStream {
       const q = readQuery(m);
       if (!q) continue;
       this.open++;
-      void answer(this.host, q, 65535).then((b) => {
+      void answer(this.names, q, 65535).then((b) => {
         this.events.data(withLength(b));
         this.open--;
         this.finish();

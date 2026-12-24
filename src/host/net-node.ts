@@ -65,6 +65,8 @@ function datagrams(socket: dgram.Socket, events: DatagramEvents): HostDatagrams 
 export class NodeNetwork implements HostNetwork {
   /** Both kinds of address come from one question, and programs ask for both. */
   private readonly lookups = new Map<string, Promise<dns.LookupAddress[]>>();
+  /** Gives up while whoever asked is still waiting. */
+  private readonly resolver = new dns.promises.Resolver({ timeout: 1000, tries: 2 });
 
   connectTcp(address: string, port: number, events: StreamEvents): HostStream {
     const socket = net.connect({ host: address, port, noDelay: true, allowHalfOpen: true });
@@ -85,7 +87,7 @@ export class NodeNetwork implements HostNetwork {
       if (found.length === 0) throw Object.assign(new Error('no such record'), { code: 'ENODATA' });
       return found.map((a) => ({ type, ttl: 60, value: a.address }));
     }
-    const answer: unknown = await dns.promises.resolve(name, type);
+    const answer: unknown = await this.resolver.resolve(name, type);
     return (Array.isArray(answer) ? answer : [answer]).map((value: unknown) => ({ type, ttl: 60, value }));
   }
   /** The way of the operating system, which also knows /etc/hosts and the like. */
