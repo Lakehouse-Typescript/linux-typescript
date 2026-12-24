@@ -124,6 +124,8 @@ export abstract class NetDevice {
   /** Multicast groups and how many joined. */
   readonly groups = new Map<Ip, number>();
   readonly macGroups = new Map<ByteString, number>();
+  /** Those of them that a program added to the device itself, `ip maddr add`. */
+  readonly staticMacs = new Set<ByteString>();
   /** Takes frames before the protocols do. Returns true when it used the frame. */
   intercept: ((p: Packet) => boolean) | null = null;
   /** VLAN and macvlan devices on top of this one. */

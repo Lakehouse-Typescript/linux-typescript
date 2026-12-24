@@ -1,5 +1,6 @@
 """rtnetlink without any library: requests, dumps, errors, and what listeners hear."""
 import errno
+import fcntl
 import socket
 import struct
 import time
@@ -201,6 +202,24 @@ s.ask('no such table', ROUTE + GET, DUMP, route(kind=0, protocol=0, table=0) + a
 s.ask('one protocol', ROUTE + GET, DUMP, route(kind=0, protocol=4, table=0))
 s.ask('unknown request', 98, DUMP, b'\0' * 16)
 s.ask('error that is cut', LINK + DEL, ACK, link(99))
+
+title('link layer groups')
+
+
+def groups(words, request, address):
+    try:
+        fcntl.ioctl(n.s, request, b'v1'.ljust(18, b'\0') + address.ljust(14, b'\0'))
+        done = 'ok'
+    except OSError as e:
+        done = errno.errorcode[e.errno]
+    print('  %s: %s,' % (words, done), *(' '.join(x.split()[1:]) for x in open('/proc/net/dev_mcast') if x.split()[1] == 'v1' and ' 3333' not in x))
+
+
+ADD, REMOVE = 0x8931, 0x8932
+ALL_HOSTS, SOME = b'\1\0\x5e\0\0\1', b'ff\0\0\0f'
+for words, request, address in (('add', ADD, SOME), ('again', ADD, SOME), ('remove', REMOVE, SOME), ('again', REMOVE, SOME),
+                                ('one that is there', ADD, ALL_HOSTS), ('and back', REMOVE, ALL_HOSTS), ('not ours', REMOVE, ALL_HOSTS)):
+    groups(words, request, address)
 
 title('the end')
 n.ask('delete one of a pair', LINK + DEL, ACK, link(3))

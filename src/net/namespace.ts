@@ -187,6 +187,7 @@ export class NetNamespace {
     this.ip6.mld.forget(dev);
     dev.groups.clear();
     dev.macGroups.clear();
+    dev.staticMacs.clear();
     this.taps.deviceGone(dev);
     this.udp.deviceGone(dev);
     this.devices.delete(dev.index);

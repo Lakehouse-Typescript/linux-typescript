@@ -894,6 +894,14 @@
   error ENOTSUP 0x100 36
 -- error that is cut
   error ENODEV 0x100 36
+# link layer groups
+  add: ok, v1 1 0 01005e000001 v1 1 1 666600000066
+  again: ok, v1 1 0 01005e000001 v1 1 1 666600000066
+  remove: ok, v1 1 0 01005e000001
+  again: ENOENT, v1 1 0 01005e000001
+  one that is there: ok, v1 2 1 01005e000001
+  and back: ok, v1 1 0 01005e000001
+  not ours: ENOENT, v1 1 0 01005e000001
 # the end
 -- delete one of a pair
   error 0 0x100 36

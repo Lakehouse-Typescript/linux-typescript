@@ -72,7 +72,7 @@ export class UdpSocket extends InetSocket {
   override bind(task: TaskContext, address: Uint8Array): void {
     const e = this.readBind(task, address);
     if (this.localPort !== 0) fail(EINVAL);
-    this.table.claim(this, e.ip, e.port);
+    if (e.port !== 0 || !this.bindWithoutPort) this.table.claim(this, e.ip, e.port);
     this.localIp = e.ip;
     this.bound = true;
     this.portByUser = e.port !== 0;

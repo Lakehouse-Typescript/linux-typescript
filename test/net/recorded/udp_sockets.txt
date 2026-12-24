@@ -519,3 +519,52 @@
   a.send(b'', 0) = 0 [304]
   b.recv(0, 0) = (0, b'') [304]
   b.recv(0, 0) = EAGAIN [304]
+# an address without a port
+  peer.bind(127.0.0.1:7) = 0 [304]
+-- nothing
+  s.bind(127.0.0.1:none) = 0 [304]
+  s.names = 127.0.0.1:none ENOTCONN [304]
+  s.recv(99, 0) = EAGAIN [304]
+  s.names = 127.0.0.1:none ENOTCONN [304]
+-- bind again
+  s.bind(127.0.0.1:none) = 0 [304]
+  s.names = 127.0.0.1:none ENOTCONN [304]
+  s.bind(127.0.0.2:none) = 0 [304]
+  s.names = 127.0.0.2:none ENOTCONN [304]
+-- bind to a port
+  s.bind(127.0.0.1:none) = 0 [304]
+  s.names = 127.0.0.1:none ENOTCONN [304]
+  s.bind(127.0.0.1:8) = 0 [304]
+  s.names = 127.0.0.1:8 ENOTCONN [304]
+-- connect
+  s.bind(127.0.0.1:none) = 0 [304]
+  s.names = 127.0.0.1:none ENOTCONN [304]
+  s.connect(127.0.0.1:7) = 0 [304]
+  s.names = 127.0.0.1:any 127.0.0.1:7 [304]
+-- send
+  s.bind(127.0.0.1:none) = 0 [304]
+  s.names = 127.0.0.1:none ENOTCONN [304]
+  s.send(b'x', 0, 127.0.0.1:7) = 1 [304]
+  s.names = 127.0.0.1:any ENOTCONN [304]
+-- send to nobody
+  s.bind(127.0.0.1:none) = 0 [304]
+  s.names = 127.0.0.1:none ENOTCONN [304]
+  s.send(b'x', 0) = EDESTADDRREQ [304]
+  s.names = 127.0.0.1:any ENOTCONN [304]
+-- connect and back
+  s.bind(127.0.0.1:none) = 0 [304]
+  s.names = 127.0.0.1:none ENOTCONN [304]
+  s.connect(127.0.0.1:7) = 0 [304]
+  s.names = 127.0.0.1:any 127.0.0.1:7 [304]
+  s.connect(nothing) = 0 [304]
+  s.names = 127.0.0.1:none ENOTCONN [304]
+-- without the option
+  s.bind(127.0.0.1:none) = 0 [304]
+  s.names = 127.0.0.1:none ENOTCONN [304]
+  s.bind(127.0.0.1:none) = 0 [304]
+  s.names = 127.0.0.1:any ENOTCONN [304]
+-- shutdown
+  s.bind(127.0.0.1:none) = 0 [304]
+  s.names = 127.0.0.1:none ENOTCONN [304]
+  s.shutdown(2) = ENOTCONN [2355]
+  s.names = 127.0.0.1:none ENOTCONN [2355]

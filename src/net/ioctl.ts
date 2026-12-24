@@ -182,9 +182,15 @@ function general(task: TaskContext, ns: NetNamespace, request: number, arg: numb
     case SIOCDELMULTI: {
       if (mem.readU16(at) !== AF_UNSPEC) fail(EINVAL);
       const mac = mem.read(at + 2, 6).slice();
-      if (request === SIOCADDMULTI) dev.joinMac(mac);
-      else if (dev.macGroups.has(fromBytes(mac))) dev.leaveMac(mac);
-      else fail(ENOENT);
+      // However often a program adds an address, it is there once, and removed at once.
+      const key = fromBytes(mac);
+      if (request === SIOCDELMULTI) {
+        if (!dev.staticMacs.delete(key)) fail(ENOENT);
+        dev.leaveMac(mac);
+      } else if (!dev.staticMacs.has(key)) {
+        dev.staticMacs.add(key);
+        dev.joinMac(mac);
+      }
       break;
     }
     case SIOCBRADDIF:

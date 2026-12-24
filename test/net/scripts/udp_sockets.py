@@ -138,3 +138,18 @@ b.recv()
 a.send('')
 b.recv(0)
 b.recv(0)
+
+title('an address without a port')
+NO_PORT = 24
+peer = udp('peer', 7)
+for what, call in {
+    'nothing': lambda s: s.recv(), 'bind again': lambda s: s.bind(inet(0, '127.0.0.2')), 'bind to a port': lambda s: s.bind(inet(8)), 'connect': lambda s: s.connect(inet(7)),
+    'send': lambda s: s.send(to=inet(7)), 'send to nobody': lambda s: s.send(), 'connect and back': lambda s: (s.connect(inet(7)), s.names(), s.connect(UNSPEC)),
+    'without the option': lambda s: s.option(S.IPPROTO_IP, NO_PORT, 0).bind(inet(0)), 'shutdown': lambda s: s.shutdown(2),
+}.items():
+    print('--', what)
+    s = udp('s').option(S.IPPROTO_IP, NO_PORT, 1)
+    s.bind(inet(0))
+    s.names()
+    call(s)
+    s.names()

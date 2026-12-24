@@ -138,7 +138,7 @@ function devMcast(ns: NetNamespace): string {
   let out = '';
   for (const d of ns.devices.values()) {
     for (const [mac, uses] of d.macGroups) {
-      out += `${left(d.index, 4)} ${left(d.name, 15)} ${left(uses, 5)} ${left(0, 5)} ${hexMac(Uint8Array.from(mac, (c) => c.charCodeAt(0)))}\n`;
+      out += `${left(d.index, 4)} ${left(d.name, 15)} ${left(uses, 5)} ${left(d.staticMacs.has(mac) ? 1 : 0, 5)} ${hexMac(Uint8Array.from(mac, (c) => c.charCodeAt(0)))}\n`;
     }
   }
   return out;
