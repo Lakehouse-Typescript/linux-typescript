@@ -258,6 +258,8 @@ export class Conn {
   consumed(n: number): void {
     const { in: q } = this;
     q.consume(n);
+    // Who reads past the urgent byte has lost it.
+    if (this.urgentAt >= 0 && this.urgentAt < q.copied) this.urgentAt = this.urgentByte = -1;
     if (q.ended || this.state === CLOSE || this.state === TIME_WAIT) return;
     this.tune();
     const limit = this.windowLimit;

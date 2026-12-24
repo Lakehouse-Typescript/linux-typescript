@@ -92,6 +92,7 @@ export class UdpSocket extends InetSocket {
       return 0;
     }
     const e = readInet(address, this.family);
+    this.autobind();
     if (this.family === C.AF_INET6 && typeof e.ip === 'number' && this.v6only) fail(ENETUNREACH);
     const before = [this.localIp, this.remoteIp, this.remotePort, this.scope] as const;
     if (!this.ipByUser) this.localIp = this.family === C.AF_INET6 ? ANY6 : 0;
@@ -104,12 +105,10 @@ export class UdpSocket extends InetSocket {
       throw error;
     }
     if (isAny(this.localIp)) this.localIp = path.src;
-    this.autobind();
     this.remoteIp = path.dst;
     this.remotePort = e.port;
     this.scope = e.scope;
     this.table.rehash();
-    this.pendingError = 0;
     this.setPath(path);
     return 0;
   }
@@ -129,6 +128,8 @@ export class UdpSocket extends InetSocket {
   // ---- sending
 
   override send(task: TaskContext, m: Message): Maybe<number> {
+    // Even a send that fails gives the socket a port.
+    this.autobind();
     if (m.flags & C.MSG_OOB) return -EOPNOTSUPP;
     const size = m.data.left;
     if (size > 65535) return -EMSGSIZE;
@@ -160,7 +161,6 @@ export class UdpSocket extends InetSocket {
     choice.segment = this.segment;
     if (m.control && m.control.length > 0) this.readControl(task, m.control, choice, dst);
     if (size > (typeof dst === 'number' ? MAX_PAYLOAD : 65535 - HEADER)) return -EMSGSIZE;
-    this.autobind();
     if (!m.name && !m.control && dst === this.remoteIp) path = this.connectedPath();
     else path = this.route(dst, port, choice);
     if (m.flags & C.MSG_MORE || this.cork) {
@@ -275,10 +275,11 @@ export class UdpSocket extends InetSocket {
   }
 
   override shutdown(how: number): void {
-    if (this.remoteIp === null) fail(ENOTCONN);
     if (how !== C.SHUT_WR) this.inbox.ended = true;
     if (how !== C.SHUT_RD) this.writeShut = true;
     this.wakeAll();
+    // It says no, but does it.
+    if (this.remoteIp === null) fail(ENOTCONN);
   }
 
   override poll(): number {

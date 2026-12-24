@@ -80,7 +80,8 @@ export class Inbox<T> {
     const s = this.socket;
     if (s.pendingError !== 0) return -s.takeError();
     if (this.length > 0) return this.take(m);
-    return this.ended ? 0 : null;
+    // A read that does not want to wait hears nothing about the end.
+    return this.ended && !m.nonBlocking ? 0 : null;
   }
   private *wait(task: TaskContext, m: Message): Blocking<number> {
     const s = this.socket;

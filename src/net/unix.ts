@@ -49,7 +49,6 @@ interface Parcel {
   name: Uint8Array;
   charge: number;
   stamp: bigint;
-  urgent: boolean;
 }
 
 /** Buffer space of a stream piece. Big ones are kept in pages. */
@@ -91,8 +90,8 @@ export class UnixSocket extends Socket {
   private backlog = 0;
   readonly pending: UnixSocket[] = [];
   private credentials: PeerCred | null = null;
-  /** The byte in the queue that was sent with MSG_OOB. */
-  private urgent: Parcel | null = null;
+  /** The latest byte that was sent with MSG_OOB. It stays in the queue as an empty mark after it was read. */
+  private oobMark: Parcel | null = null;
 
   constructor(task: TaskContext | null, ns: NetNamespace, type: number) {
     super(task, ns, AF_UNIX, type, 0);
@@ -149,8 +148,8 @@ export class UnixSocket extends Socket {
     const name = UnixSocket.decode(address)!;
     if (this.name !== null) fail(EINVAL);
     if (name.startsWith('\0')) {
-      if (this.ns.abstractNames.has(name)) fail(EADDRINUSE);
-      this.ns.abstractNames.set(name, this);
+      if (this.ns.abstractNames.has(this.keyOf(name))) fail(EADDRINUSE);
+      this.ns.abstractNames.set(this.keyOf(name), this);
     } else {
       this.file = task.createSocketFile(name);
       this.file.pin();
@@ -158,14 +157,18 @@ export class UnixSocket extends Socket {
     }
     this.name = name;
   }
+  /** Each socket type has abstract names of its own. */
+  private keyOf(name: string): string {
+    return `${this.type}${name}`;
+  }
   /** Five hexadecimal digits after a NUL, see "Autobind feature" in unix(7). */
   private autobind(): void {
     const r = this.ns.kernel.random(4);
     const start = ((r[0]! << 16) | (r[1]! << 8) | r[2]!) & 0xfffff;
     for (let i = 0; i < 0x100000; i++) {
       const name = `\0${((start + i) & 0xfffff).toString(16).padStart(5, '0')}`;
-      if (this.ns.abstractNames.has(name)) continue;
-      this.ns.abstractNames.set(name, this);
+      if (this.ns.abstractNames.has(this.keyOf(name))) continue;
+      this.ns.abstractNames.set(this.keyOf(name), this);
       this.name = name;
       return;
     }
@@ -176,7 +179,7 @@ export class UnixSocket extends Socket {
     const name = UnixSocket.decode(address);
     if (name === null) return fail(EINVAL);
     let found: UnixSocket | undefined;
-    if (name.startsWith('\0')) found = this.ns.abstractNames.get(name);
+    if (name.startsWith('\0')) found = this.ns.abstractNames.get(this.keyOf(name));
     else found = task.findSocketFile(name).attached.get(BOUND) as UnixSocket | undefined;
     if (!found || found.closed) return fail(ECONNREFUSED);
     if (found.type !== this.type) fail(EPROTOTYPE);
@@ -369,7 +372,7 @@ export class UnixSocket extends Socket {
       cred = { ...credOf(task.identity, task.cred), uid: task.cred.uid, gid: task.cred.gid };
     }
     const stamp = to.timestamps || to.timestamping ? this.ns.kernel.realtime() : 0n;
-    return { data, used: 0, cred, files, sender: this, name: UnixSocket.encode(this.name), charge, stamp, urgent: false };
+    return { data, used: 0, cred, files, sender: this, name: UnixSocket.encode(this.name), charge, stamp };
   }
   private post(to: UnixSocket, p: Parcel): void {
     this.sent += p.charge;
@@ -425,11 +428,13 @@ export class UnixSocket extends Socket {
       const p = this.parcel(task, peer, data, state.files, state.cred, pieceCharge(n));
       state.files = null;
       if (urgent && m.data.left === 0) {
-        p.urgent = true;
-        peer.urgent = p;
+        const old = peer.oobMark;
+        // An older byte that nobody took is ordinary data from now on.
+        if (old && old.used > 0) peer.take(old);
+        peer.oobMark = p;
       }
       this.post(peer, p);
-      if (p.urgent) peer.incoming.wakeAll(POLLPRI | POLLRDBAND);
+      if (peer.oobMark === p) peer.incoming.wakeAll(POLLPRI | POLLRDBAND);
       state.done += n;
     }
     state.files?.forEach((f) => f.drop());
@@ -523,7 +528,7 @@ export class UnixSocket extends Socket {
     const i = this.queue.indexOf(p);
     if (i === 0) this.queue.shift();
     else this.queue.splice(i, 1);
-    if (this.urgent === p) this.urgent = null;
+    if (this.oobMark === p) this.oobMark = null;
     const { sender } = p;
     const before = sender.roomy;
     sender.sent -= p.charge;
@@ -629,15 +634,17 @@ export class UnixSocket extends Socket {
     let i = 0;
     while (m.data.left > 0 && i < this.queue.length) {
       const p = this.queue[i]!;
-      if (p.urgent && !this.oobInline) {
-        // Read around the urgent byte, but stop once in front of it.
+      if (p === this.oobMark) {
+        // Reads end in front of the mark. The next one goes on behind it, and an urgent byte that nobody wanted is lost.
         if (got.done > 0) {
           got.over = true;
           return;
         }
-        if (peek || this.queue.length === 1) i++;
-        else this.take(p);
-        continue;
+        if (!this.oobInline || p.used > 0) {
+          if (peek) i++;
+          else this.take(p);
+          continue;
+        }
       }
       const left = p.data.length - p.used;
       if (skip >= left && left > 0) {
@@ -666,7 +673,7 @@ export class UnixSocket extends Socket {
         if (this.peekOffset > 0) this.peekOffset = Math.max(0, this.peekOffset - n);
         if (p.used === p.data.length) this.take(p);
       }
-      if (files || p.urgent) {
+      if (files) {
         got.over = true;
         return;
       }
@@ -694,11 +701,11 @@ export class UnixSocket extends Socket {
     }
   }
   private receiveUrgent(m: Message): number {
-    const p = this.urgent;
-    if (p === null || this.oobInline) return -EINVAL;
+    const p = this.oobMark;
+    if (p === null || p.used > 0 || this.oobInline) return -EINVAL;
     m.result |= MSG_OOB;
     if (m.data.left > 0) m.data.put(p.data);
-    if (!(m.flags & MSG_PEEK)) this.take(p);
+    if (!(m.flags & MSG_PEEK)) p.used = 1;
     return 1;
   }
 
@@ -724,7 +731,7 @@ export class UnixSocket extends Socket {
     if (this.pendingError) events |= POLLERR;
     if (this.readShut && this.writeShut) events |= POLLHUP;
     if (this.readShut) events |= POLLRDHUP | READABLE;
-    if (this.urgent !== null) events |= POLLPRI;
+    if (this.oobMark?.used === 0) events |= POLLPRI;
     if (this.queue.length > 0) events |= READABLE;
     if (!this.datagram && !this.everConnected) events |= POLLHUP;
     if (this.roomy) {
@@ -736,7 +743,7 @@ export class UnixSocket extends Socket {
 
   protected override shut(): void {
     this.ns.unixSockets.delete(this);
-    if (this.name !== null && this.name.startsWith('\0') && this.ns.abstractNames.get(this.name) === this) this.ns.abstractNames.delete(this.name);
+    if (this.name !== null && this.name.startsWith('\0')) this.ns.abstractNames.delete(this.keyOf(this.name));
     if (this.file) {
       this.file.attached.delete(BOUND);
       this.file.unpin();
@@ -781,7 +788,7 @@ export class UnixSocket extends Socket {
       else for (const p of this.queue) n += p.data.length - p.used;
       task.mem.writeU32(arg, n);
     } else if (request === SIOCOUTQ) task.mem.writeU32(arg, this.sent);
-    else if (request === SIOCATMARK && this.stream) task.mem.writeU32(arg, this.queue[0]?.urgent === true ? 1 : 0);
+    else if (request === SIOCATMARK) task.mem.writeU32(arg, this.stream ? (this.queue[0] !== undefined && this.queue[0] === this.oobMark ? 1 : 0) : fail(EOPNOTSUPP));
     else return super.socketIoctl(task, request, arg);
     return 0;
   }

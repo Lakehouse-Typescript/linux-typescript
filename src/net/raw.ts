@@ -118,9 +118,9 @@ abstract class MessageSocket extends InetSocket {
   }
 
   override shutdown(how: number): void {
-    if (this.remoteIp === null) fail(ENOTCONN);
     if (how !== C.SHUT_WR) this.inbox.ended = true;
     this.wakeAll();
+    if (this.remoteIp === null) fail(ENOTCONN);
   }
   override poll(): number {
     let events = POLLOUT | POLLWRNORM | POLLWRBAND;
