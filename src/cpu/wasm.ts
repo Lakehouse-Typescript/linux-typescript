@@ -449,9 +449,6 @@ export class Fn {
   storeI64(addr: I32x, value: I64x, offset = 0): void {
     this.storeOp(0x37, 3, addr, value, offset);
   }
-  storeF32(addr: I32x, value: F32x, offset = 0): void {
-    this.storeOp(0x38, 2, addr, value, offset);
-  }
   storeF64(addr: I32x, value: F64x, offset = 0): void {
     this.storeOp(0x39, 3, addr, value, offset);
   }
@@ -582,7 +579,6 @@ export class ModuleBuilder {
   private exportCount = 0;
   private readonly hints = new Bytes();
   private hintedFuncs = 0;
-  private readonly elements: { at: number; funcs: number[] }[] = [];
 
   type(params: readonly ValType[], result: ValType | 0): number {
     const key = `${params.join()}:${result}`;
@@ -649,10 +645,6 @@ export class ModuleBuilder {
     this.exports.u32(func.index);
     this.exportCount++;
   }
-  /** Puts functions into table 0 when the module is instantiated. */
-  element(at: number, funcs: readonly Func[]): void {
-    this.elements.push({ at, funcs: funcs.map((f) => f.index) });
-  }
 
   build(): Uint8Array<ArrayBuffer> {
     const out = new Bytes();
@@ -672,16 +664,6 @@ export class ModuleBuilder {
     for (const t of this.funcTypes) funcs.u32(t);
     section(3, this.funcTypes.length, funcs);
     section(7, this.exportCount, this.exports);
-    const elements = new Bytes();
-    for (const { at, funcs: list } of this.elements) {
-      elements.u8(0);
-      elements.u8(0x41);
-      elements.s32(at);
-      elements.u8(0x0b);
-      elements.u32(list.length);
-      for (const f of list) elements.u32(f);
-    }
-    section(9, this.elements.length, elements);
     if (this.hintedFuncs) {
       const custom = new Bytes();
       custom.text('metadata.code.branch_hint');

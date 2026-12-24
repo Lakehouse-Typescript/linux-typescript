@@ -86,7 +86,6 @@ const TABLE = [
 ];
 
 export type OpName = (typeof TABLE)[number]['name'];
-export const OP_COUNT = TABLE.length;
 export const OP_INFO: readonly (Row & { name: OpName })[] = TABLE;
 /** Opcode numbers by name. */
 export const Op = Object.fromEntries(TABLE.map((row, i) => [row.name, i])) as Readonly<Record<OpName, number>>;

@@ -512,7 +512,6 @@ export function exactForm(name: OpName): (c: Context, rm: I32x) => void {
 }
 
 export const dynamicRm = (): I32x => i32.load(n32(0), STATE_FRM);
-export const accruedFlags = (): I32x => i32.load(n32(0), STATE_FFLAGS);
 
 /** Replaces any NaN by the one NaN that RISC-V arithmetic produces. */
 export function canonical64(f: Fn, value: F64x): F64x {
