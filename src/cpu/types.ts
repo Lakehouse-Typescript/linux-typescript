@@ -21,6 +21,8 @@ export interface CpuOptions {
   interpretOnly?: boolean;
   /** Compile everything on first use. Meant for tests. */
   compileEagerly?: boolean;
+  /** Do not use the host's fused multiply-add. Meant for tests, since not every host has one. */
+  softwareFma?: boolean;
 }
 
 export interface CpuStats {

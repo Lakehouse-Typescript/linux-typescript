@@ -54,7 +54,7 @@ class Processor implements Cpu {
       straddle: (pc: bigint) => this.straddle(pc),
       time: () => host.readTime(),
     };
-    const fused = hasFusedMadd();
+    const fused = !options.softwareFma && hasFusedMadd();
     const module = new WebAssembly.Module(buildCore(fused));
     const env = { memory, table };
     this.core = new WebAssembly.Instance(module, { env, host: imports as WebAssembly.ModuleImports }).exports as CoreExports;
