@@ -5,11 +5,12 @@ import { EAGAIN, EINTR, EINVAL, ENOENT, ENOTCONN, ENOTTY, EOPNOTSUPP, EPIPE, fai
 import type { IoBuf } from '../kernel/iobuf.ts';
 import { isBlocking, WaitQueue } from '../kernel/wait.ts';
 import type { Blocking, Maybe } from '../kernel/wait.ts';
-import type { ClassicFilter } from './bpf.ts';
 import {
   MSG_DONTWAIT, MSG_ERRQUEUE, MSG_NOSIGNAL, MSG_PEEK, MSG_TRUNC, SO_EE_ORIGIN_NONE, SOL_SOCKET,
 } from './constants.ts';
 import type { ControlMessage } from './cmsg.ts';
+import { SocketFilter } from './filter.ts';
+import type { PacketProgram, Team } from './filter.ts';
 import type { NetNamespace } from './namespace.ts';
 import { getSocketOption, setSocketOption } from './sockopt.ts';
 import type { OptionInput, OptionValue } from './sockopt.ts';
@@ -140,8 +141,10 @@ export abstract class Socket extends OpenFile {
   maxPacingRate = -1n;
   incomingCpu = -1;
   zeroCopy = false;
-  filter: ClassicFilter | null = null;
+  filter: SocketFilter | null = null;
   filterLocked = false;
+  /** With whom an address is shared, once somebody does. */
+  team: Team | null = null;
   txRehash = 1;
 
   /** SO_ERROR. */
@@ -224,6 +227,10 @@ export abstract class Socket extends OpenFile {
   /** A buffer size changed. */
   bufferChanged(): void {}
   deviceBindingChanged(): void {}
+  /** Whether SO_REUSEPORT means something here, and is on. */
+  get canTeamUp(): boolean {
+    return false;
+  }
   /** SIOCINQ and friends. */
   protected socketIoctl(task: TaskContext, request: number, arg: number): number {
     if (request === SIOCGSTAMP || request === SIOCGSTAMPNS) return this.readStamp(task, arg, request === SIOCGSTAMPNS);
@@ -281,6 +288,8 @@ export abstract class Socket extends OpenFile {
     this.closed = true;
     this.shut();
     this.ownerless = true;
+    this.useFilter(null);
+    this.team?.leave(this);
     this.ns.sockets.delete(this);
     this.ns.drop();
   }
@@ -289,6 +298,10 @@ export abstract class Socket extends OpenFile {
 
   // ---- help for the implementations
 
+  useFilter(program: PacketProgram | null): void {
+    this.filter?.drop();
+    this.filter = program && new SocketFilter(program);
+  }
   /** Take the pending error away. */
   takeError(): number {
     const e = this.pendingError;

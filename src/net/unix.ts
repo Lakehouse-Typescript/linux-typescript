@@ -23,6 +23,7 @@ import type { NetNamespace } from './namespace.ts';
 import { addressFamily } from './sockaddr.ts';
 import { Socket } from './socket.ts';
 import type { Message, PeerCred } from './socket.ts';
+import { contextOfMessage } from './filter.ts';
 import { collectIfStranded } from './unix-gc.ts';
 
 const READABLE = POLLIN | POLLRDNORM;
@@ -521,8 +522,15 @@ export class UnixSocket extends Socket {
     if (this.sent >= this.sendBuffer) return null;
     // Two sockets that only talk to each other are limited by their buffers alone.
     if (to !== this && to.peer !== this && to.crowded) return null;
-    this.post(to, this.parcel(task, to, data, files, cred, messageCharge(data.length)));
-    return data.length;
+    const { length } = data;
+    if (to.filter) {
+      const keep = to.filter.program.run(contextOfMessage(data));
+      // The sender does not learn that nobody will read this.
+      if (keep === 0) return giveUp(files, length);
+      if (keep < length) data = data.subarray(0, keep);
+    }
+    this.post(to, this.parcel(task, to, data, files, cred, messageCharge(length)));
+    return length;
   }
   private get crowded(): boolean {
     return this.queue.length > this.ns.sysctl.max_dgram_qlen;
@@ -617,7 +625,7 @@ export class UnixSocket extends Socket {
     return m.flags & MSG_TRUNC ? data.length : n;
   }
   private get peerGone(): boolean {
-    return !this.datagram && this.everConnected && (this.peer === null || this.peer.closed || this.peer.writeShut);
+    return !this.datagram && this.everConnected && (this.peer === null || this.peer.closed);
   }
   private *receiveMessageLater(task: TaskContext, m: Message): Blocking<number> {
     const deadline = this.readDeadline(false);

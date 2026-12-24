@@ -20,15 +20,18 @@ export interface FilterContext {
   data: Uint8Array;
   /** Original length, when `data` was shortened. */
   length: number;
-  /** Where the network header is in `data`. */
+  /** The packet from its first header on. `data` is the end of it: a UDP socket sees no IP header there. */
+  whole?: Uint8Array;
+  /** Where the headers of the network and of the link are, and what TCP or UDP carry. Counted from the start of `data`, so often below 0. */
   net?: number;
+  link?: number;
+  payload?: number;
   protocol?: number;
   kind?: number;
   ifindex?: number;
   hatype?: number;
   mark?: number;
   vlan?: number;
-  random?: () => number;
 }
 
 const MAX_LENGTH = 4096;
@@ -183,10 +186,19 @@ export class ClassicFilter {
 }
 
 function load(c: FilterContext, at: number, size: number): number {
-  const b = c.data;
+  let b = c.data;
   if (at >= ANCILLARY) return ancillary(c, at - ANCILLARY);
   if (at >= NET_OFFSET) at = at - NET_OFFSET + (c.net ?? 0);
-  else if (at >= LINK_OFFSET) at -= LINK_OFFSET;
+  else if (at >= LINK_OFFSET) {
+    if (c.link === undefined) return -1;
+    at += c.link - LINK_OFFSET;
+  }
+  if (at < 0) {
+    if (!c.whole) return -1;
+    at += c.whole.length - b.length;
+    b = c.whole;
+    if (at < 0) return -1;
+  }
   if (size === 0x10) return at < b.length ? b[at]! : -1;
   if (size === 0x08) return at + 2 <= b.length ? (b[at]! << 8) | b[at + 1]! : -1;
   return at + 4 <= b.length ? ((b[at]! << 24) | (b[at + 1]! << 16) | (b[at + 2]! << 8) | b[at + 3]!) >>> 0 : -1;
@@ -196,15 +208,16 @@ function ancillary(c: FilterContext, what: number): number {
   switch (what) {
     case 0: return c.protocol ?? 0;
     case 4: return c.kind ?? 0;
-    case 8: return c.ifindex ?? 0;
+    case 8: return c.ifindex ?? -1;
     case 20: return c.mark ?? 0;
     case 24: return 0;
-    case 28: return c.hatype ?? 0;
+    case 28: return c.hatype ?? -1;
     case 32: return 0;
     case 36: return 0;
     case 44: return c.vlan !== undefined && c.vlan >= 0 ? c.vlan : 0;
     case 48: return c.vlan !== undefined && c.vlan >= 0 ? 1 : 0;
-    case 56: return c.random?.() ?? 0;
+    case 52: return c.payload ?? 0;
+    case 56: return Math.floor(Math.random() * 2 ** 32);
     case 60: return c.vlan !== undefined && c.vlan >= 0 ? 0x8100 : 0;
     default: return -1;
   }

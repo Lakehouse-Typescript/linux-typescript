@@ -1,14 +1,18 @@
 /** Options of level SOL_SOCKET, see socket(7). */
+import { SocketProgram } from '../kernel/bpf/socket-filter.ts';
 import type { TaskContext } from '../kernel/context.ts';
 import { CAP_NET_ADMIN, CAP_NET_RAW } from '../kernel/cred.ts';
 import {
-  EDOM, EINVAL, ENODEV, ENOPROTOOPT, ENOTCONN, EOPNOTSUPP, EPERM, ERANGE, fail,
+  EACCES, EDOM, EINVAL, ENODEV, ENOENT, ENOPROTOOPT, ENOTCONN, EOPNOTSUPP, EPERM, ERANGE, fail,
 } from '../kernel/errno.ts';
 import type { UserMemory } from '../kernel/iobuf.ts';
+import type { Task } from '../kernel/task.ts';
 import { fromBytes, toBytes } from '../lib/bytes.ts';
 import { StructReader, StructWriter } from '../lib/struct.ts';
 import { ClassicFilter } from './bpf.ts';
 import * as C from './constants.ts';
+import { Team } from './filter.ts';
+import type { PacketProgram } from './filter.ts';
 import type { Socket } from './socket.ts';
 
 /** What getsockopt returns: an int, or bytes. */
@@ -56,6 +60,26 @@ export function netAdmin(task: TaskContext, s: Socket): boolean {
 }
 export function netRaw(task: TaskContext, s: Socket): boolean {
   return task.capable(CAP_NET_RAW, s.ns.owner);
+}
+
+/** struct sock_fprog. The program itself is looked at later, when it is known that it may be used. */
+export function classicProgram(value: OptionInput): () => PacketProgram {
+  if (value.length !== 16) fail(EINVAL);
+  return () => {
+    const r = value.struct(16);
+    const n = r.u16();
+    const at = r.at(8).u64();
+    if (n === 0 || n > 4096 || at === 0) fail(EINVAL);
+    return new ClassicFilter(value.at(at, n * 8));
+  };
+}
+/** The program decides from now on who of the sockets at this address gets a packet. */
+function steer(s: Socket, program: PacketProgram): void {
+  if (s.canTeamUp) Team.of(s).use(program);
+  else {
+    program.drop?.();
+    fail(EINVAL);
+  }
 }
 
 function timeout(value: OptionInput): number {
@@ -183,30 +207,40 @@ export function setSocketOption(task: TaskContext, s: Socket, name: number, valu
       s.sendTimeout = timeout(value);
       break;
     case C.SO_ATTACH_FILTER: {
-      if (value.length !== 16) fail(EINVAL);
-      const r = value.struct(16);
-      const n = r.u16();
-      const at = r.at(8).u64();
+      const program = classicProgram(value);
       if (s.filterLocked) fail(EPERM);
-      if (n === 0 || n > 4096) fail(EINVAL);
-      s.filter = new ClassicFilter(value.at(at, n * 8));
+      s.useFilter(program());
+      break;
+    }
+    case C.SO_ATTACH_REUSEPORT_CBPF: {
+      const program = classicProgram(value);
+      if (s.filterLocked) fail(EPERM);
+      steer(s, program());
       break;
     }
     case C.SO_DETACH_FILTER:
       if (s.filterLocked) fail(EPERM);
-      if (!s.filter) fail(2);
-      s.filter = null;
+      if (!s.filter) fail(ENOENT);
+      s.useFilter(null);
       break;
     case C.SO_LOCK_FILTER:
       if (s.filterLocked && !on) fail(EPERM);
       s.filterLocked = on;
       break;
     case C.SO_ATTACH_BPF:
-    case C.SO_ATTACH_REUSEPORT_CBPF:
-    case C.SO_ATTACH_REUSEPORT_EBPF:
-      return fail(EINVAL);
+    case C.SO_ATTACH_REUSEPORT_EBPF: {
+      if (value.length !== 4) fail(EINVAL);
+      if (s.filterLocked) fail(EPERM);
+      const program = SocketProgram.of(task as Task, v);
+      if (name === C.SO_ATTACH_BPF) s.useFilter(program);
+      else steer(s, program);
+      break;
+    }
     case C.SO_DETACH_REUSEPORT_BPF:
-      return fail(2);
+      if (!s.reusePort && s.team === null) fail(EINVAL);
+      if (!s.team?.program) fail(ENOENT);
+      s.team!.use(null);
+      break;
     case C.SO_MARK:
       if (!netAdmin(task, s) && !netRaw(task, s)) fail(EPERM);
       s.mark = v >>> 0;
@@ -384,7 +418,8 @@ export function getSocketOption(task: TaskContext, s: Socket, name: number, leng
     case C.SO_ATTACH_FILTER: {
       // The length counts instructions here.
       if (!s.filter) return new Uint8Array(0);
-      return s.filter.raw;
+      if (s.filter.program.raw.length === 0) fail(EACCES);
+      return s.filter.program.raw;
     }
     case C.SO_LOCK_FILTER: return flag(s.filterLocked);
     case C.SO_BPF_EXTENSIONS: return 64;

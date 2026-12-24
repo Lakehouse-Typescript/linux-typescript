@@ -58,7 +58,7 @@ export class Watcher {
     if (this.sock.closed) return;
     // The end mark tells a reader of several that it has them all.
     if (waiting.length > 1) waiting.push(encode({ type: NLMSG_DONE, body: Uint8Array.of(0, 0, 0, 0) }, 0, 0));
-    if (!this.sock.hear(waiting.length === 1 ? waiting[0]! : join(waiting), 0, 0)) this.sock.setError(ENOBUFS);
+    if (this.sock.hear(waiting.length === 1 ? waiting[0]! : join(waiting), 0, 0) < 0) this.sock.setError(ENOBUFS);
   }
   drop(): void {
     this.waiting = [];

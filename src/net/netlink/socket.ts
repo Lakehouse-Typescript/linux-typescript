@@ -9,6 +9,7 @@ import { POLLERR, POLLIN, POLLOUT, POLLRDNORM, POLLWRBAND, POLLWRNORM } from '..
 import { StructReader, StructWriter } from '../../lib/struct.ts';
 import { addTimestamp, control32, parseControl } from '../cmsg.ts';
 import { AF_NETLINK, MSG_ERRQUEUE, MSG_OOB, SCM_CREDENTIALS, SOL_SOCKET } from '../constants.ts';
+import { contextOfMessage } from '../filter.ts';
 import { Inbox } from '../inbox.ts';
 import type { NetNamespace } from '../namespace.ts';
 import { addressFamily } from '../sockaddr.ts';
@@ -241,8 +242,8 @@ export class NetlinkSocket extends Socket {
     const other = this.hub.find(this.protocol, to.port);
     // A connected socket hears nobody but its peer.
     if (!other || (other.peer !== null && other.peer.port !== this.port)) return -ECONNREFUSED;
-    if (!other.hear(data, this.port, group)) return -EAGAIN;
-    return data.length;
+    const heard = other.hear(data, this.port, group);
+    return heard < 0 ? -EAGAIN : heard;
   }
 
   private toKernel(task: TaskContext, data: Uint8Array): void {
@@ -284,7 +285,13 @@ export class NetlinkSocket extends Socket {
   }
   /** Queue a message from the kernel. Never lost, since the program asked for it. */
   reply(message: Uint8Array): void {
+    message = this.filtered(message);
+    if (message.length === 0) return;
     this.inbox.force({ port: 0, group: 0, stamp: this.stamp() }, message, chargeFor(message.length));
+  }
+  /** What the filter leaves of a message. */
+  private filtered(data: Uint8Array): Uint8Array {
+    return this.filter === null || data.length === 0 ? data : data.subarray(0, this.filter.program.run({ ...contextOfMessage(data), link: 0 }));
   }
   private stamp(): bigint {
     return this.timestamps || this.timestamping ? this.ns.kernel.realtime() : 0n;
@@ -351,11 +358,14 @@ export class NetlinkSocket extends Socket {
 
   // ---- receiving
 
-  /** A message from another program or for a group. Returns false when it was lost. */
-  hear(data: Uint8Array, from: number, group: number): boolean {
-    if (this.inbox.push({ port: from, group, stamp: this.stamp() }, data, chargeFor(data.length))) return true;
+  /** A message from another program or for a group. Returns its length as the sender shall see it, or -1 when it was lost. */
+  hear(data: Uint8Array, from: number, group: number): number {
+    const { length } = data;
+    data = this.filtered(data);
+    if (data.length === 0) return length;
+    if (this.inbox.push({ port: from, group, stamp: this.stamp() }, data, chargeFor(data.length))) return data.length;
     if (!this.noOverrunError && group !== 0) this.setError(ENOBUFS);
-    return false;
+    return -1;
   }
   override receive(task: TaskContext, m: Message): Maybe<number> {
     if (m.flags & MSG_OOB) return -EOPNOTSUPP;
@@ -483,7 +493,7 @@ export class NetlinkHub {
     let reached = 0;
     for (const s of [...this.members]) {
       if (s.protocol !== protocol || !s.groups.has(group) || except?.(s)) continue;
-      if (s.hear(data, from, group)) reached++;
+      if (s.hear(data, from, group) >= 0) reached++;
     }
     return reached;
   }

@@ -12,6 +12,7 @@ import { get16, put16 } from './checksum.ts';
 import { control32 } from './cmsg.ts';
 import * as C from './constants.ts';
 import type { NetDevice } from './device.ts';
+import { contextOf, Team } from './filter.ts';
 import { ICMP_DEST_UNREACH } from './icmp.ts';
 import type { IcmpNotice } from './icmp.ts';
 import { Inbox } from './inbox.ts';
@@ -123,6 +124,9 @@ export class UdpSocket extends InetSocket {
     // Pieces that wait for more go to the new address too.
     if (this.corked) Object.assign(this.corked, { path, port: e.port });
     return 0;
+  }
+  override get canTeamUp(): boolean {
+    return this.localPort !== 0 ? this.team !== null : this.reusePort;
   }
   private disconnect(): void {
     this.remoteIp = null;
@@ -279,7 +283,7 @@ export class UdpSocket extends InetSocket {
     }
     const data = p.payload(HEADER);
     if (this.filter) {
-      const keep = this.filter.run({ data: p.view(), length: p.length, protocol: p.protocol, kind: p.kind, ifindex: p.dev?.index, mark: p.mark });
+      const keep = this.filter.program.run(contextOf(p, HEADER));
       if (keep === 0) return true;
       if (keep < data.length + HEADER) p = shorten(p, Math.max(keep, HEADER));
     }
@@ -439,6 +443,11 @@ export class UdpTable {
     s.localPort = port;
     let list = this.ports.get(port);
     if (!list) this.ports.set(port, (list = []));
+    if (s.reusePort && s.team === null) {
+      const mate = list.find((o) => sharesAddress(s, o, ip));
+      if (mate) Team.of(mate).join(s);
+      else Team.of(s);
+    }
     list.push(s);
     this.last = null;
   }
@@ -449,6 +458,7 @@ export class UdpTable {
     if (i >= 0) list.splice(i, 1);
     if (list.length === 0) this.ports.delete(s.localPort);
     s.localPort = 0;
+    s.team?.leave(s);
     this.last = null;
   }
 
@@ -456,7 +466,8 @@ export class UdpTable {
     for (const o of this.ports.get(port) ?? []) {
       if (o === s || (o.boundDevice && s.boundDevice && o.boundDevice !== s.boundDevice)) continue;
       if (o.reuseAddress && s.reuseAddress) continue;
-      if (o.reusePort && s.reusePort && o.creator.uid === s.creator.uid) continue;
+      // Who brings a program of its own has to be the first.
+      if (o.reusePort && s.reusePort && o.creator.uid === s.creator.uid && s.team === null) continue;
       if (overlap(s, ip, o, o.localIp)) return true;
     }
     return false;
@@ -480,10 +491,10 @@ export class UdpTable {
   }
 
   /** The socket that fits best: the more of the address it names, the better. */
-  find(src: Ip, sport: number, dst: Ip, dport: number, dev: NetDevice): UdpSocket | null {
+  find(src: Ip, sport: number, dst: Ip, dport: number, dev: NetDevice, p: Packet | null = null): UdpSocket | null {
     const ports = sport * 65536 + dport;
     const { last } = this;
-    if (last !== null && last.ports === ports && last.src === src && last.dst === dst && last.dev === dev.index) return last.found;
+    if (last !== null && last.ports === ports && last.src === src && last.dst === dst && last.dev === dev.index && !last.found?.team?.program) return last.found;
     let best = -1;
     let found: UdpSocket[] = [];
     for (const s of this.ports.get(dport) ?? []) {
@@ -496,6 +507,10 @@ export class UdpTable {
       found.push(s);
     }
     let one: UdpSocket | null = found.at(-1) ?? null;
+    if (p !== null && one?.team?.program) {
+      const chosen = one.team.choose(found, contextOf(p, 0, p.off + HEADER));
+      if (chosen !== null) return chosen;
+    }
     if (found.length > 1 && one!.reusePort) {
       const group = found.filter((s) => s.reusePort);
       one = group[spread(src, sport, dport) % group.length]!;
@@ -564,7 +579,7 @@ export class UdpTable {
       this.deliverToMany(p, dev, sport, dport);
       return;
     }
-    const s = (p.steered as UdpSocket | null) ?? this.find(p.src, sport, p.dst, dport, dev);
+    const s = (p.steered as UdpSocket | null) ?? this.find(p.src, sport, p.dst, dport, dev, p);
     if (s) {
       s.deliver(p);
       return;
@@ -609,8 +624,12 @@ export class UdpTable {
   }
 }
 
-/** Whether two bound addresses can both match the same packet. */
+/** Whether two sockets with SO_REUSEPORT are a team, once `s` has the address `ip`. */
+export function sharesAddress(s: InetSocket, o: InetSocket, ip = s.localIp): boolean {
+  return o.reusePort && o.localIp === ip && o.boundDevice === s.boundDevice && o.family === s.family && o.v6only === s.v6only && o.creator.uid === s.creator.uid;
+}
 type Reach = Pick<InetSocket, 'family' | 'v6only'>;
+/** Whether two bound addresses can both match the same packet. */
 export function overlap(a: Reach, aIp: Ip, b: Reach, bIp: Ip): boolean {
   const any6 = (s: Reach, ip: Ip): boolean => ip === ANY6 && !s.v6only && s.family === C.AF_INET6;
   if (typeof aIp === typeof bIp) return aIp === bIp || isAny(aIp) || isAny(bIp);

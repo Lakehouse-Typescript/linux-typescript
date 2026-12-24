@@ -4,7 +4,9 @@ import { isAny } from '../addr.ts';
 import type { Ip } from '../addr.ts';
 import { get16, get32, put16, put32 } from '../checksum.ts';
 import * as C from '../constants.ts';
+import type { FilterContext } from '../bpf.ts';
 import type { NetDevice } from '../device.ts';
+import { contextOf, Team } from '../filter.ts';
 import type { IcmpNotice } from '../icmp.ts';
 import type { NetNamespace } from '../namespace.ts';
 import { CT_RELATED } from '../nf/flow.ts';
@@ -12,7 +14,7 @@ import { checkSum, Packet } from '../packet.ts';
 import { reservedPorts } from '../ports.ts';
 import { answerOptions, pathWith } from '../options4.ts';
 import { query } from '../routing.ts';
-import { overlap, spread } from '../udp.ts';
+import { overlap, sharesAddress, spread } from '../udp.ts';
 import type { Conn } from './conn.ts';
 import { ACK, FIN, Header, RST, SYN } from './header.ts';
 import { SequenceSource } from './isn.ts';
@@ -119,7 +121,8 @@ export class TcpTable {
     for (const o of this.ports.get(port) ?? []) {
       if (o === s || (o.boundDevice && s.boundDevice && o.boundDevice !== s.boundDevice)) continue;
       if (reuse && o.reuseAddress && !o.listening) continue;
-      if (s.reusePort && o.reusePort && o.creator.uid === s.creator.uid) continue;
+      // Who brings a program of its own has to be the first.
+      if (s.reusePort && o.reusePort && o.creator.uid === s.creator.uid && s.team === null) continue;
       if (overlap(s, ip, o, o.localIp)) return true;
     }
     return false;
@@ -184,6 +187,9 @@ export class TcpTable {
     const list = this.listeners.get(s.localPort);
     if (list) list.push(s);
     else this.listeners.set(s.localPort, [s]);
+    if (!s.reusePort || s.team !== null) return;
+    const mate = list?.find((o) => o !== s && sharesAddress(s, o));
+    if (mate) Team.of(mate).join(s);
   }
   /** Take every connection that nobody else listens for, whatever its address. For gateways. */
   listenToAll(s: TcpSocket): void {
@@ -196,12 +202,13 @@ export class TcpTable {
     const i = list.indexOf(s);
     if (i >= 0) list.splice(i, 1);
     if (list.length === 0) this.listeners.delete(port);
+    s.team?.leave(s);
   }
   private listenerFor(p: Packet, h: Header, dev: NetDevice): TcpSocket | null {
-    return this.listenerAt(p.dst, h.dport, dev, spread(p.src, h.sport, h.dport));
+    return this.listenerAt(p.dst, h.dport, dev, spread(p.src, h.sport, h.dport), () => contextOf(p, 0, p.off + h.size));
   }
   /** Who listens at an address. Several can share it, and `choice` picks one. */
-  listenerAt(ip: Ip, port: number, dev: NetDevice, choice = 0): TcpSocket | null {
+  listenerAt(ip: Ip, port: number, dev: NetDevice, choice = 0, packet: (() => FilterContext) | null = null): TcpSocket | null {
     let best = -1;
     let found: TcpSocket[] = [];
     for (const s of this.listeners.get(port) ?? this.listeners.get(0) ?? []) {
@@ -222,7 +229,9 @@ export class TcpTable {
       }
       found.push(s);
     }
-    return found[choice % found.length] ?? null;
+    const team = found[0]?.team;
+    const chosen = packet !== null && team?.program ? team.choose(found, packet()) : null;
+    return chosen ?? found[choice % found.length] ?? null;
   }
 
   // ---- segments
@@ -265,7 +274,15 @@ export class TcpTable {
       mib.tcpExt.TCPMinTTLDrop++;
       return;
     }
-    if (s.filter !== null && s.filter.run({ data: p.view(), length: p.length, protocol: p.protocol, kind: p.kind, ifindex: dev.index, mark: p.mark }) === 0) return;
+    if (s.filter !== null) {
+      const keep = s.filter.program.run(contextOf(p, h.size));
+      if (keep === 0) return;
+      if (keep < p.length) {
+        // The rest comes again, and the end of the data with it.
+        p.trim(Math.max(keep, h.size));
+        h.flags &= ~FIN;
+      }
+    }
     if (c !== null) segmentArrived(c, p, h);
     else s.segment(p, h);
   }

@@ -414,6 +414,8 @@ export class TcpSocket extends InetSocket {
     const s = new TcpSocket(task, this.ns, this.family);
     Object.assign(s, c.options);
     s.ipOptions = c.ipOptions;
+    s.filter = this.filter?.hold() ?? null;
+    s.filterLocked = this.filterLocked;
     s.idle = { ...s.idle };
     if (s.quickAck === false) c.interactive = true;
     s.localIp = c.localIp;
@@ -800,6 +802,9 @@ export class TcpSocket extends InetSocket {
     return this.accepting ? [0, 0] : this.queued;
   }
 
+  override get canTeamUp(): boolean {
+    return this.reusePort || (this.accepting && this.team !== null);
+  }
   override bufferChanged(): void {
     if (this.conn && this.roomy) this.outgoing.wakeAll(WRITABLE);
   }
@@ -827,7 +832,7 @@ export class TcpSocket extends InetSocket {
 const INHERITED: readonly string[] = [
   'debug', 'reuseAddress', 'reusePort', 'keepAlive', 'broadcast', 'dontRoute', 'oobInline', 'linger', 'mark', 'receiveBuffer',
   'sendBuffer', 'receiveBufferLocked', 'sendBufferLocked', 'receiveLowWater', 'receiveTimeout', 'sendTimeout', 'timestamps', 'timestampsNew',
-  'timestamping', 'passCredentials', 'busyPoll', 'maxPacingRate', 'zeroCopy', 'filter', 'filterLocked', 'selectErrorQueue', 'ttl', 'tos',
+  'timestamping', 'passCredentials', 'busyPoll', 'maxPacingRate', 'zeroCopy', 'selectErrorQueue', 'ttl', 'tos',
   'pmtuMode', 'recvErr', 'recvPktinfo', 'recvTtl', 'recvTos', 'freeBind', 'transparent', 'minTtl', 'multicastTtl', 'multicastLoop', 'v6only',
   'hops6', 'tclass', 'multicastHops6', 'multicastLoop6', 'pmtuMode6', 'recvErr6', 'news6', 'headers6', 'minHops6',
   'noDelay', 'cork', 'maxSegment', 'keepIdle', 'keepInterval', 'keepCount', 'synRetries', 'finWait2', 'windowClamp', 'congestion',

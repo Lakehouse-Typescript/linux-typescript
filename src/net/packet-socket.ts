@@ -1,20 +1,22 @@
 /** Packet sockets: frames as they pass a device, see packet(7). */
 import type { Mappable } from '../fs/vfs.ts';
+import { SocketProgram } from '../kernel/bpf/socket-filter.ts';
 import type { TaskContext } from '../kernel/context.ts';
 import {
   EADDRNOTAVAIL, EBUSY, EINVAL, EMSGSIZE, ENETDOWN, ENODEV, ENOPROTOOPT, ENXIO, EOPNOTSUPP, fail,
 } from '../kernel/errno.ts';
+import type { Task } from '../kernel/task.ts';
 import type { Maybe } from '../kernel/wait.ts';
 import { POLLERR, POLLIN, POLLOUT, POLLRDNORM, POLLWRBAND, POLLWRNORM } from '../kernel/wait.ts';
 import { fromBytes } from '../lib/bytes.ts';
 import { StructReader, StructWriter } from '../lib/struct.ts';
-import { ClassicFilter } from './bpf.ts';
 import { get16 } from './checksum.ts';
 import { addTimestamp, control } from './cmsg.ts';
 import * as C from './constants.ts';
 import { ETH_HEADER } from './device.ts';
 import type { NetDevice } from './device.ts';
-import { Fanout, flowHash } from './fanout.ts';
+import { Fanout, FANOUT_BPF, FANOUT_CLASSIC, flowHash } from './fanout.ts';
+import { contextOf } from './filter.ts';
 import { Inbox } from './inbox.ts';
 import type { NetNamespace } from './namespace.ts';
 import { finishAnySum } from './offload.ts';
@@ -22,6 +24,7 @@ import { BlockRing, readShape, RingMemory, SendRing, SlotRing, TPACKET_V3 } from
 import type { ReceiveRing } from './packet-ring.ts';
 import { Packet } from './packet.ts';
 import { linkAddress } from './sockaddr.ts';
+import { classicProgram } from './sockopt.ts';
 import type { OptionInput, OptionValue } from './sockopt.ts';
 import { chargeFor, Socket } from './socket.ts';
 import type { Message } from './socket.ts';
@@ -211,9 +214,7 @@ export class PacketSocket extends Socket {
     const all = p.buf.subarray(start, p.end);
     let keep = all.length;
     if (this.filter) {
-      keep = this.filter.run({
-        data: all, length: all.length, net: p.net - start, protocol: p.protocol, kind, ifindex: dev.index, hatype: dev.type, mark: p.mark, vlan: p.vlan,
-      });
+      keep = this.filter.program.run({ ...contextOf(p, 0, start), kind, ifindex: dev.index, hatype: dev.type });
       if (keep === 0) return;
       keep = Math.min(keep, all.length);
     }
@@ -342,11 +343,11 @@ export class PacketSocket extends Socket {
 
   // ---- options
 
-  protected override setLevelOption(_task: TaskContext, level: number, name: number, value: OptionInput): void {
+  protected override setLevelOption(task: TaskContext, level: number, name: number, value: OptionInput): void {
     if (level !== C.SOL_PACKET) fail(ENOPROTOOPT);
     if (name === ADD_MEMBERSHIP || name === DROP_MEMBERSHIP) return this.membership(value, name === ADD_MEMBERSHIP);
     if (name === RX_RING || name === TX_RING) return this.setRing(value, name === RX_RING);
-    if (name === FANOUT_DATA) return this.setFanoutProgram(value);
+    if (name === FANOUT_DATA) return this.setFanoutProgram(task, value);
     const v = value.int();
     const ringless = (): void => void ((this.receiveRing || this.sendRing) && fail(EBUSY));
     switch (name) {
@@ -397,12 +398,11 @@ export class PacketSocket extends Socket {
         fail(ENOPROTOOPT);
     }
   }
-  private setFanoutProgram(value: OptionInput): void {
-    if (!this.fanout || this.fanout.mode !== 6) fail(EINVAL);
-    const r = value.struct(16);
-    const n = r.u16();
-    if (n === 0 || n > 4096) fail(EINVAL);
-    this.fanout!.program = new ClassicFilter(value.at(r.at(8).u64(), n * 8));
+  private setFanoutProgram(task: TaskContext, value: OptionInput): void {
+    const { fanout } = this;
+    if (fanout?.mode === FANOUT_CLASSIC) fanout.use(classicProgram(value)());
+    else if (fanout?.mode === FANOUT_BPF && value.length === 4) fanout.use(SocketProgram.of(task as Task, value.int()));
+    else fail(EINVAL);
   }
   protected override getLevelOption(_task: TaskContext, level: number, name: number, length: number, input: OptionInput): OptionValue {
     if (level !== C.SOL_PACKET) fail(ENOPROTOOPT);

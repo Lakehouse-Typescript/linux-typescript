@@ -10,6 +10,7 @@ import { ANY6, isAny, isMulticast, readIp4, readIp6, writeIp } from './addr.ts';
 import { checksum, get16, get32, put16 } from './checksum.ts';
 import * as C from './constants.ts';
 import type { NetDevice } from './device.ts';
+import { contextOf } from './filter.ts';
 import type { IcmpNotice } from './icmp.ts';
 import { Inbox } from './inbox.ts';
 import { InetSocket } from './inet.ts';
@@ -109,9 +110,11 @@ abstract class MessageSocket extends InetSocket {
     if (m.flags & C.MSG_OOB) return -EOPNOTSUPP;
     return this.inbox.receive(task, m);
   }
-  keep(p: Packet, data: Uint8Array): void {
+  /** Receive what starts at `at`. */
+  keep(p: Packet, at: number): void {
+    let data = p.buf.subarray(at, p.end);
     if (this.filter) {
-      const keep = this.filter.run({ data, length: data.length, protocol: p.protocol, kind: p.kind, ifindex: p.dev?.index, mark: p.mark });
+      const keep = this.filter.program.run(contextOf(p, p.transport - at, at));
       if (keep === 0) return;
       if (keep < data.length) data = data.subarray(0, keep);
     }
@@ -239,10 +242,10 @@ export class RawSocket extends MessageSocket {
     if (this.family === C.AF_INET) {
       if (this.protocol === C.IPPROTO_ICMP && p.end - p.transport < 8) return true;
       if (this.protocol === C.IPPROTO_ICMP && type < 32 && this.icmpFilter & (1 << type)) return true;
-      this.keep(p, p.buf.subarray(p.net, p.end));
+      this.keep(p, p.net);
     } else {
       if (this.protocol === C.IPPROTO_ICMPV6 && this.icmp6Filter[type >> 5]! & (1 << (type & 31))) return true;
-      this.keep(p, p.buf.subarray(p.transport, p.end));
+      this.keep(p, p.transport);
     }
     return true;
   }
@@ -331,7 +334,7 @@ export class PingSocket extends MessageSocket {
     if (this.boundDevice !== 0 && this.boundDevice !== dev.index) return;
     if (p.unsummed) finishAnySum(p);
     p.flatten();
-    this.keep(p, p.buf.subarray(p.transport, p.end));
+    this.keep(p, p.transport);
   }
 
   protected override shut(): void {
@@ -383,7 +386,7 @@ export class RawSockets {
     for (const s of [...this.sockets]) {
       if (!s.routerAlert || s.protocol !== p.proto || (s.boundDevice !== 0 && s.boundDevice !== dev.index)) continue;
       p.flatten();
-      s.keep(p, p.buf.subarray(p.net, p.end));
+      s.keep(p, p.net);
       taken = true;
     }
     return taken;

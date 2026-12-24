@@ -1,0 +1,86 @@
+---- filters
+keep 0 - dgram EAGAIN, seqpacket EAGAIN, stream 1000, udp EAGAIN, tcp EAGAIN, raw EAGAIN, netlink EAGAIN
+keep 1 - dgram 1, seqpacket 1, stream 1000, udp 0, tcp EAGAIN, raw 1, netlink 1 of 1
+keep 10 - dgram 10, seqpacket 10, stream 1000, udp 2, tcp EAGAIN, raw 10, netlink 10 of 10
+keep 40 - dgram 40, seqpacket 40, stream 1000, udp 32, tcp 8, raw 40, netlink 40 of 40
+keep 5000 - dgram 1000, seqpacket 1000, stream 1000, udp 1000, tcp 1000, raw 1020, netlink 1000
+length - dgram 1000, seqpacket 1000, stream 1000, udp 1000, tcp 1000, raw 1020, netlink 1000
+byte 0 - dgram 2, seqpacket 2, stream 1000, udp 12, tcp EAGAIN, raw 70, netlink 2 of 2
+byte 3 - dgram 5, seqpacket 5, stream 1000, udp 159, tcp 136, raw 253, netlink 5 of 5
+protocol - dgram 1, seqpacket 1, stream 1000, udp 1000, tcp 1000, raw 1020, netlink 1 of 1
+kind - dgram 1, seqpacket 1, stream 1000, udp 0, tcp EAGAIN, raw 1, netlink 1 of 1
+device - dgram EAGAIN, seqpacket EAGAIN, stream 1000, udp 0, tcp EAGAIN, raw 2, netlink EAGAIN
+mark - dgram 1, seqpacket 1, stream 1000, udp 70, tcp 46, raw 78, netlink 1 of 1
+queue - dgram 1, seqpacket 1, stream 1000, udp 0, tcp EAGAIN, raw 1, netlink 1 of 1
+kind of device - dgram EAGAIN, seqpacket EAGAIN, stream 1000, udp 765, tcp 741, raw 773, netlink EAGAIN
+tag - dgram 1, seqpacket 1, stream 1000, udp 0, tcp EAGAIN, raw 1, netlink 1 of 1
+has a tag - dgram 1, seqpacket 1, stream 1000, udp 0, tcp EAGAIN, raw 1, netlink 1 of 1
+payload at - dgram 1, seqpacket 1, stream 1000, udp 1, tcp 1, raw 21, netlink 1 of 1
+ip 0 - dgram 2, seqpacket 2, stream 1000, udp 62, tcp 38, raw 70, netlink 2 of 2
+ip 9 - dgram 121, seqpacket 121, stream 1000, udp 10, tcp EAGAIN, raw 201, netlink 121 of 121
+ip 16 - dgram 1000, seqpacket 1000, stream 1000, udp 1000, tcp 1000, raw 1020, netlink 1000
+ip 18 - dgram 1000, seqpacket 1000, stream 1000, udp 1000, tcp 1000, raw 1020, netlink 1000
+link 0 - dgram EAGAIN, seqpacket EAGAIN, stream 1000, udp 0, tcp EAGAIN, raw 1, netlink 2 of 2
+link 12 - dgram EAGAIN, seqpacket EAGAIN, stream 1000, udp 1, tcp EAGAIN, raw 9, netlink 121 of 121
+link 23 - dgram EAGAIN, seqpacket EAGAIN, stream 1000, udp 10, tcp EAGAIN, raw 201, netlink 121 of 121
+nowhere - dgram EAGAIN, seqpacket EAGAIN, stream 1000, udp EAGAIN, tcp EAGAIN, raw EAGAIN, netlink EAGAIN
+---- options
+(0, '') ENOENT EINVAL
+(1, '0600000005000000') (1, '')
+EINVAL (2, '30000000000000001600000000000000')
+EINVAL EINVAL EINVAL EINVAL EFAULT EINVAL EINVAL
+EINVAL EINVAL EINVAL EINVAL EFAULT EINVAL EINVAL
+locked EPERM EPERM EPERM
+bpf 0 EINVAL EINVAL EINVAL EINVAL
+bpf 1 EINVAL EINVAL EINVAL EINVAL
+bpf 4 EBADF EPERM EBADF EBADF
+bpf 4 EBADF EPERM EBADF EBADF
+bpf 4 EINVAL EPERM EINVAL EINVAL
+bpf 12 EINVAL EINVAL EINVAL EINVAL
+---- connections
+no handshake ([], [], [])
+inherited (1, '060000000f270000') None (0, '') (1, '060000000f270000')
+the first bytes b'01234567'
+the rest b'8901234567890123456789'
+a file EAGAIN gone True
+a file b'x' gone False
+---- netlink
+dump 0 [] EAGAIN 0 error [] EAGAIN 0
+dump 1 [(1, None), (1, None)] EAGAIN 0 error [(1, None)] EAGAIN 0
+dump 20 [(20, 16), (20, 3)] EAGAIN 0 error [(20, 2)] EAGAIN 0
+dump 1048576 [('many', 16), (20, 3)] EAGAIN 0 error [(52, 2)] EAGAIN 0
+news 16 [('many', 16)] EAGAIN 0
+news 17 [] EAGAIN 0
+---- teams
+udp 0 0 EINVAL EINVAL EINVAL EINVAL
+udp 1 0 ENOENT None None ENOENT
+udp 0 1 EINVAL EINVAL EINVAL EINVAL
+udp 1 1 ENOENT None None ENOENT
+tcp 0 0 EINVAL EINVAL EINVAL EINVAL
+tcp 1 0 ENOENT None None ENOENT
+tcp 0 1 EINVAL EINVAL EINVAL EINVAL
+raw 0 0 EINVAL EINVAL EINVAL EINVAL
+raw 1 0 ENOENT EINVAL ENOENT ENOENT
+unix 0 0 EINVAL EINVAL EINVAL EINVAL
+netlink 0 0 EINVAL EINVAL EINVAL EINVAL
+first byte 0 1 2 3 1 0
+length 0 1 2 3
+protocol 1
+kind 0
+device 1
+ip 9 1
+one more 4 0
+one less 0 3 1 2
+another address 0 2
+locked EPERM None None ENOENT
+the chosen one has a filter [] 1 []
+without the option EPERM 
+the first has a program 1 1 2 2 EADDRINUSE
+the first has a program 1 1 2 2 EADDRINUSE
+connection 0 0
+connection 1 1
+connection 2 2
+connection 0 0
+connection 0 0
+connection 1 1
+one less 1 1

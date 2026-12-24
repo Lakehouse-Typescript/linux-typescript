@@ -1,6 +1,7 @@
 /** Groups of packet sockets that share the traffic, PACKET_FANOUT in packet(7). */
 import { EALREADY, EINVAL, ENOSPC, fail } from '../kernel/errno.ts';
-import type { ClassicFilter } from './bpf.ts';
+import { contextOf } from './filter.ts';
+import type { PacketProgram } from './filter.ts';
 import type { NetDevice } from './device.ts';
 import type { Packet } from './packet.ts';
 import type { PacketSocket } from './packet-socket.ts';
@@ -9,7 +10,8 @@ const HASH = 0;
 const BALANCE = 1;
 const ROLLOVER = 3;
 const RANDOM = 4;
-const PROGRAM = 6;
+export const FANOUT_CLASSIC = 6;
+export const FANOUT_BPF = 7;
 const FLAG_ROLLOVER = 0x1000;
 const FLAG_UNIQUE = 0x2000;
 const FLAG_IGNORE_OUTGOING = 0x4000;
@@ -52,7 +54,7 @@ export class Fanout {
   readonly dev: NetDevice | null;
   readonly members: PacketSocket[] = [];
   /** PACKET_FANOUT_DATA. */
-  program: ClassicFilter | null = null;
+  program: PacketProgram | null = null;
   private turn = 0;
 
   constructor(id: number, mode: number, flags: number, protocol: number, dev: NetDevice | null) {
@@ -90,9 +92,15 @@ export class Fanout {
   leave(groups: Map<number, Fanout>, s: PacketSocket): void {
     const i = this.members.indexOf(s);
     if (i >= 0) this.members.splice(i, 1);
-    if (this.members.length === 0) groups.delete(this.id);
+    if (this.members.length > 0) return;
+    groups.delete(this.id);
+    this.program?.drop?.();
   }
 
+  use(program: PacketProgram): void {
+    this.program?.drop?.();
+    this.program = program;
+  }
   private pick(p: Packet): number {
     const n = this.members.length;
     switch (this.mode) {
@@ -100,9 +108,9 @@ export class Fanout {
       case BALANCE: return ++this.turn % n;
       case ROLLOVER: return this.turn % n;
       case RANDOM: return Math.floor(Math.random() * n);
-      case PROGRAM: {
-        const data = p.buf.subarray(p.net, p.end);
-        return this.program ? this.program.run({ data, length: data.length }) % n : 0;
+      case FANOUT_CLASSIC:
+      case FANOUT_BPF: {
+        return this.program ? this.program.run(contextOf(p, 0, p.net)) % n : 0;
       }
       // There is one processor and one queue.
       default: return 0;
