@@ -1,6 +1,6 @@
 /**
  * How a browser reaches the network: it has no sockets of its own, so it sends
- * its wishes over one WebSocket to a relay (tools/net-relay.ts). Each binary
+ * its wishes over one WebSocket to a relay (src/host/net-relay.ts). Each binary
  * message is an operation, a channel number and what belongs to it. All numbers
  * are big-endian.
  *
