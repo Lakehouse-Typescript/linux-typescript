@@ -256,7 +256,7 @@ export class TcpTable {
   /** Nobody expects this segment. Tell its sender, RFC 9293 3.10.7.1. */
   resetFor(p: Packet, h: Header): void {
     const { ns } = this;
-    if (h.flags & RST || !ns.routes.isLocal(p.dst)) return;
+    if (h.flags & RST || !(ns.routes.isLocal(p.dst) || this.listeners.has(0))) return;
     const path = ns.routes.output(query(p.src, { src: p.dst, protocol: C.IPPROTO_TCP, sport: h.dport, dport: h.sport, oif: typeof p.src === 'string' && p.src.startsWith('\xfe') ? p.dev!.index : 0 }));
     if (typeof path === 'number') return;
     const r = Packet.make(20);

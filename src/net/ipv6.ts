@@ -129,6 +129,7 @@ export class Ipv6 {
     const own = isLinkLocal6(dst) && !loop ? (dev.address6(dst) ? dev : null) : routes.localDevice(dst);
     if (own) return this.deliver(p, dev, RTN_LOCAL);
     if (loop || !(dev.conf6.forwarding || sysctl.all6.forwarding) || p.kind !== PACKET_HOST) {
+      if (p.kind === PACKET_HOST && routes.makesLocal(p, dev)) return this.deliver(p, dev, RTN_LOCAL);
       mib.ip6.InAddrErrors++;
       return;
     }
@@ -142,12 +143,13 @@ export class Ipv6 {
     if (this.neighbours.proxies.some((x) => x.dev === dev && x.ip === dst) && p.proto === IPPROTO_ICMPV6 && [133, 134, 135, 136, 137].includes(p.buf[p.transport]!)) {
       return this.deliver(p, dev, RTN_LOCAL);
     }
+    const path = routes.output(query(dst, { iif: dev.index, tos: p.tos, mark: p.mark, protocol: p.proto, src: p.src }));
+    if (typeof path !== 'number' && path.type === RTN_LOCAL) return this.deliver(p, dev, RTN_LOCAL);
     if (p.ttl <= 1) {
       mib.ip6.InHdrErrors++;
       this.icmp.error(p, ICMP6_TIME_EXCEEDED, 0, 0);
       return;
     }
-    const path = routes.output(query(dst, { iif: dev.index, tos: p.tos, mark: p.mark, protocol: p.proto, src: p.src }));
     if (typeof path === 'number') {
       mib.ip6.InNoRoutes++;
       if (path !== -EINVAL) this.icmp.error(p, ICMP6_UNREACHABLE, path === -EACCES ? 1 : 0, 0);

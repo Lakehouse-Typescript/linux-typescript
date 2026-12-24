@@ -3,6 +3,7 @@ import type { TaskContext } from '../../kernel/context.ts';
 import {
   EADDRNOTAVAIL, EAGAIN, EALREADY, ECONNABORTED, ECONNRESET, EINPROGRESS, EINVAL, EISCONN, ENETUNREACH, ENOTCONN, fail,
 } from '../../kernel/errno.ts';
+import { KernelBuf } from '../../kernel/iobuf.ts';
 import type { Blocking, Maybe } from '../../kernel/wait.ts';
 import {
   POLLERR, POLLHUP, POLLIN, POLLOUT, POLLPRI, POLLRDHUP, POLLRDNORM, POLLWRNORM,
@@ -10,7 +11,7 @@ import {
 import { ANY6, isAny, isMulticast, LOOPBACK6 } from '../addr.ts';
 import { addTimestamp, control32, parseControl } from '../cmsg.ts';
 import * as C from '../constants.ts';
-import { RTN_LOCAL, RTN_UNICAST } from '../fib.ts';
+import { RTN_BROADCAST, RTN_LOCAL, RTN_UNICAST } from '../fib.ts';
 import { InetSocket } from '../inet.ts';
 import type { NetNamespace } from '../namespace.ts';
 import type { Packet } from '../packet.ts';
@@ -22,6 +23,7 @@ import type { Message, Socket } from '../socket.ts';
 import { Conn, WAIT_RTO } from './conn.ts';
 import { ACK, RST, SYN } from './header.ts';
 import type { Header } from './header.ts';
+import { Segment } from './queues.ts';
 import { getTcpOption, setTcpOption } from './options.ts';
 import { readSyn } from './receive.ts';
 import { pushOut, sendReset, sendSyn } from './send.ts';
@@ -41,7 +43,7 @@ const CONNECTING = 1;
 const CONNECTED = 2;
 
 /** Decides about connections that arrive at a listener, before anything is answered. */
-export type Gatekeeper = (c: Conn) => boolean;
+export type Gatekeeper = (c: Conn, syn: Packet) => boolean;
 
 export class TcpSocket extends InetSocket {
   conn: Conn | null = null;
@@ -113,7 +115,7 @@ export class TcpSocket extends InetSocket {
 
   override bind(task: TaskContext, address: Uint8Array): void {
     const e = this.readBind(task, address);
-    if (isMulticast(e.ip) || (typeof e.ip === 'number' && this.ns.routes.addressType(e.ip) === 3)) fail(EADDRNOTAVAIL);
+    if (isMulticast(e.ip) || (typeof e.ip === 'number' && e.ip !== 0 && this.ns.routes.addressType(e.ip) === RTN_BROADCAST)) fail(EADDRNOTAVAIL);
     if (this.state !== CLOSE || this.localPort !== 0 || this.conn !== null) fail(EINVAL);
     if (e.port === 0 && this.bindWithoutPort) {
       this.localIp = e.ip;
@@ -301,7 +303,7 @@ export class TcpSocket extends InetSocket {
     ns.tcp.add(c);
     if (this.gatekeeper !== null) {
       c.held = true;
-      if (!this.gatekeeper(c)) return;
+      if (!this.gatekeeper(c, p)) return;
       c.held = false;
     }
     sendSyn(c);
@@ -469,6 +471,21 @@ export class TcpSocket extends InetSocket {
       e = yield* this.pause(task, this.outgoing, deadline);
     }
   }
+
+  // For users inside of the kernel, which do not wait.
+
+  get hasRoom(): boolean {
+    return this.room > 0;
+  }
+  /** Send all of it, even when that is more than the buffer should hold. The array must not change any more. */
+  feed(data: Uint8Array): void {
+    const conn = this.conn!;
+    const { out, goal } = conn;
+    if (data.length < 2048) out.write(new KernelBuf(data), data.length, goal);
+    else for (let at = 0; at < data.length; at += goal) out.push(new Segment(out.end, data.subarray(at, at + goal), Math.min(goal, data.length - at)));
+    pushOut(conn);
+  }
+
   /** Everything is copied here, and MSG_ZEROCOPY allows to say so. */
   private reportCopied(): void {
     const n = this.zeroCopies++;

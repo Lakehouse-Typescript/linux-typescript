@@ -14,6 +14,7 @@ import {
 } from './fib.ts';
 import type { Hop, Route, RouteQuery } from './fib.ts';
 import type { NetNamespace } from './namespace.ts';
+import type { Packet } from './packet.ts';
 
 /** A resolved way to a destination. Good until the generation counter moves. */
 export interface Path {
@@ -81,6 +82,11 @@ export class Routes {
   }
   isLocal(ip: Ip): boolean {
     return this.localDevice(ip) !== null;
+  }
+  /** Routes of type "local" in other tables also make addresses ours. Transparent proxies depend on that. */
+  makesLocal(p: Packet, dev: NetDevice): boolean {
+    const r = this.lookup(query(p.dst, { iif: dev.index, src: p.src, tos: p.tos, mark: p.mark, protocol: p.proto }));
+    return typeof r !== 'number' && r.type === RTN_LOCAL;
   }
   /** Local, or a broadcast address of one of our networks. */
   addressType(ip: Ip, dev?: NetDevice): number {

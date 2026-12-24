@@ -19,6 +19,8 @@ This table names the document behind each part.
 | /proc/net and network sysctls | proc(5), Documentation/networking/ip-sysctl.rst, files of a real system |
 | Bridge, VLAN, macvlan, ipvlan, veth, tun | IEEE 802.1D and 802.1Q as described in public texts, Documentation/networking/tuntap.rst and ipvlan.rst, ip-link(8), bridge(8), behaviour of a real system |
 | Netlink: routes, links, addresses, rules, neighbours, diagnostics, uevents, generic | netlink(7), rtnetlink(7), sock_diag(7), RFC 3549, Documentation/userspace-api/netlink, messages exchanged by `ip`, `bridge` and `ss` with a real system |
+| Gateway, DHCP and DNS servers, NAT to the host | RFC 2131, 2132, 1035, 6891, 4787. The addresses follow the user network of QEMU as its manual describes it |
+| Browser relay | RFC 6455, a protocol of our own |
 | Device ioctls | netdevice(7), arp(7), answers of a real system |
 | Mount tree, mount calls | mount(2), umount(2), pivot_root(2), mount_setattr(2), mount_namespaces(7), the kernel document on shared subtrees |
 | tmpfs, page cache, regular files | tmpfs(5), read(2), write(2), fallocate(2), mmap(2), posix_fadvise(2) |

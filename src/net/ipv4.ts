@@ -149,6 +149,7 @@ export class Ipv4 {
       return this.deliver(p, dev, RTN_BROADCAST);
     }
     if (loop || !dev.conf4.forwarding || p.kind !== PACKET_HOST) {
+      if (p.kind === PACKET_HOST && routes.makesLocal(p, dev)) return this.deliver(p, dev, RTN_LOCAL);
       mib.ip.InAddrErrors++;
       return;
     }
@@ -174,6 +175,7 @@ export class Ipv4 {
       if (path !== -EINVAL) this.icmp.error(p, ICMP_DEST_UNREACH, code, 0);
       return;
     }
+    if (path.type === RTN_LOCAL) return this.deliver(p, dev, RTN_LOCAL);
     if (path.type !== RTN_UNICAST) return;
     // A link-scope source must not leave its link, but that is up to the administrator. TTL is not.
     if (p.ttl <= 1) {

@@ -365,6 +365,8 @@ export class UdpTable {
   constructor(ns: NetNamespace) {
     this.ns = ns;
   }
+  /** Gets every datagram first. For gateways. Returns whether it took this one. */
+  takeAll: ((p: Packet, sport: number, dport: number) => boolean) | null = null;
   rehash(): void {
     this.last = null;
   }
@@ -487,6 +489,7 @@ export class UdpTable {
     }
     const sport = get16(p.buf, at);
     const dport = get16(p.buf, at + 2);
+    if (this.takeAll?.(p, sport, dport)) return;
     if (toMany) {
       this.deliverToMany(p, dev, sport, dport);
       return;

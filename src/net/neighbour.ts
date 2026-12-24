@@ -5,6 +5,7 @@ import type { Ip } from './addr.ts';
 import type { NeighbourConf } from './conf.ts';
 import { AF_INET, IFF_NOARP, IFF_POINTOPOINT } from './constants.ts';
 import type { NetDevice } from './device.ts';
+import { RTN_BROADCAST } from './fib.ts';
 import type { NetNamespace } from './namespace.ts';
 import type { Packet } from './packet.ts';
 
@@ -209,7 +210,16 @@ export class NeighbourTable {
       dev.send(p);
       return;
     }
-    this.get(dev, hop).output(p);
+    let n = this.find(dev, hop);
+    if (!n) {
+      if (typeof hop === 'number' && this.ns.routes.addressType(hop) === RTN_BROADCAST) {
+        dev.frame(p, p.protocol, dev.broadcast);
+        dev.send(p);
+        return;
+      }
+      n = this.get(dev, hop);
+    }
+    n.output(p);
   }
 
   remove(n: Neighbour): void {
