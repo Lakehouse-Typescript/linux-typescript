@@ -1,10 +1,11 @@
 /** Helpers that many system calls share. */
 import type { Place, WalkOptions } from '../../fs/walk.ts';
-import { PATH_MAX, walk } from '../../fs/walk.ts';
+import { PATH_MAX, RESOLVE_BENEATH, RESOLVE_IN_ROOT, walk } from '../../fs/walk.ts';
 import type { Inode, OpenFile, Owner } from '../../fs/vfs.ts';
+import { isDir } from '../../fs/vfs.ts';
 import type { ByteString } from '../../lib/bytes.ts';
 import { StructReader, StructWriter } from '../../lib/struct.ts';
-import { EFAULT, EINVAL, ENOENT, ENOTDIR, fail } from '../errno.ts';
+import { EFAULT, EINVAL, ENOENT, ENOTDIR, EXDEV, fail } from '../errno.ts';
 import type { IoVec, UserMemory } from '../iobuf.ts';
 import type { SyscallTable } from '../syscall.ts';
 import type { Task } from '../task.ts';
@@ -44,9 +45,17 @@ export function filePlace(f: OpenFile): Place {
 }
 
 /** Where a path relative to `dirfd` starts. */
-export function baseOf(t: Task, dirfd: number, path: ByteString): Place | undefined {
-  if (dirfd === AT_FDCWD || path.startsWith('/')) return undefined;
-  return placeOf(t.files.get(dirfd, true));
+export function baseOf(t: Task, dirfd: number, path: ByteString, resolve = 0): Place | undefined {
+  if (path === '') fail(ENOENT);
+  if (path.startsWith('/')) {
+    if (resolve & RESOLVE_BENEATH) fail(EXDEV);
+    // For this one "/" is the directory that was given.
+    if (!(resolve & RESOLVE_IN_ROOT)) return undefined;
+  }
+  if (dirfd === AT_FDCWD) return undefined;
+  const base = placeOf(t.files.get(dirfd, true));
+  if (!isDir(base.dentry.inode.mode)) fail(ENOTDIR);
+  return base;
 }
 
 export const pathArg = (t: Task, addr: number): ByteString => t.mem.readString(addr, PATH_MAX);

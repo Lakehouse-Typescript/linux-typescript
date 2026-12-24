@@ -139,6 +139,8 @@ class Walker {
   private readonly flags: number;
   private readonly unnoticed: boolean;
   private readonly top: Place;
+  /** Began at `top`. */
+  private readonly fromTop: boolean;
   private links = 0;
   at: Place;
   private readonly start: Place;
@@ -151,6 +153,7 @@ class Walker {
     const scoped = (this.flags & (RESOLVE_BENEATH | RESOLVE_IN_ROOT)) !== 0;
     this.top = scoped ? base : task.fs.root;
     this.start = base;
+    this.fromTop = scoped || path.startsWith('/');
     if (path.startsWith('/')) {
       if (this.flags & RESOLVE_BENEATH) fail(EXDEV);
       this.at = this.top;
@@ -209,7 +212,8 @@ class Walker {
     this.task.touchAtime({ mount: this.at.mount, dentry: link });
     if (target.startsWith('/')) {
       if (this.flags & RESOLVE_BENEATH) fail(EXDEV);
-      if (this.flags & RESOLVE_NO_XDEV && this.top.mount !== this.at.mount) fail(EXDEV);
+      // A walk that did not begin at the root does not get there without leaving, even in the same mount.
+      if (this.flags & RESOLVE_NO_XDEV && (!this.fromTop || this.top.mount !== this.at.mount)) fail(EXDEV);
       this.at = this.top;
     }
     return this.run(target, last && wantSlot);
