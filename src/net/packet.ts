@@ -1,0 +1,211 @@
+/** A packet on its way through the network. */
+import type { Ip } from './addr.ts';
+import { fold, get16, put16, sum } from './checksum.ts';
+import { ETH_P_IP, PACKET_HOST } from './constants.ts';
+import type { NetDevice } from './device.ts';
+import type { Flow } from './nf/conntrack.ts';
+import type { Socket } from './socket.ts';
+
+/** Room kept in front of the first header, so that lower layers can add theirs without copying. */
+export const HEADROOM = 80;
+
+export class Packet {
+  /** Headers, and the payload unless it is in `tail`. */
+  buf: Uint8Array;
+  /** Start of the layer that is being worked on, and end of the content. */
+  off: number;
+  end: number;
+  /** Payload that follows `buf` without having been copied. Shared, so never written to. */
+  tail: Uint8Array | null = null;
+  /** Where the headers begin, -1 when unknown. */
+  mac = -1;
+  net = -1;
+  transport = -1;
+  /** Ethernet protocol number of the network layer. */
+  protocol = ETH_P_IP;
+  /** Arrived on, or leaving by. */
+  dev: NetDevice | null = null;
+  /** PACKET_* as seen by the receiving host. */
+  kind = PACKET_HOST;
+  /**
+   * The transport checksum was never computed, because the packet did not leave
+   * this machine. It is filled in when somebody outside gets to see it.
+   */
+  unsummed = false;
+  /** Set for a TCP segment that stands for several of at most this payload size. */
+  segmentSize = 0;
+  mark = 0;
+  priority = 0;
+  /** Arrival, nanoseconds since 1970. 0 when nobody asked. */
+  stamp = 0n;
+  /** VLAN tag that was taken off, or -1. */
+  vlan = -1;
+  /** Sender on this machine. */
+  sock: Socket | null = null;
+  /** Connection tracking, see nf/conntrack.ts. */
+  flow: Flow | null = null;
+  flowReply = false;
+  untracked = false;
+  /** An ICMP error about the connection in `flow`. */
+  related = false;
+  trace = false;
+  /** A copy of our own multicast or broadcast, which skips the link layer. */
+  looped = false;
+  /** May be fragmented although the header forbids it, because we put it together from fragments. */
+  mayFragment = false;
+  /** Size of the biggest fragment it was put together from. */
+  fragmentSize = 0;
+  /** Addresses, protocol and hop count, once the network layer has looked at the header. */
+  src: Ip = 0;
+  dst: Ip = 0;
+  proto = 0;
+  ttl = 0;
+  tos = 0;
+
+  constructor(buf: Uint8Array, off = 0, end = buf.length) {
+    this.buf = buf;
+    this.off = off;
+    this.end = end;
+  }
+
+  /** An empty packet with room for `size` bytes after the headroom. */
+  static make(size: number): Packet {
+    return new Packet(new Uint8Array(HEADROOM + size), HEADROOM, HEADROOM + size);
+  }
+
+  /** Bytes from the current layer on. */
+  get length(): number {
+    return this.tail === null ? this.end - this.off : this.end - this.off + this.tail.length;
+  }
+
+  /** Make room for a header of n bytes in front. */
+  push(n: number): void {
+    if (this.off < n) {
+      const buf = new Uint8Array(HEADROOM + this.end);
+      buf.set(this.buf.subarray(0, this.end), HEADROOM);
+      this.buf = buf;
+      this.off += HEADROOM;
+      this.end += HEADROOM;
+      if (this.mac >= 0) this.mac += HEADROOM;
+      if (this.net >= 0) this.net += HEADROOM;
+      if (this.transport >= 0) this.transport += HEADROOM;
+    }
+    this.off -= n;
+  }
+
+  /** Put everything into one piece. */
+  flatten(): void {
+    if (this.tail === null) return;
+    const buf = new Uint8Array(this.end + this.tail.length);
+    buf.set(this.buf.subarray(0, this.end));
+    buf.set(this.tail, this.end);
+    this.buf = buf;
+    this.end = buf.length;
+    this.tail = null;
+  }
+
+  /** Cut the packet to n bytes, counted from the current layer. */
+  trim(n: number): void {
+    const head = this.end - this.off;
+    if (n <= head) {
+      this.end = this.off + n;
+      this.tail = null;
+    } else if (this.tail !== null && n - head < this.tail.length) {
+      this.tail = this.tail.subarray(0, n - head);
+    }
+  }
+
+  /** A packet whose headers can be changed without affecting this one. */
+  copy(): Packet {
+    const p = this.copyMeta(this.buf.slice(0, this.end), this.off);
+    p.tail = this.tail;
+    return p;
+  }
+
+  /** A packet like this one around other bytes, whose current layer starts at `off`. */
+  copyMeta(buf: Uint8Array, off: number): Packet {
+    const p = new Packet(buf, off);
+    const by = off - this.off;
+    if (this.mac >= 0) p.mac = this.mac + by;
+    if (this.net >= 0) p.net = this.net + by;
+    if (this.transport >= 0) p.transport = this.transport + by;
+    p.protocol = this.protocol;
+    p.dev = this.dev;
+    p.kind = this.kind;
+    p.unsummed = this.unsummed;
+    p.segmentSize = this.segmentSize;
+    p.mark = this.mark;
+    p.priority = this.priority;
+    p.stamp = this.stamp;
+    p.vlan = this.vlan;
+    p.sock = this.sock;
+    p.flow = this.flow;
+    p.flowReply = this.flowReply;
+    p.untracked = this.untracked;
+    p.related = this.related;
+    p.trace = this.trace;
+    p.looped = this.looped;
+    p.mayFragment = this.mayFragment;
+    p.fragmentSize = this.fragmentSize;
+    p.src = this.src;
+    p.dst = this.dst;
+    p.proto = this.proto;
+    p.ttl = this.ttl;
+    p.tos = this.tos;
+    return p;
+  }
+
+  /** The content from the current layer on, in one piece. Do not write to it. */
+  view(): Uint8Array {
+    this.flatten();
+    return this.buf.subarray(this.off, this.end);
+  }
+
+  /** What follows the first `skip` bytes of the current layer. Shared with the packet. */
+  payload(skip: number): Uint8Array {
+    if (this.tail !== null) {
+      if (this.end - this.off === skip) return this.tail;
+      this.flatten();
+    }
+    return this.buf.subarray(this.off + skip, this.end);
+  }
+}
+
+/** Sum of the pseudo header of TCP and UDP. IPv4 and IPv6 give the same formula. */
+export function pseudoSum(p: Packet, protocol: number, length: number): number {
+  const b = p.buf;
+  const v6 = b[p.net]! >> 4 === 6;
+  const addresses = v6 ? sum(b, p.net + 8, p.net + 40) : sum(b, p.net + 12, p.net + 20);
+  return addresses + protocol + (length >>> 16) + (length & 0xffff);
+}
+
+/** Sum over the transport header and payload. Works for a tail at an odd offset too. */
+export function transportSum(p: Packet, seed: number): number {
+  let s = sum(p.buf, p.transport, p.end, seed);
+  if (p.tail !== null) {
+    if ((p.end - p.transport) & 1) {
+      p.flatten();
+      return sum(p.buf, p.transport, p.end, seed);
+    }
+    s = sum(p.tail, 0, p.tail.length, s);
+  }
+  return s;
+}
+
+/** Fill in a transport checksum that was left out. `field` is its place in the header. */
+export function finishSum(p: Packet, protocol: number, field: number): void {
+  const length = p.end - p.transport + (p.tail?.length ?? 0);
+  put16(p.buf, p.transport + field, 0);
+  const s = ~fold(transportSum(p, pseudoSum(p, protocol, length))) & 0xffff;
+  // UDP uses zero for "no checksum", so a computed zero is sent as ones.
+  put16(p.buf, p.transport + field, s === 0 ? 0xffff : s);
+  p.unsummed = false;
+}
+
+export function checkSum(p: Packet, protocol: number): boolean {
+  if (p.unsummed) return true;
+  const length = p.end - p.transport + (p.tail?.length ?? 0);
+  return fold(transportSum(p, pseudoSum(p, protocol, length))) === 0xffff;
+}
+
+export const ethertype = (b: Uint8Array, mac: number): number => get16(b, mac + 12);

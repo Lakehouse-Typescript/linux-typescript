@@ -43,6 +43,8 @@ export interface TaskContext extends Sleeper {
   /** Send a signal to this thread's process, as the kernel. */
   raise(signal: number): void;
   readonly identity: ProcessIdentity;
+  /** The process with this pid as the thread sees it. For credentials that a privileged sender puts into a message, see unix(7). */
+  findProcess?(pid: number): ProcessIdentity | null;
   /** Create the file for a Unix socket that is bound to a path. Fails with EADDRINUSE, EACCES, ENOENT, ... */
   createSocketFile(path: ByteString): Inode;
   /** Find the file of a Unix socket to connect to. Checks for write permission. */

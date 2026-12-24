@@ -1,0 +1,128 @@
+/** ARP, RFC 826. */
+import { BROADCAST4, isLoopback4, isMulticast4, readIp4, writeIp } from './addr.ts';
+import type { Ip4 } from './addr.ts';
+import { get16, put16 } from './checksum.ts';
+import { ETH_P_ARP, PACKET_HOST } from './constants.ts';
+import { BROADCAST_MAC } from './device.ts';
+import type { NetDevice } from './device.ts';
+import { RT_SCOPE_HOST, RT_SCOPE_LINK, RTN_UNICAST } from './fib.ts';
+import type { NetNamespace } from './namespace.ts';
+import { NUD_PROBE, NUD_REACHABLE, NUD_STALE } from './neighbour.ts';
+import type { Neighbour } from './neighbour.ts';
+import { HOOK_ARP_IN, HOOK_ARP_OUT } from './nf/hooks.ts';
+import { Packet } from './packet.ts';
+import { query } from './routing.ts';
+
+const REQUEST = 1;
+const REPLY = 2;
+const SIZE = 28;
+const AF_ARP = 3;
+
+export class Arp {
+  private readonly ns: NetNamespace;
+
+  constructor(ns: NetNamespace) {
+    this.ns = ns;
+  }
+
+  solicit(n: Neighbour): void {
+    const to = n.ip as Ip4;
+    const { dev } = n;
+    const src = this.announceAs(dev, to, n.waiting[0]?.src as Ip4 | undefined);
+    // An address we already know is asked directly first.
+    const mac = n.probes <= 1 && n.mac && n.state === NUD_PROBE ? n.mac : BROADCAST_MAC;
+    this.send(dev, REQUEST, src, to, null, mac);
+  }
+
+  /** Which of our addresses to put into a request, see arp_announce in ip-sysctl. */
+  private announceAs(dev: NetDevice, to: Ip4, packetSource: Ip4 | undefined): Ip4 {
+    const level = Math.max(dev.conf4.arp_announce, this.ns.sysctl.all4.arp_announce);
+    if (packetSource && level < 2 && this.ns.routes.isLocal(packetSource) && !isLoopback4(packetSource)) return packetSource;
+    return this.ns.routes.sourceFor(dev, to, RT_SCOPE_LINK) ?? 0;
+  }
+
+  send(dev: NetDevice, operation: number, src: Ip4, target: Ip4, targetMac: Uint8Array | null, to: Uint8Array): void {
+    if (!dev.resolves) return;
+    const p = Packet.make(SIZE);
+    const b = p.buf;
+    const at = p.off;
+    put16(b, at, 1);
+    put16(b, at + 2, 0x0800);
+    b[at + 4] = 6;
+    b[at + 5] = 4;
+    put16(b, at + 6, operation);
+    b.set(dev.address, at + 8);
+    writeIp(b, at + 14, src);
+    if (targetMac) b.set(targetMac, at + 18);
+    writeIp(b, at + 24, target);
+    p.net = at;
+    const { filter } = this.ns;
+    if (filter !== null && !filter.pass(HOOK_ARP_OUT, AF_ARP, p, null, dev)) return;
+    dev.frame(p, ETH_P_ARP, to);
+    dev.send(p);
+  }
+
+  receive(p: Packet, dev: NetDevice): void {
+    if (!dev.resolves) return;
+    p.flatten();
+    const b = p.buf;
+    const at = p.off;
+    if (p.length < SIZE || get16(b, at) !== 1 || get16(b, at + 2) !== 0x0800 || b[at + 4] !== 6 || b[at + 5] !== 4) return;
+    if (p.kind > 2) return;
+    const { filter } = this.ns;
+    if (filter !== null && !filter.pass(HOOK_ARP_IN, AF_ARP, p, dev, null)) return;
+    const operation = get16(b, at + 6);
+    if (operation !== REQUEST && operation !== REPLY) return;
+    const mac = b.slice(at + 8, at + 14);
+    const src = readIp4(b, at + 14);
+    const target = readIp4(b, at + 24);
+    if (isLoopback4(target) || isMulticast4(target)) return;
+    const { neighbours } = this.ns.ip4;
+    if (src === 0) {
+      // A probe for a duplicate, RFC 5227.
+      if (operation === REQUEST && this.answersFor(target, src, dev)) this.send(dev, REPLY, target, src, mac, mac);
+      return;
+    }
+    if (operation === REQUEST && src !== BROADCAST4) {
+      const proxied = !this.ns.routes.isLocal(target) && this.proxies(target, dev);
+      if (this.answersFor(target, src, dev) || proxied) {
+        neighbours.get(dev, src).learn(mac, NUD_STALE);
+        this.send(dev, REPLY, target, src, mac, mac);
+        return;
+      }
+    }
+    const accept = dev.conf4.arp_accept | this.ns.sysctl.all4.arp_accept;
+    const known = accept && src === target ? neighbours.get(dev, src) : neighbours.find(dev, src);
+    if (!known) return;
+    // Only an answer to us proves that both directions work.
+    const solicited = operation === REPLY && p.kind === PACKET_HOST;
+    known.learn(mac, solicited ? NUD_REACHABLE : NUD_STALE);
+  }
+
+  private answersFor(target: Ip4, src: Ip4, dev: NetDevice): boolean {
+    const { routes, sysctl } = this.ns;
+    const owner = routes.localDevice(target);
+    if (!owner) return false;
+    const ignore = Math.max(dev.conf4.arp_ignore, sysctl.all4.arp_ignore);
+    if (ignore === 0) return true;
+    if (ignore === 8) return false;
+    const a = dev.address4(target);
+    if (ignore === 1) return a !== undefined;
+    if (ignore === 2) return a !== undefined && routes.sourceFor(dev, src, RT_SCOPE_LINK) === target;
+    if (ignore === 3) return (owner.address4(target)?.scope ?? 0) !== RT_SCOPE_HOST;
+    return true;
+  }
+
+  private proxies(target: Ip4, dev: NetDevice): boolean {
+    const { routes, sysctl } = this.ns;
+    if (this.ns.ip4.neighbours.proxies.some((x) => x.ip === target && x.dev === dev)) return true;
+    if (!(dev.conf4.proxy_arp | sysctl.all4.proxy_arp) || !dev.conf4.forwarding) return false;
+    const path = routes.output(query(target, { iif: dev.index }));
+    return typeof path !== 'number' && path.type === RTN_UNICAST && path.dev !== dev;
+  }
+
+  /** Tell everyone about an address, RFC 5944 4.6. */
+  gratuitous(dev: NetDevice, ip: Ip4): void {
+    this.send(dev, REQUEST, ip, ip, null, BROADCAST_MAC);
+  }
+}

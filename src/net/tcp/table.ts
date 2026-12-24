@@ -1,0 +1,314 @@
+/** All TCP connections, listeners and ports of a namespace. */
+import { EADDRINUSE, EADDRNOTAVAIL, EMSGSIZE, fail } from '../../kernel/errno.ts';
+import { isAny } from '../addr.ts';
+import type { Ip } from '../addr.ts';
+import { get16, get32, put16, put32 } from '../checksum.ts';
+import * as C from '../constants.ts';
+import type { NetDevice } from '../device.ts';
+import type { IcmpNotice } from '../icmp.ts';
+import type { NetNamespace } from '../namespace.ts';
+import { checkSum, Packet } from '../packet.ts';
+import { reservedPorts } from '../ports.ts';
+import { query } from '../routing.ts';
+import { overlap, spread } from '../udp.ts';
+import type { Conn } from './conn.ts';
+import { ACK, FIN, Header, RST, SYN } from './header.ts';
+import { SequenceSource } from './isn.ts';
+import { near } from './queues.ts';
+import { lateSegment, segmentArrived } from './receive.ts';
+import type { TcpSocket } from './socket.ts';
+import { CLOSE, SYN_SENT, TIME_WAIT } from './states.ts';
+
+const portsKey = (local: number, remote: number): number => (local << 16) | remote;
+
+export class TcpTable {
+  private readonly ns: NetNamespace;
+  readonly isn: SequenceSource;
+  private readonly conns = new Map<number, Conn[]>();
+  private readonly listeners = new Map<number, TcpSocket[]>();
+  /** Sockets by local port, for bind(2). */
+  private readonly ports = new Map<number, Set<TcpSocket>>();
+  private readonly header = new Header();
+  private readonly timeWaits = new Set<Conn>();
+
+  constructor(ns: NetNamespace) {
+    this.ns = ns;
+    this.isn = new SequenceSource(ns.kernel);
+  }
+  *all(): Generator<Conn> {
+    for (const list of this.conns.values()) yield* list;
+  }
+  *allListeners(): Generator<TcpSocket> {
+    for (const list of this.listeners.values()) yield* list;
+  }
+  get waiting(): number {
+    return this.timeWaits.size;
+  }
+
+  // ---- connections
+
+  add(c: Conn): void {
+    const key = portsKey(c.localPort, c.remotePort);
+    const list = this.conns.get(key);
+    if (list) list.push(c);
+    else this.conns.set(key, [c]);
+  }
+  remove(c: Conn): void {
+    this.timeWaits.delete(c);
+    const key = portsKey(c.localPort, c.remotePort);
+    const list = this.conns.get(key);
+    if (!list) return;
+    const i = list.indexOf(c);
+    if (i >= 0) list.splice(i, 1);
+    if (list.length === 0) this.conns.delete(key);
+  }
+  find(localIp: Ip, localPort: number, remoteIp: Ip, remotePort: number, dev = 0): Conn | null {
+    const list = this.conns.get(portsKey(localPort, remotePort));
+    if (list === undefined) return null;
+    for (const c of list) {
+      if (c.remoteIp === remoteIp && c.localIp === localIp && (dev === 0 || c.sock.boundDevice === 0 || c.sock.boundDevice === dev)) return c;
+    }
+    return null;
+  }
+  keepTimeWait(c: Conn): void {
+    this.timeWaits.add(c);
+    if (this.timeWaits.size <= this.ns.sysctl.tcp_max_tw_buckets) return;
+    this.ns.mib.tcpExt.TCPTimeWaitOverflow++;
+    c.finish();
+  }
+
+  // ---- ports
+
+  private hold(port: number, s: TcpSocket): void {
+    s.localPort = port;
+    const set = this.ports.get(port);
+    if (set) set.add(s);
+    else this.ports.set(port, new Set([s]));
+  }
+  release(s: TcpSocket): void {
+    const set = this.ports.get(s.localPort);
+    if (!set) return;
+    set.delete(s);
+    if (set.size === 0) this.ports.delete(s.localPort);
+  }
+  /** An accepted connection keeps the port of its listener busy. */
+  join(s: TcpSocket): void {
+    this.hold(s.localPort, s);
+  }
+
+  /** Whether bind(2) has to refuse, see SO_REUSEADDR and SO_REUSEPORT in socket(7). */
+  private conflict(s: TcpSocket, ip: Ip, port: number, reuse = s.reuseAddress): boolean {
+    for (const o of this.ports.get(port) ?? []) {
+      if (o === s || (o.boundDevice && s.boundDevice && o.boundDevice !== s.boundDevice)) continue;
+      if (reuse && o.reuseAddress && !o.listening) continue;
+      if (s.reusePort && o.reusePort && o.created.uid === s.created.uid) continue;
+      if (overlap(s, ip, o, o.localIp)) return true;
+    }
+    return false;
+  }
+  claim(s: TcpSocket, ip: Ip, port: number): void {
+    if (port === 0) port = this.pick(s, (p) => !this.ports.has(p)) || this.pick(s, (p) => !this.conflict(s, ip, p)) || fail(EADDRINUSE);
+    else if (this.conflict(s, ip, port)) fail(EADDRINUSE);
+    this.hold(port, s);
+  }
+  /** A port for an outgoing connection only has to make the connection unique. */
+  claimForConnect(s: TcpSocket, localIp: Ip, remoteIp: Ip, remotePort: number): void {
+    if (s.localPort !== 0) {
+      if (!this.unique(localIp, s.localPort, remoteIp, remotePort)) fail(EADDRNOTAVAIL);
+      this.hold(s.localPort, s);
+      return;
+    }
+    const alone = (p: number): boolean => !this.ports.has(p);
+    const shared = (p: number): boolean => {
+      for (const o of this.ports.get(p) ?? []) if (o.portByUser || o.listening) return false;
+      return this.unique(localIp, p, remoteIp, remotePort);
+    };
+    this.hold(this.pick(s, alone) || this.pick(s, shared) || fail(EADDRNOTAVAIL), s);
+  }
+  private unique(localIp: Ip, localPort: number, remoteIp: Ip, remotePort: number): boolean {
+    const c = this.find(localIp, localPort, remoteIp, remotePort);
+    if (!c) return true;
+    if (c.state !== TIME_WAIT) return false;
+    // Timestamps tell packets of the old connection from those of the new one, RFC 6191.
+    const { tcp_tw_reuse } = this.ns.sysctl;
+    const loop = this.ns.routes.localDevice(remoteIp) !== null;
+    if (!c.timeOn || !(tcp_tw_reuse === 1 || (tcp_tw_reuse === 2 && loop)) || this.ns.kernel.now() - c.recentAt < 1e9) return false;
+    this.ns.mib.tcpExt.TWRecycled++;
+    c.finish();
+    return true;
+  }
+  private pick(s: TcpSocket, free: (port: number) => boolean): number {
+    const { sysctl, kernel } = this.ns;
+    const [low, high] = s.portRange ?? sysctl.ip_local_port_range;
+    const reserved = reservedPorts(sysctl.ip_local_reserved_ports);
+    const n = high - low + 1;
+    const r = kernel.random(4);
+    const start = get32(r, 0) % n;
+    for (let i = 0; i < n; i++) {
+      const port = low + ((start + i) % n);
+      if (!reserved(port) && free(port)) return port;
+    }
+    return 0;
+  }
+
+  // ---- listeners
+
+  listen(s: TcpSocket): void {
+    if (s.localPort === 0) this.claim(s, s.localIp, 0);
+    else if (this.conflict(s, s.localIp, s.localPort)) {
+      // SO_REUSEADDR allowed the bind, but only one of the sockets may listen.
+      for (const o of this.ports.get(s.localPort)!) {
+        if (o !== s && o.listening && overlap(s, s.localIp, o, o.localIp) && !(s.reusePort && o.reusePort)) fail(EADDRINUSE);
+      }
+    }
+    const list = this.listeners.get(s.localPort);
+    if (list) list.push(s);
+    else this.listeners.set(s.localPort, [s]);
+  }
+  /** Take every connection that nobody else listens for, whatever its address. For gateways. */
+  listenToAll(s: TcpSocket): void {
+    this.listeners.set(0, [s]);
+  }
+  unlisten(s: TcpSocket): void {
+    const port = s.gatekeeper ? 0 : s.localPort;
+    const list = this.listeners.get(port);
+    if (!list) return;
+    const i = list.indexOf(s);
+    if (i >= 0) list.splice(i, 1);
+    if (list.length === 0) this.listeners.delete(port);
+  }
+  private listenerFor(p: Packet, h: Header, dev: NetDevice): TcpSocket | null {
+    let best = -1;
+    let found: TcpSocket[] = [];
+    for (const s of this.listeners.get(h.dport) ?? this.listeners.get(0) ?? []) {
+      if (!s.accepts(p.dst) && s.gatekeeper === null) continue;
+      let score = s.family === C.AF_INET ? 1 : 0;
+      if (!isAny(s.localIp)) {
+        if (s.localIp !== p.dst) continue;
+        score += 4;
+      }
+      if (s.boundDevice !== 0) {
+        if (s.boundDevice !== dev.index) continue;
+        score += 4;
+      }
+      if (score < best) continue;
+      if (score > best) {
+        best = score;
+        found = [];
+      }
+      found.push(s);
+    }
+    if (found.length <= 1) return found[0] ?? null;
+    return found[spread(p.src, h.sport, h.dport) % found.length]!;
+  }
+
+  // ---- segments
+
+  receive(p: Packet, dev: NetDevice): void {
+    const { mib } = this.ns;
+    if (p.end - p.off < 20) p.flatten();
+    const h = this.header;
+    if (p.length < 20) {
+      mib.tcp.InErrs++;
+      return;
+    }
+    if (p.tail !== null && p.end - p.off < (p.buf[p.off + 12]! >> 4) * 4) p.flatten();
+    if (!h.read(p.buf, p.off, p.end)) {
+      mib.tcp.InErrs++;
+      return;
+    }
+    const size = p.length - h.size;
+    mib.tcp.InSegs += p.segmentSize > 0 ? Math.ceil(size / p.segmentSize) : 1;
+    if (!p.unsummed && !checkSum(p, C.IPPROTO_TCP)) {
+      mib.tcp.InErrs++;
+      mib.tcp.InCsumErrors++;
+      return;
+    }
+    let c = this.find(p.dst, h.dport, p.src, h.sport, dev.index);
+    if (c !== null && c.state === TIME_WAIT) {
+      if (!this.replaces(c, h)) {
+        lateSegment(c, h, size);
+        return;
+      }
+      c.finish();
+      c = null;
+    }
+    const s = c?.sock ?? this.listenerFor(p, h, dev);
+    if (s === null) {
+      if (!(h.flags & RST)) this.resetFor(p, h);
+      return;
+    }
+    if ((typeof p.src === 'number' ? s.minTtl : s.minHops6) > p.ttl) {
+      mib.tcpExt.TCPMinTTLDrop++;
+      return;
+    }
+    if (s.filter !== null && s.filter.run({ data: p.view(), length: p.length, protocol: p.protocol, kind: p.kind, ifindex: dev.index, mark: p.mark }) === 0) return;
+    if (c !== null) segmentArrived(c, p, h);
+    else s.segment(p, h);
+  }
+  /** A SYN that is certainly newer than the connection it would replace, RFC 9293 3.10.7.4 and RFC 6191. */
+  private replaces(c: Conn, h: Header): boolean {
+    if ((h.flags & (SYN | ACK | RST)) !== SYN) return false;
+    if (c.timeOn && h.hasTime) return ((h.time - c.recent) | 0) > 0 || (h.time === c.recent && near(c.in.next, h.seq) > c.in.next);
+    return near(c.in.next, h.seq) > c.in.next;
+  }
+
+  /** Nobody expects this segment. Tell its sender, RFC 9293 3.10.7.1. */
+  resetFor(p: Packet, h: Header): void {
+    const { ns } = this;
+    if (h.flags & RST || !ns.routes.isLocal(p.dst)) return;
+    const path = ns.routes.output(query(p.src, { src: p.dst, protocol: C.IPPROTO_TCP, sport: h.dport, dport: h.sport, oif: typeof p.src === 'string' && p.src.startsWith('\xfe') ? p.dev!.index : 0 }));
+    if (typeof path === 'number') return;
+    const r = Packet.make(20);
+    const b = r.buf;
+    const at = r.off;
+    put16(b, at, h.dport);
+    put16(b, at + 2, h.sport);
+    b[at + 12] = 0x50;
+    if (h.flags & ACK) {
+      put32(b, at + 4, h.ack);
+      b[at + 13] = RST;
+    } else {
+      const length = p.length - h.size + (h.flags & SYN ? 1 : 0) + (h.flags & FIN ? 1 : 0);
+      put32(b, at + 8, (h.seq + length) >>> 0);
+      b[at + 13] = RST | ACK;
+    }
+    r.unsummed = true;
+    if (ns.sysctl.fwmark_reflect) r.mark = p.mark;
+    ns.mib.tcp.OutRsts++;
+    ns.mib.tcp.OutSegs++;
+    const o = { protocol: C.IPPROTO_TCP, ttl: ns.routes.hopLimit(path), tos: 0, dontFragment: true };
+    if (typeof path.dst === 'string') ns.ip6.send(r, path, o);
+    else ns.ip4.send(r, path, { ...o, id: 0 });
+  }
+
+  /** A router or the other host could not deliver a segment of ours. */
+  error(n: IcmpNotice): void {
+    const q = n.quoted;
+    const { mib } = this.ns;
+    if (q.end - q.transport < 8) return;
+    const c = this.find(q.src, get16(q.buf, q.transport), q.dst, get16(q.buf, q.transport + 2));
+    if (!c || c.state === CLOSE || c.state === TIME_WAIT) return;
+    // Whoever wants to disturb us has to guess the sequence number, RFC 5927.
+    const seq = near(c.out.una, get32(q.buf, q.transport + 4));
+    if (seq < c.out.una || seq > c.next) {
+      mib.tcpExt.OutOfWindowIcmps++;
+      return;
+    }
+    if (n.errno === EMSGSIZE) {
+      c.ack.packetTooBig();
+      return;
+    }
+    if (c.handshaking) {
+      if (c.state === SYN_SENT) c.fail(n.errno);
+      else c.softError = n.errno;
+      return;
+    }
+    if (n.fatal && c.sock.wantsErrors && c.listener === null) c.sock.setError(n.errno);
+    else c.softError = n.errno;
+  }
+
+  destroy(): void {
+    for (const c of [...this.all()]) c.finish();
+  }
+}

@@ -1,0 +1,375 @@
+/** Routing tables and policy rules, for both families. See ip-route(8), ip-rule(8) and rtnetlink(7). */
+import { EACCES, EEXIST, EHOSTUNREACH, EINVAL, ENETUNREACH, ESRCH, fail } from '../kernel/errno.ts';
+import { inNetwork, ipBits, network } from './addr.ts';
+import type { Ip } from './addr.ts';
+import { AF_INET } from './constants.ts';
+import type { NetDevice } from './device.ts';
+
+export const RT_TABLE_UNSPEC = 0;
+export const RT_TABLE_DEFAULT = 253;
+export const RT_TABLE_MAIN = 254;
+export const RT_TABLE_LOCAL = 255;
+
+// Route types.
+export const RTN_UNSPEC = 0;
+export const RTN_UNICAST = 1;
+export const RTN_LOCAL = 2;
+export const RTN_BROADCAST = 3;
+export const RTN_ANYCAST = 4;
+export const RTN_MULTICAST = 5;
+export const RTN_BLACKHOLE = 6;
+export const RTN_UNREACHABLE = 7;
+export const RTN_PROHIBIT = 8;
+export const RTN_THROW = 9;
+export const RTN_NAT = 10;
+
+export const RT_SCOPE_UNIVERSE = 0;
+export const RT_SCOPE_SITE = 200;
+export const RT_SCOPE_LINK = 253;
+export const RT_SCOPE_HOST = 254;
+export const RT_SCOPE_NOWHERE = 255;
+
+export const RTPROT_KERNEL = 2;
+export const RTPROT_BOOT = 3;
+export const RTPROT_STATIC = 4;
+
+export const RTNH_F_DEAD = 1;
+export const RTNH_F_ONLINK = 4;
+export const RTNH_F_LINKDOWN = 16;
+
+// Metrics, RTAX_*.
+export const RTAX_LOCK = 1;
+export const RTAX_MTU = 2;
+export const RTAX_WINDOW = 3;
+export const RTAX_RTT = 4;
+export const RTAX_INITCWND = 11;
+export const RTAX_ADVMSS = 8;
+export const RTAX_HOPLIMIT = 10;
+export const RTAX_INITRWND = 14;
+export const RTAX_QUICKACK = 15;
+
+export interface Hop {
+  dev: NetDevice | null;
+  gateway: Ip | null;
+  weight: number;
+  flags: number;
+}
+
+export interface Route {
+  dst: Ip;
+  prefix: number;
+  /** Only IPv6 can choose by source as well. */
+  src: Ip | null;
+  srcPrefix: number;
+  table: number;
+  type: number;
+  scope: number;
+  protocol: number;
+  tos: number;
+  priority: number;
+  /** Source address to use, if the route names one. */
+  prefsrc: Ip | null;
+  metrics: Map<number, number> | null;
+  /** RTAX_CC_ALGO. */
+  congestion: string;
+  flags: number;
+  /** IPv6: router preference and expiry. */
+  pref: number;
+  expires: number;
+  hops: Hop[];
+}
+
+export interface RouteQuery {
+  dst: Ip;
+  src: Ip | null;
+  oif: number;
+  iif: number;
+  tos: number;
+  mark: number;
+  uid: number;
+  protocol: number;
+  sport: number;
+  dport: number;
+}
+
+export const FR_ACT_TO_TBL = 1;
+export const FR_ACT_GOTO = 2;
+export const FR_ACT_NOP = 3;
+export const FR_ACT_BLACKHOLE = 6;
+export const FR_ACT_UNREACHABLE = 7;
+export const FR_ACT_PROHIBIT = 8;
+export const FIB_RULE_INVERT = 2;
+
+export interface Rule {
+  priority: number;
+  action: number;
+  table: number;
+  flags: number;
+  tos: number;
+  from: Ip | null;
+  fromPrefix: number;
+  to: Ip | null;
+  toPrefix: number;
+  iif: string;
+  oif: string;
+  mark: number;
+  markMask: number;
+  target: number;
+  uids: [number, number] | null;
+  ipProtocol: number;
+  sports: [number, number] | null;
+  dports: [number, number] | null;
+  suppressPrefix: number;
+  suppressGroup: number;
+  protocol: number;
+}
+
+export function makeRule(priority: number, table: number): Rule {
+  return {
+    priority, table, action: FR_ACT_TO_TBL, flags: 0, tos: 0, from: null, fromPrefix: 0, to: null, toPrefix: 0, iif: '', oif: '',
+    mark: 0, markMask: 0, target: 0, uids: null, ipProtocol: 0, sports: null, dports: null, suppressPrefix: -1, suppressGroup: -1,
+    protocol: RTPROT_KERNEL,
+  };
+}
+
+/** One table: a map per prefix length, tried from the longest to the shortest. */
+export class Table {
+  readonly id: number;
+  private readonly byLength = new Map<number, Map<Ip, Route[]>>();
+  private lengths: number[] = [];
+
+  constructor(id: number) {
+    this.id = id;
+  }
+  get empty(): boolean {
+    return this.lengths.length === 0;
+  }
+  *all(): Generator<Route> {
+    for (const length of this.lengths.slice()) {
+      for (const list of [...this.byLength.get(length)!.values()]) yield* list.slice();
+    }
+  }
+  /** Routes for one exact destination, best first. */
+  same(dst: Ip, prefix: number): Route[] {
+    return this.byLength.get(prefix)?.get(network(dst, prefix)) ?? [];
+  }
+  insert(r: Route, at?: number): void {
+    let map = this.byLength.get(r.prefix);
+    if (!map) {
+      this.byLength.set(r.prefix, (map = new Map()));
+      this.lengths = [...this.byLength.keys()].sort((a, b) => b - a);
+    }
+    let list = map.get(r.dst);
+    if (!list) map.set(r.dst, (list = []));
+    if (at === undefined) {
+      // A higher TOS is more specific, a lower priority number is better.
+      at = list.findIndex((o) => o.tos < r.tos || (o.tos === r.tos && o.priority > r.priority));
+      if (at < 0) at = list.length;
+    }
+    list.splice(at, 0, r);
+  }
+  remove(r: Route): boolean {
+    const map = this.byLength.get(r.prefix);
+    const list = map?.get(r.dst);
+    const i = list ? list.indexOf(r) : -1;
+    if (i < 0) return false;
+    list!.splice(i, 1);
+    if (list!.length === 0) map!.delete(r.dst);
+    if (map!.size === 0) {
+      this.byLength.delete(r.prefix);
+      this.lengths = [...this.byLength.keys()].sort((a, b) => b - a);
+    }
+    return true;
+  }
+  /** The first acceptable route on the way from specific to general. */
+  find(dst: Ip, accept: (r: Route) => boolean, minPrefix = -1): Route | null {
+    for (const length of this.lengths) {
+      if (length <= minPrefix) return null;
+      const list = this.byLength.get(length)!.get(network(dst, length));
+      if (list) for (const r of list) if (accept(r)) return r;
+    }
+    return null;
+  }
+}
+
+export class Fib {
+  readonly family: number;
+  readonly tables = new Map<number, Table>();
+  rules: Rule[];
+  /** Nobody touched the rules, so the three standard tables can be tried directly. */
+  private plain = true;
+  private readonly now: () => number;
+
+  constructor(family: number, now: () => number) {
+    this.family = family;
+    this.now = now;
+    this.rules = [makeRule(0, RT_TABLE_LOCAL), makeRule(32766, RT_TABLE_MAIN)];
+    if (family === AF_INET) this.rules.push(makeRule(32767, RT_TABLE_DEFAULT));
+    this.table(RT_TABLE_LOCAL);
+    this.table(RT_TABLE_MAIN);
+  }
+
+  table(id: number): Table {
+    let t = this.tables.get(id);
+    if (!t) this.tables.set(id, (t = new Table(id)));
+    return t;
+  }
+  *all(): Generator<Route> {
+    for (const id of [...this.tables.keys()].sort((a, b) => a - b)) yield* this.tables.get(id)!.all();
+  }
+  dropEmpty(id: number): void {
+    if (id !== RT_TABLE_LOCAL && id !== RT_TABLE_MAIN && this.tables.get(id)?.empty) this.tables.delete(id);
+  }
+
+  addRule(r: Rule): void {
+    this.plain = false;
+    let at = this.rules.findIndex((o) => o.priority > r.priority);
+    if (at < 0) at = this.rules.length;
+    this.rules.splice(at, 0, r);
+  }
+  removeRule(r: Rule): void {
+    this.plain = false;
+    this.rules = this.rules.filter((o) => o !== r);
+  }
+
+  private usable(r: Route, q: RouteQuery): boolean {
+    if (r.tos !== 0 && r.tos !== (q.tos & 0x1c)) return false;
+    if (r.src !== null && (q.src === null || !inNetwork(q.src, r.src, r.srcPrefix))) return false;
+    if (r.expires !== 0 && r.expires <= this.now()) return false;
+    if (r.hops.length === 0) return true;
+    for (const h of r.hops) {
+      if (h.flags & RTNH_F_DEAD) continue;
+      if (h.flags & RTNH_F_LINKDOWN && this.ignoresLinkdown(h.dev)) continue;
+      // The loopback device stands for all addresses of the machine.
+      if (q.oif !== 0 && h.dev?.index !== q.oif) continue;
+      return true;
+    }
+    return false;
+  }
+  private ignoresLinkdown(dev: NetDevice | null): boolean {
+    if (!dev) return false;
+    const { sysctl } = dev.ns;
+    return this.family === AF_INET
+      ? (dev.conf4.ignore_routes_with_linkdown | sysctl.all4.ignore_routes_with_linkdown) !== 0
+      : (dev.conf6.ignore_routes_with_linkdown | sysctl.all6.ignore_routes_with_linkdown) !== 0;
+  }
+
+  private matches(rule: Rule, q: RouteQuery, devName: (index: number) => string): boolean {
+    let ok = true;
+    if (rule.iif !== '' && devName(q.iif) !== rule.iif) ok = false;
+    else if (rule.oif !== '' && devName(q.oif) !== rule.oif) ok = false;
+    else if (((q.mark ^ rule.mark) & rule.markMask) !== 0) ok = false;
+    else if (rule.from !== null && rule.fromPrefix > 0 && (q.src === null || !inNetwork(q.src, rule.from, rule.fromPrefix))) ok = false;
+    else if (rule.to !== null && rule.toPrefix > 0 && !inNetwork(q.dst, rule.to, rule.toPrefix)) ok = false;
+    else if (rule.tos !== 0 && rule.tos !== (q.tos & 0xfc)) ok = false;
+    else if (rule.uids && (q.uid < rule.uids[0] || q.uid > rule.uids[1])) ok = false;
+    else if (rule.ipProtocol !== 0 && rule.ipProtocol !== q.protocol) ok = false;
+    else if (rule.sports && (q.sport < rule.sports[0] || q.sport > rule.sports[1])) ok = false;
+    else if (rule.dports && (q.dport < rule.dports[0] || q.dport > rule.dports[1])) ok = false;
+    return rule.flags & FIB_RULE_INVERT ? !ok : ok;
+  }
+
+  /** Find a route. Returns a negative error number when there is none. */
+  lookup(q: RouteQuery, devName: (index: number) => string): Route | number {
+    const accept = (r: Route): boolean => this.usable(r, q);
+    if (this.plain) {
+      for (const rule of this.rules) {
+        const r = this.tables.get(rule.table)?.find(q.dst, accept);
+        if (!r || r.type === RTN_THROW) continue;
+        return refusal(r) || r;
+      }
+      return -ENETUNREACH;
+    }
+    for (let i = 0; i < this.rules.length; i++) {
+      const rule = this.rules[i]!;
+      if (!this.matches(rule, q, devName)) continue;
+      if (rule.action === FR_ACT_GOTO) {
+        const to = this.rules.findIndex((o) => o.priority === rule.target);
+        if (to > i) i = to - 1;
+        continue;
+      }
+      if (rule.action === FR_ACT_BLACKHOLE) return -EINVAL;
+      if (rule.action === FR_ACT_UNREACHABLE) return -ENETUNREACH;
+      if (rule.action === FR_ACT_PROHIBIT) return -EACCES;
+      if (rule.action !== FR_ACT_TO_TBL) continue;
+      const r = this.tables.get(rule.table)?.find(q.dst, accept);
+      if (!r || r.type === RTN_THROW) continue;
+      if (rule.suppressPrefix >= 0 && r.prefix <= rule.suppressPrefix) continue;
+      if (rule.suppressGroup >= 0 && r.hops[0]?.dev?.group === rule.suppressGroup) continue;
+      return refusal(r) || r;
+    }
+    return -ENETUNREACH;
+  }
+
+  /** Remove every route for which `gone` holds. Returns them. */
+  purge(gone: (r: Route) => boolean): Route[] {
+    const out: Route[] = [];
+    for (const [id, t] of [...this.tables]) {
+      for (const r of t.all()) {
+        if (!gone(r)) continue;
+        t.remove(r);
+        out.push(r);
+      }
+      this.dropEmpty(id);
+    }
+    return out;
+  }
+
+  add(r: Route, how: { create: boolean; exclusive: boolean; replace: boolean; append: boolean }): Route | null {
+    const t = this.table(r.table);
+    const v4 = this.family === AF_INET;
+    const peers = t.same(r.dst, r.prefix).filter((o) => (v4 ? o.tos === r.tos : same6(o, r)) && o.priority === r.priority);
+    const twin = peers.find((o) => sameRoute(o, r));
+    if (peers.length > 0) {
+      if (how.exclusive) fail(EEXIST);
+      if (how.replace) {
+        const old = peers[0]!;
+        if (twin && twin !== old) fail(EEXIST);
+        t.remove(old);
+        t.insert(r);
+        return old;
+      }
+      if (twin) fail(EEXIST);
+      if (!how.create) fail(EEXIST);
+      if (how.append) {
+        t.insert(r);
+        return null;
+      }
+      // Without NLM_F_APPEND a route goes in front of its equals.
+      const list = t.same(r.dst, r.prefix);
+      t.insert(r, list.indexOf(peers[0]!));
+      return null;
+    }
+    if (!how.create) {
+      this.dropEmpty(r.table);
+      fail(ESRCH);
+    }
+    t.insert(r);
+    return null;
+  }
+}
+
+const same6 = (a: Route, b: Route): boolean => a.src === b.src && a.srcPrefix === b.srcPrefix;
+
+export function sameHops(a: Hop[], b: Hop[]): boolean {
+  return a.length === b.length && a.every((h, i) => h.dev === b[i]!.dev && h.gateway === b[i]!.gateway && h.weight === b[i]!.weight);
+}
+function sameRoute(a: Route, b: Route): boolean {
+  return a.type === b.type && a.scope === b.scope && a.protocol === b.protocol && a.prefsrc === b.prefsrc && sameHops(a.hops, b.hops);
+}
+
+/** The error of a route that exists in order to refuse. */
+function refusal(r: Route): number {
+  if (r.type === RTN_UNREACHABLE) return -EHOSTUNREACH;
+  if (r.type === RTN_PROHIBIT) return -EACCES;
+  if (r.type === RTN_BLACKHOLE) return -EINVAL;
+  return 0;
+}
+
+export function makeRoute(dst: Ip, prefix: number, table: number, type: number, fields: Partial<Route> = {}): Route {
+  return {
+    dst: network(dst, Math.min(prefix, ipBits(dst))), prefix, src: null, srcPrefix: 0, table, type, scope: RT_SCOPE_UNIVERSE, protocol: RTPROT_KERNEL,
+    tos: 0, priority: 0, prefsrc: null, metrics: null, congestion: '', flags: 0, pref: 0, expires: 0, hops: [], ...fields,
+  };
+}
+export const hopTo = (dev: NetDevice | null, gateway: Ip | null = null): Hop => ({ dev, gateway, weight: 1, flags: 0 });

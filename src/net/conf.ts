@@ -1,0 +1,211 @@
+/** Settings of a device that show up under /proc/sys/net/ipv4/conf and ipv6/conf. See ip-sysctl in the kernel documentation. */
+
+export class DeviceConf4 {
+  accept_local = 0;
+  accept_redirects = 1;
+  accept_source_route = 0;
+  arp_accept = 0;
+  arp_announce = 0;
+  arp_evict_nocarrier = 1;
+  arp_filter = 0;
+  arp_ignore = 0;
+  arp_notify = 0;
+  bc_forwarding = 0;
+  bootp_relay = 0;
+  disable_policy = 0;
+  disable_xfrm = 0;
+  drop_gratuitous_arp = 0;
+  drop_unicast_in_l2_multicast = 0;
+  force_igmp_version = 0;
+  forwarding = 0;
+  igmpv2_unsolicited_report_interval = 10000;
+  igmpv3_unsolicited_report_interval = 1000;
+  ignore_routes_with_linkdown = 0;
+  log_martians = 0;
+  mc_forwarding = 0;
+  medium_id = 0;
+  promote_secondaries = 0;
+  proxy_arp = 0;
+  proxy_arp_pvlan = 0;
+  route_localnet = 0;
+  rp_filter = 0;
+  secure_redirects = 1;
+  send_redirects = 1;
+  shared_media = 1;
+  src_valid_mark = 0;
+  tag = 0;
+
+  constructor(from?: DeviceConf4) {
+    if (from) Object.assign(this, from);
+  }
+}
+
+export class DeviceConf6 {
+  accept_dad = 1;
+  accept_ra = 1;
+  accept_ra_defrtr = 1;
+  accept_ra_pinfo = 1;
+  accept_redirects = 1;
+  accept_source_route = 0;
+  addr_gen_mode = 0;
+  autoconf = 1;
+  dad_transmits = 1;
+  disable_ipv6 = 0;
+  disable_policy = 0;
+  drop_unicast_in_l2_multicast = 0;
+  drop_unsolicited_na = 0;
+  enhanced_dad = 1;
+  force_mld_version = 0;
+  forwarding = 0;
+  hop_limit = 64;
+  ignore_routes_with_linkdown = 0;
+  keep_addr_on_down = 0;
+  max_addresses = 16;
+  mldv1_unsolicited_report_interval = 10000;
+  mldv2_unsolicited_report_interval = 1000;
+  mtu = 1280;
+  ndisc_notify = 0;
+  proxy_ndp = 0;
+  regen_max_retry = 3;
+  router_solicitation_delay = 1;
+  router_solicitation_interval = 4;
+  router_solicitations = -1;
+  temp_prefered_lft = 86400;
+  temp_valid_lft = 604800;
+  use_oif_addrs_only = 0;
+  use_tempaddr = 0;
+
+  constructor(from?: DeviceConf6) {
+    if (from) Object.assign(this, from);
+  }
+}
+
+/** Timing of neighbour resolution, one set per family and device. Times in milliseconds. */
+export class NeighbourConf {
+  app_solicit = 0;
+  base_reachable_time_ms = 30000;
+  delay_first_probe_time = 5;
+  gc_interval = 30;
+  gc_stale_time = 60;
+  gc_thresh1 = 128;
+  gc_thresh2 = 512;
+  gc_thresh3 = 1024;
+  mcast_solicit = 3;
+  mcast_resolicit = 0;
+  retrans_time_ms = 1000;
+  ucast_solicit = 3;
+  unres_qlen = 101;
+}
+
+/** Settings of a whole namespace, by their name under /proc/sys/net. */
+export class NetSettings {
+  readonly all4 = new DeviceConf4();
+  readonly default4 = new DeviceConf4();
+  readonly all6 = new DeviceConf6();
+  readonly default6 = new DeviceConf6();
+  readonly neigh4 = new NeighbourConf();
+  readonly neigh6 = new NeighbourConf();
+
+  // net.core
+  somaxconn = 4096;
+  rmem_default = 212992;
+  rmem_max = 212992;
+  wmem_default = 212992;
+  wmem_max = 212992;
+  optmem_max = 131072;
+
+  // net.ipv4
+  ip_default_ttl = 64;
+  ip_nonlocal_bind = 0;
+  ip_no_pmtu_disc = 0;
+  ip_local_port_range: [number, number] = [32768, 60999];
+  /** Ports that automatic binding leaves alone, as text. */
+  ip_local_reserved_ports = '';
+  ip_unprivileged_port_start = 1024;
+  ipfrag_time = 30;
+  ipfrag_high_thresh = 4194304;
+  ping_group_range: [number, number] = [1, 0];
+  icmp_echo_ignore_all = 0;
+  icmp_echo_ignore_broadcasts = 1;
+  icmp_ratelimit = 1000;
+  icmp_ratemask = 6168;
+  igmp_max_memberships = 20;
+  mtu_expires = 600;
+  min_pmtu = 552;
+  fwmark_reflect = 0;
+  fib_multipath_hash_policy = 0;
+  tcp_congestion_control = 'cubic';
+  tcp_window_scaling = 1;
+  tcp_timestamps = 1;
+  tcp_sack = 1;
+  tcp_dsack = 1;
+  tcp_ecn = 2;
+  tcp_fastopen = 1;
+  tcp_fin_timeout = 60;
+  tcp_keepalive_time = 7200;
+  tcp_keepalive_intvl = 75;
+  tcp_keepalive_probes = 9;
+  tcp_syn_retries = 6;
+  tcp_syn_linear_timeouts = 4;
+  tcp_synack_retries = 5;
+  tcp_retries1 = 3;
+  tcp_retries2 = 15;
+  tcp_orphan_retries = 0;
+  tcp_max_syn_backlog = 1024;
+  tcp_max_tw_buckets = 65536;
+  tcp_tw_reuse = 2;
+  tcp_abort_on_overflow = 0;
+  tcp_syncookies = 1;
+  tcp_stdurg = 0;
+  tcp_rfc1337 = 0;
+  tcp_moderate_rcvbuf = 1;
+  tcp_slow_start_after_idle = 1;
+  tcp_notsent_lowat = 4294967295;
+  tcp_autocorking = 1;
+  tcp_recovery = 1;
+  tcp_early_retrans = 3;
+  tcp_reordering = 3;
+  tcp_min_snd_mss = 48;
+  tcp_base_mss = 1024;
+  tcp_rto_min_us = 200000;
+  tcp_rto_max_ms = 120000;
+  tcp_rmem: [number, number, number] = [4096, 131072, 6291456];
+  tcp_wmem: [number, number, number] = [4096, 16384, 4194304];
+  udp_rmem_min = 4096;
+  udp_wmem_min = 4096;
+
+  // net.ipv6
+  bindv6only = 0;
+  icmp6_ratelimit = 1000;
+  icmp6_echo_ignore_all = 0;
+  ip6frag_time = 60;
+
+  // net.unix
+  max_dgram_qlen = 10;
+
+  // net.bridge
+  bridge_nf_call_iptables = 1;
+  bridge_nf_call_ip6tables = 1;
+  bridge_nf_call_arptables = 1;
+
+  // net.netfilter
+  nf_conntrack_max = 262144;
+  nf_conntrack_generic_timeout = 600;
+  nf_conntrack_icmp_timeout = 30;
+  nf_conntrack_icmpv6_timeout = 30;
+  nf_conntrack_udp_timeout = 30;
+  nf_conntrack_udp_timeout_stream = 120;
+  nf_conntrack_tcp_timeout_syn_sent = 120;
+  nf_conntrack_tcp_timeout_syn_recv = 60;
+  nf_conntrack_tcp_timeout_established = 432000;
+  nf_conntrack_tcp_timeout_fin_wait = 120;
+  nf_conntrack_tcp_timeout_close_wait = 60;
+  nf_conntrack_tcp_timeout_last_ack = 30;
+  nf_conntrack_tcp_timeout_time_wait = 120;
+  nf_conntrack_tcp_timeout_close = 10;
+  nf_conntrack_tcp_timeout_max_retrans = 300;
+  nf_conntrack_tcp_timeout_unacknowledged = 300;
+  nf_conntrack_tcp_loose = 1;
+  nf_conntrack_tcp_be_liberal = 0;
+  nf_conntrack_acct = 0;
+}

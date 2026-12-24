@@ -1,0 +1,724 @@
+/** A TCP socket as programs see it, see tcp(7). */
+import type { TaskContext } from '../../kernel/context.ts';
+import {
+  EADDRNOTAVAIL, EAGAIN, EALREADY, ECONNABORTED, ECONNRESET, EINPROGRESS, EINVAL, EISCONN, ENETUNREACH, ENOTCONN, fail,
+} from '../../kernel/errno.ts';
+import type { Blocking, Maybe } from '../../kernel/wait.ts';
+import {
+  POLLERR, POLLHUP, POLLIN, POLLOUT, POLLPRI, POLLRDHUP, POLLRDNORM, POLLWRNORM,
+} from '../../kernel/wait.ts';
+import { ANY6, isAny, isMulticast, LOOPBACK6 } from '../addr.ts';
+import { addTimestamp, control32, parseControl } from '../cmsg.ts';
+import * as C from '../constants.ts';
+import { RTN_LOCAL, RTN_UNICAST } from '../fib.ts';
+import { InetSocket } from '../inet.ts';
+import type { NetNamespace } from '../namespace.ts';
+import type { Packet } from '../packet.ts';
+import { query } from '../routing.ts';
+import type { Path } from '../routing.ts';
+import { addressFamily, readInet } from '../sockaddr.ts';
+import type { OptionInput, OptionValue } from '../sockopt.ts';
+import type { Message, Socket } from '../socket.ts';
+import { Conn, WAIT_RTO } from './conn.ts';
+import { ACK, RST, SYN } from './header.ts';
+import type { Header } from './header.ts';
+import { getTcpOption, setTcpOption } from './options.ts';
+import { readSyn } from './receive.ts';
+import { pushOut, sendReset, sendSyn } from './send.ts';
+import { CLOSE, FIN_WAIT2, LISTEN, maySend, SYN_RECV, SYN_SENT, TIME_WAIT } from './states.ts';
+
+const SIOCINQ = 0x541b;
+const SIOCOUTQ = 0x5411;
+const SIOCOUTQNSD = 0x894b;
+const SIOCATMARK = 0x8905;
+
+const READABLE = POLLIN | POLLRDNORM;
+const WRITABLE = POLLOUT | POLLWRNORM;
+
+/** What connect(2) goes by. It differs from the state of the connection until the program asked again. */
+const IDLE = 0;
+const CONNECTING = 1;
+const CONNECTED = 2;
+
+/** Decides about connections that arrive at a listener, before anything is answered. */
+export type Gatekeeper = (c: Conn) => boolean;
+
+export class TcpSocket extends InetSocket {
+  conn: Conn | null = null;
+  private progress = IDLE;
+  // Bound by the program, so it stays when a connection ends.
+  portByUser = false;
+  private ipByUser = false;
+  private readShut = false;
+  private writeShut = false;
+
+  // Listening.
+  private accepting = false;
+  backlog = 0;
+  /** Connections that wait for accept, and those whose handshake is not finished. */
+  readonly ready: Conn[] = [];
+  readonly opening = new Set<Conn>();
+  /** Set by the gateway: listens to every address and decides itself what to accept. */
+  gatekeeper: Gatekeeper | null = null;
+
+  // Options of tcp(7). Times in nanoseconds unless noted.
+  noDelay = false;
+  cork = false;
+  maxSegment = 0;
+  keepIdle: number;
+  keepInterval: number;
+  keepCount: number;
+  synRetries = 0;
+  /** Seconds, 0 for the default and negative for none. */
+  finWait2 = 0;
+  /** Seconds. */
+  deferAccept = 0;
+  windowClamp = 0;
+  quickAck = false;
+  congestion: string;
+  thinLinear = false;
+  /** Milliseconds. */
+  userTimeout = 0;
+  unsentLowWater = 0;
+  saveSyn = 0;
+  reportQueue = false;
+  fastOpen = 0;
+  fastOpenConnect = false;
+  fastOpenNoCookie = false;
+  txDelay = 0;
+  private zeroCopies = 0;
+
+  constructor(task: TaskContext | null, ns: NetNamespace, family: number) {
+    super(task, ns, family, C.SOCK_STREAM, C.IPPROTO_TCP);
+    const { sysctl } = ns;
+    this.receiveBuffer = sysctl.tcp_rmem[1];
+    this.sendBuffer = sysctl.tcp_wmem[1];
+    this.keepIdle = sysctl.tcp_keepalive_time * 1e9;
+    this.keepInterval = sysctl.tcp_keepalive_intvl * 1e9;
+    this.keepCount = sysctl.tcp_keepalive_probes;
+    this.congestion = sysctl.tcp_congestion_control;
+  }
+
+  get state(): number {
+    if (this.accepting) return LISTEN;
+    const { conn } = this;
+    // The connection may linger on, but for the program it is over.
+    return conn === null || conn.state === TIME_WAIT ? CLOSE : conn.state;
+  }
+  override get listening(): boolean {
+    return this.accepting;
+  }
+
+  // ---- names
+
+  override bind(task: TaskContext, address: Uint8Array): void {
+    const e = this.readBind(task, address);
+    if (isMulticast(e.ip) || (typeof e.ip === 'number' && this.ns.routes.addressType(e.ip) === 3)) fail(EADDRNOTAVAIL);
+    if (this.state !== CLOSE || this.localPort !== 0 || this.conn !== null) fail(EINVAL);
+    if (e.port === 0 && this.bindWithoutPort) {
+      this.localIp = e.ip;
+      this.ipByUser = true;
+      return;
+    }
+    this.ns.tcp.claim(this, e.ip, e.port);
+    this.localIp = e.ip;
+    this.bound = true;
+    this.portByUser = true;
+    this.ipByUser = !isAny(e.ip);
+    if (typeof e.ip === 'string') this.scope = e.scope;
+    if (e.scope && this.boundDevice === 0) this.boundDevice = e.scope;
+  }
+
+  override connect(task: TaskContext, address: Uint8Array, nonBlocking: boolean): Maybe<number> {
+    if (address.length < 2) fail(EINVAL);
+    if (addressFamily(address) === C.AF_UNSPEC) {
+      this.disconnect();
+      return 0;
+    }
+    if (this.progress === CONNECTED || this.accepting) return -EISCONN;
+    if (this.progress === CONNECTING) {
+      const known = this.outcome();
+      if (known !== null) return known;
+      if (nonBlocking) return -EALREADY;
+    } else {
+      if (this.pendingError) return -this.takeError();
+      this.open(address);
+      if (nonBlocking) return -EINPROGRESS;
+    }
+    return this.finishConnect(task);
+  }
+  private *finishConnect(task: TaskContext): Blocking<number> {
+    const deadline = this.writeDeadline(false);
+    for (;;) {
+      const known = this.outcome();
+      if (known !== null) return known;
+      const e = yield* this.pause(task, this.outgoing, deadline);
+      if (e === -EAGAIN) return -EINPROGRESS;
+      if (e < 0) return e;
+    }
+  }
+  /** How the attempt to connect ended, or null while it goes on. */
+  private outcome(): number | null {
+    const { conn } = this;
+    if (conn !== null && conn.handshaking) return null;
+    if (conn !== null && conn.state !== CLOSE && !this.pendingError) {
+      this.progress = CONNECTED;
+      return 0;
+    }
+    if (conn !== null && conn.irs !== 0 && !this.pendingError) {
+      // It existed for a while, and is gone already.
+      this.progress = CONNECTED;
+      return 0;
+    }
+    this.progress = IDLE;
+    this.conn = null;
+    if (!this.ipByUser) this.localIp = this.family === C.AF_INET6 ? ANY6 : 0;
+    this.remoteIp = null;
+    return -(this.takeError() || ECONNABORTED);
+  }
+
+  /** Send the first SYN. */
+  open(address: Uint8Array): void {
+    const e = readInet(address, this.family);
+    let { ip } = e;
+    if (this.family === C.AF_INET6 && typeof ip === 'number' && this.v6only) fail(ENETUNREACH);
+    if (ip === ANY6) ip = LOOPBACK6;
+    const choice = this.choice(ip, e.scope);
+    const src = isAny(this.localIp) ? null : this.localIp;
+    if (src !== null && typeof src !== typeof ip) fail(ENETUNREACH);
+    const path = this.ns.routes.output(
+      query(ip, { src, oif: choice.oif, tos: choice.tos, mark: choice.mark, uid: this.created.uid, protocol: C.IPPROTO_TCP, sport: this.localPort, dport: e.port }),
+    );
+    if (typeof path === 'number') {
+      if (path === -ENETUNREACH) this.ns.mib.ip.OutNoRoutes++;
+      return fail(-path);
+    }
+    if (path.type !== RTN_UNICAST && path.type !== RTN_LOCAL) fail(ENETUNREACH);
+    this.ns.tcp.claimForConnect(this, path.src, path.dst, e.port);
+    this.localIp = path.src;
+    this.remoteIp = path.dst;
+    this.remotePort = e.port;
+    this.scope = e.scope;
+    this.readShut = this.writeShut = false;
+    this.pendingError = 0;
+    this.progress = CONNECTING;
+    this.conn = new Conn(this, path.src, this.localPort, path.dst, e.port, path, choice.oif);
+    this.ns.tcp.add(this.conn);
+    this.conn.connect();
+  }
+
+  /** connect(2) with AF_UNSPEC. */
+  private disconnect(): void {
+    if (this.accepting) this.stopListening();
+    const { conn } = this;
+    if (conn) {
+      const alive = conn.state !== CLOSE && conn.state !== TIME_WAIT && conn.state !== SYN_SENT;
+      if (alive) sendReset(conn);
+      conn.finish();
+      if (alive) this.setError(ECONNRESET);
+      this.conn = null;
+    }
+    this.progress = IDLE;
+    this.remoteIp = null;
+    this.remotePort = 0;
+    this.readShut = this.writeShut = false;
+    if (!this.ipByUser) this.localIp = this.family === C.AF_INET6 ? ANY6 : 0;
+  }
+
+  override address(peer: boolean): Uint8Array {
+    if (peer && (this.conn === null || this.state === CLOSE || this.state === SYN_SENT)) return fail(ENOTCONN);
+    return super.address(peer);
+  }
+
+  // ---- listening
+
+  override listen(_task: TaskContext | null, backlog: number): void {
+    if (!this.accepting) {
+      if (this.conn !== null || this.progress !== IDLE) fail(EINVAL);
+      this.ns.tcp.listen(this);
+      this.accepting = true;
+      this.readShut = this.writeShut = false;
+    }
+    this.backlog = Math.min(backlog >>> 0, this.ns.sysctl.somaxconn);
+  }
+  private stopListening(): void {
+    this.accepting = false;
+    this.ns.tcp.unlisten(this);
+    for (const c of [...this.opening]) c.finish();
+    this.opening.clear();
+    for (const c of this.ready.splice(0)) c.abort();
+  }
+  private get full(): boolean {
+    return this.ready.length > this.backlog;
+  }
+
+  /** A segment for this listener that belongs to no connection. */
+  segment(p: Packet, h: Header): void {
+    const { ns } = this;
+    const { tcpExt } = ns.mib;
+    if (h.flags & RST) return;
+    if (h.flags & ACK) {
+      ns.tcp.resetFor(p, h);
+      return;
+    }
+    if (!(h.flags & SYN)) return;
+    if (this.full && this.gatekeeper === null) {
+      tcpExt.ListenOverflows++;
+      tcpExt.ListenDrops++;
+      return;
+    }
+    if (this.opening.size >= Math.max(this.backlog, 8) && this.opening.size >= Math.min(ns.sysctl.tcp_max_syn_backlog, Math.max(this.backlog, 8) * 2)) {
+      // Make room by giving up on whoever has kept us waiting for longest.
+      const [oldest] = this.opening;
+      tcpExt.TCPReqQFullDrop++;
+      oldest!.finish();
+    }
+    const oif = this.boundDevice || (typeof p.src === 'string' && p.src.startsWith('\xfe') ? p.dev!.index : 0);
+    const path = ns.routes.output(query(p.src, { src: p.dst, oif, tos: this.tos, mark: this.mark, protocol: C.IPPROTO_TCP, sport: h.dport, dport: h.sport }));
+    if (typeof path === 'number') {
+      tcpExt.ListenDrops++;
+      return;
+    }
+    this.answer(p, h, path, oif);
+  }
+  private answer(p: Packet, h: Header, path: Path, oif: number): void {
+    const { ns } = this;
+    const c = new Conn(this, p.dst, h.dport, p.src, h.sport, path, oif);
+    c.listener = this;
+    c.state = SYN_RECV;
+    c.next = c.iss + 1;
+    const { sysctl } = ns;
+    const most = this.receiveBufferLocked ? Math.max(this.receiveBuffer, sysctl.rmem_max) : Math.max(sysctl.tcp_rmem[2], sysctl.rmem_max);
+    while (c.receiveScale < 14 && most / 2 ** c.receiveScale > 65535) c.receiveScale++;
+    readSyn(c, h);
+    if (this.saveSyn) c.savedSyn = p.buf.slice(this.saveSyn === 2 && p.mac >= 0 ? p.mac : p.net, p.transport + h.size);
+    this.opening.add(c);
+    ns.tcp.add(c);
+    if (this.gatekeeper !== null) {
+      c.held = true;
+      if (!this.gatekeeper(c)) return;
+      c.held = false;
+    }
+    sendSyn(c);
+    c.waitFor(WAIT_RTO, 1e9);
+  }
+  /** The gatekeeper made up its mind about a connection that it had put off. */
+  letIn(c: Conn): void {
+    if (c.state !== SYN_RECV) return;
+    c.held = false;
+    sendSyn(c);
+    c.waitFor(WAIT_RTO, 1e9);
+  }
+
+  /** The handshake is complete. Is there room for one more connection? */
+  mayEstablish(c: Conn): boolean {
+    if (!this.full) return true;
+    const { mib, sysctl } = this.ns;
+    mib.tcpExt.ListenOverflows++;
+    mib.tcpExt.ListenDrops++;
+    if (sysctl.tcp_abort_on_overflow) c.abort();
+    // Otherwise pretend that the last packet got lost. The client will try again.
+    return false;
+  }
+  completed(c: Conn): void {
+    this.opening.delete(c);
+    this.ready.push(c);
+    this.ns.mib.tcp.PassiveOpens++;
+    this.incoming.wake(READABLE);
+  }
+
+  override accept(task: TaskContext, nonBlocking: boolean): Maybe<Socket | number> {
+    if (!this.accepting) return -EINVAL;
+    const c = this.ready.shift();
+    if (c) return this.adopt(task, c);
+    if (nonBlocking) return -EAGAIN;
+    return this.waitForConnection(task);
+  }
+  private *waitForConnection(task: TaskContext): Blocking<Socket | number> {
+    const deadline = this.readDeadline(false);
+    let e = 0;
+    for (;;) {
+      if (!this.accepting) return -EINVAL;
+      const c = this.ready.shift();
+      if (c) return this.adopt(task, c);
+      if (e < 0) return e;
+      e = yield* this.pause(task, this.incoming, deadline, true);
+    }
+  }
+  /** Give a connection its own socket. It inherits the options of the listener. */
+  adopt(task: TaskContext | null, c: Conn): TcpSocket {
+    const s = new TcpSocket(task, this.ns, this.family);
+    s.inherit(this);
+    s.localIp = c.localIp;
+    s.localPort = c.localPort;
+    s.remoteIp = c.remoteIp;
+    s.remotePort = c.remotePort;
+    s.scope = c.oif;
+    s.boundDevice = this.boundDevice;
+    s.progress = CONNECTED;
+    s.conn = c;
+    c.sock = s;
+    c.listener = null;
+    this.ns.tcp.join(s);
+    c.optionsChanged();
+    c.ack.tuneSendBuffer();
+    if (c.state === CLOSE) this.ns.tcp.release(s);
+    return s;
+  }
+  private inherit(from: TcpSocket): void {
+    for (const name of INHERITED) (this as Record<string, unknown>)[name] = (from as unknown as Record<string, unknown>)[name];
+  }
+
+  // ---- news from the connection
+
+  /** Our own connect succeeded. */
+  connected(_c: Conn): void {
+    this.wakeAll(WRITABLE);
+  }
+  /** Some of what we sent has arrived. */
+  sentSome(c: Conn): void {
+    if (c.listener === null && !this.outgoing.empty && this.roomy) this.outgoing.wakeAll(WRITABLE);
+  }
+  peerFinished(c: Conn): void {
+    if (c.listener === null) this.wakeAll(READABLE | POLLRDHUP);
+  }
+  failed(c: Conn, errno: number): void {
+    if (c.listener !== null || this.closed) return;
+    this.pendingError = errno;
+    this.wakeAll(POLLERR | POLLHUP | READABLE | WRITABLE);
+  }
+  /** The connection has reached its end, or TIME_WAIT. */
+  ended(c: Conn): void {
+    if (c.listener !== null) {
+      this.opening.delete(c);
+      return;
+    }
+    if (c.state === CLOSE && (this.closed || !this.portByUser)) this.ns.tcp.release(this);
+    if (!this.closed) this.wakeAll();
+  }
+
+  // ---- sending
+
+  /** Room in the send buffer, and enough of it to be worth a wake-up. */
+  private get room(): number {
+    return this.sendBuffer - this.conn!.out.bytes;
+  }
+  private get roomy(): boolean {
+    const { out } = this.conn!;
+    const low = this.unsentLowWater || this.ns.sysctl.tcp_notsent_lowat;
+    return out.bytes * 1.5 <= this.sendBuffer && (low >= 0x7fffffff || out.unsentBytes < low);
+  }
+
+  override send(task: TaskContext, m: Message): Maybe<number> {
+    if (m.control !== null && m.control.length > 0) this.checkControl(m.control);
+    if (m.flags & C.MSG_FASTOPEN && m.name !== null && this.progress === IDLE) {
+      this.open(m.name);
+      if (m.nonBlocking) return -EINPROGRESS;
+    }
+    const { conn } = this;
+    if (conn !== null && conn.handshaking) return m.nonBlocking ? -EAGAIN : this.sendLater(task, m, 0);
+    const done = this.put(task, m, 0);
+    if (done < 0 || m.data.left === 0) return done;
+    if (m.nonBlocking) return done > 0 ? done : -EAGAIN;
+    return this.sendLater(task, m, done);
+  }
+  private checkControl(raw: Uint8Array): void {
+    for (const { level, type } of parseControl(raw)) {
+      if (level !== C.SOL_SOCKET) continue;
+      if (type === C.SCM_RIGHTS || type === C.SCM_CREDENTIALS || type === C.SO_MARK || type === C.SO_PRIORITY) continue;
+      if (type !== C.SO_TIMESTAMPING && type !== C.SO_TIMESTAMPING_NEW && type !== C.SO_TXTIME) fail(EINVAL);
+    }
+  }
+  /** Queue as much as fits. Returns the total so far, or an error if nothing was sent. */
+  private put(task: TaskContext, m: Message, done: number): number {
+    if (this.pendingError) return done || -this.takeError();
+    const { conn } = this;
+    if (conn === null || this.writeShut || !maySend(conn.state)) return done || this.brokenPipe(task, m);
+    const room = this.room;
+    if (room > 0 && (!this.unsentLowWater || conn.out.unsentBytes < this.unsentLowWater)) {
+      try {
+        done += conn.out.write(m.data, room, conn.goal);
+      } catch (e) {
+        if (done === 0) throw e;
+        return done;
+      }
+      if (m.data.left === 0) {
+        if (m.flags & C.MSG_OOB) conn.urgentEnd = conn.out.end;
+        if (m.flags & C.MSG_ZEROCOPY && this.zeroCopy) this.reportCopied();
+      }
+    }
+    conn.more = (m.flags & C.MSG_MORE) !== 0 && m.data.left === 0;
+    pushOut(conn);
+    return done;
+  }
+  private *sendLater(task: TaskContext, m: Message, done: number): Blocking<number> {
+    const deadline = this.writeDeadline(false);
+    let e = 0;
+    for (;;) {
+      if (!this.conn?.handshaking) {
+        done = this.put(task, m, done);
+        if (done < 0 || m.data.left === 0) return done;
+        if (this.pendingError || !this.conn || !maySend(this.conn.state)) return done;
+      }
+      if (e < 0) return done > 0 ? done : e;
+      e = yield* this.pause(task, this.outgoing, deadline);
+    }
+  }
+  /** Everything is copied here, and MSG_ZEROCOPY allows to say so. */
+  private reportCopied(): void {
+    const n = this.zeroCopies++;
+    const last = this.errors.at(-1);
+    if (last && last.origin === C.SO_EE_ORIGIN_ZEROCOPY && last.data === n - 1) {
+      last.data = n;
+      return;
+    }
+    this.queueError({ errno: 0, origin: C.SO_EE_ORIGIN_ZEROCOPY, type: 0, code: 1, info: n, data: n, name: null, offender: null, payload: new Uint8Array(0), stamp: 0n });
+  }
+
+  // ---- receiving
+
+  override receive(task: TaskContext, m: Message): Maybe<number> {
+    if (m.flags & C.MSG_ERRQUEUE) return this.takeErrorReport(m, this.describeError);
+    if (this.accepting) return -ENOTCONN;
+    if (m.flags & C.MSG_OOB) return this.receiveUrgent(m);
+    const want = m.data.left;
+    const enough = m.flags & C.MSG_WAITALL ? want : Math.min(want, this.receiveLowWater);
+    const done = this.take(m, 0);
+    if (want === 0 && this.state !== CLOSE) return 0;
+    const result = done >= enough && done > 0 ? done : this.stop(m, done);
+    if (result !== null) return this.finishReceive(m, result);
+    return this.receiveLater(task, m, done, enough);
+  }
+  private *receiveLater(task: TaskContext, m: Message, done: number, enough: number): Blocking<number> {
+    const deadline = this.readDeadline(false);
+    let e = 0;
+    for (;;) {
+      done += this.take(m, done);
+      if (done >= enough) return this.finishReceive(m, done);
+      const result = this.stop(m, done);
+      if (result !== null) return this.finishReceive(m, result);
+      if (e < 0) return done > 0 ? this.finishReceive(m, done) : e;
+      e = yield* this.pause(task, this.incoming, deadline);
+    }
+  }
+  private finishReceive(m: Message, n: number): number {
+    if (n > 0 && m.wantsControl) {
+      const { conn } = this;
+      if (this.reportQueue && conn) m.controls.push(control32(C.SOL_TCP, C.TCP_INQ, conn.in.unread || (conn.in.ended ? 1 : 0)));
+      if (conn) addTimestamp(this, m, conn.lastStamp);
+    }
+    return n;
+  }
+  /** Reasons to stop waiting. Null when there are none. */
+  private stop(m: Message, done: number): number | null {
+    const { conn } = this;
+    const over = this.readShut || conn === null || conn.in.ended || conn.state === CLOSE || conn.state === TIME_WAIT;
+    if (done > 0) {
+      if (over || this.pendingError || m.nonBlocking) return done;
+      // The read ends in front of urgent data.
+      return conn.urgentAt === conn.in.copied && conn.in.unread > 0 ? done : null;
+    }
+    if (conn?.in.ended) return 0;
+    if (this.pendingError) return -this.takeError();
+    if (this.readShut) return 0;
+    if (over) return this.progress === CONNECTED ? 0 : -ENOTCONN;
+    return m.nonBlocking ? -EAGAIN : null;
+  }
+
+  /** Copy data that is there. `done`: bytes that this call copied before. */
+  private take(m: Message, done: number): number {
+    const { conn } = this;
+    if (conn === null) return 0;
+    const { in: q } = conn;
+    const peek = (m.flags & C.MSG_PEEK) !== 0;
+    let skip = peek ? done + Math.max(this.peekOffset, 0) : 0;
+    if (q.unread <= skip) return 0;
+    const mark = conn.urgentAt - q.copied - skip;
+    if (conn.urgentAt >= 0 && mark === 0) {
+      if (done > 0) return 0;
+      if (!this.oobInline) {
+        // The urgent byte is not part of the normal stream.
+        if (peek) skip++;
+        else conn.consumed(1);
+      }
+    }
+    let n = Math.min(q.unread - skip, m.data.left);
+    if (conn.urgentAt >= 0 && mark > 0) n = Math.min(n, mark);
+    if (n <= 0) return 0;
+    let got = n;
+    if (m.flags & C.MSG_TRUNC) m.data.skip(n);
+    else got = q.peek(m.data, skip, n);
+    if (!peek) {
+      conn.consumed(got);
+      if (this.peekOffset > 0) this.peekOffset = Math.max(0, this.peekOffset - got);
+    } else if (this.peekOffset >= 0) this.peekOffset += got;
+    return got;
+  }
+
+  private receiveUrgent(m: Message): number {
+    const { conn } = this;
+    if (this.oobInline || conn === null || conn.urgentAt < 0 || conn.urgentByte === -2) return -EINVAL;
+    if (conn.state === CLOSE) return -ENOTCONN;
+    if (conn.urgentByte < 0) return -EAGAIN;
+    m.result |= C.MSG_OOB;
+    if (m.data.left === 0) {
+      m.result |= C.MSG_TRUNC;
+      return 0;
+    }
+    m.data.put(new Uint8Array([conn.urgentByte]));
+    if (!(m.flags & C.MSG_PEEK)) conn.urgentByte = -2;
+    return 1;
+  }
+
+  // ---- the rest
+
+  override poll(): number {
+    if (this.accepting) return this.ready.length > 0 ? READABLE : 0;
+    const { conn, state } = this;
+    let events = 0;
+    const readEnd = this.readShut || conn?.in.ended === true || (conn !== null && state === CLOSE && this.progress !== IDLE);
+    const writeEnd = this.writeShut || (conn !== null && state === CLOSE && this.progress !== IDLE);
+    if ((readEnd && writeEnd) || state === CLOSE) events |= POLLHUP;
+    if (readEnd) events |= READABLE | POLLRDHUP;
+    if (conn === null) events |= WRITABLE | (state === CLOSE && this.progress === IDLE ? 0x10 : 0);
+    else if (!conn.handshaking) {
+      const { in: q } = conn;
+      const hidden = conn.urgentAt === q.copied && !this.oobInline && q.unread > 0 ? 1 : 0;
+      if (q.unread - hidden >= Math.min(this.receiveLowWater, conn.windowLimit) && q.unread > hidden) events |= READABLE;
+      if (writeEnd || this.roomy) events |= WRITABLE;
+      if (conn.urgentAt >= 0 && conn.urgentByte >= 0) events |= POLLPRI;
+    }
+    if (this.pendingError || this.errors.length > 0) events |= POLLERR;
+    return events;
+  }
+
+  override shutdown(how: number): void {
+    const { conn } = this;
+    if (this.accepting) {
+      if (how === C.SHUT_WR) return;
+      this.stopListening();
+      this.wakeAll();
+      return;
+    }
+    if (conn === null || this.state === CLOSE) {
+      if (how !== C.SHUT_WR) this.readShut = true;
+      if (how !== C.SHUT_RD) this.writeShut = true;
+      return fail(ENOTCONN);
+    }
+    if (conn.state === SYN_SENT) {
+      if (how === C.SHUT_RD) {
+        this.readShut = true;
+        return;
+      }
+      conn.finish();
+      this.pendingError = ECONNRESET;
+      this.writeShut = true;
+      this.progress = IDLE;
+      this.wakeAll();
+      return;
+    }
+    if (how !== C.SHUT_WR) this.readShut = true;
+    if (how !== C.SHUT_RD && !this.writeShut) {
+      this.writeShut = true;
+      conn.finishSending();
+    }
+    this.wakeAll();
+  }
+  /** Data arrives although the program said that it will not read any more. */
+  get deaf(): boolean {
+    return this.readShut;
+  }
+
+  protected override shut(): void {
+    this.leaveAll();
+    if (this.accepting) this.stopListening();
+    const { conn } = this;
+    if (conn === null || conn.state === CLOSE) {
+      this.ns.tcp.release(this);
+      return;
+    }
+    const { tcpExt } = this.ns.mib;
+    if (conn.state === SYN_SENT) conn.finish();
+    else if (conn.in.unread > 0 && conn.state !== TIME_WAIT) {
+      // The other end must learn that its data was not read, RFC 2525 2.17.
+      tcpExt.TCPAbortOnClose++;
+      conn.abort();
+    } else if (this.linger === 0 && conn.state !== TIME_WAIT) {
+      tcpExt.TCPAbortOnData++;
+      conn.abort();
+    } else conn.release();
+  }
+  /** close(2) waits for this when SO_LINGER is set: until everything has arrived, or time is up. */
+  *lingering(task: TaskContext): Blocking<void> {
+    const { conn, linger } = this;
+    if (!linger || conn === null || this.accepting || conn.in.unread > 0) return;
+    if (!this.writeShut) this.shutdown(C.SHUT_WR);
+    const deadline = this.ns.kernel.now() + linger * 1e9;
+    while (conn.state !== CLOSE && conn.state !== TIME_WAIT && conn.state !== FIN_WAIT2) {
+      if ((yield* this.pause(task, this.outgoing, deadline)) < 0) return;
+    }
+  }
+
+  protected override socketIoctl(task: TaskContext, request: number, arg: number): number {
+    const { conn } = this;
+    let v = 0;
+    switch (request) {
+      case SIOCINQ:
+        if (this.accepting) return fail(EINVAL);
+        if (conn && !conn.handshaking) {
+          const { in: q } = conn;
+          v = q.unread;
+          if (conn.urgentAt >= q.copied && conn.urgentAt < q.next && !this.oobInline) v = conn.urgentAt === q.copied ? v - 1 : conn.urgentAt - q.copied;
+        }
+        break;
+      case SIOCOUTQ:
+      case SIOCOUTQNSD:
+        if (this.accepting) return fail(EINVAL);
+        if (conn && !conn.handshaking) v = request === SIOCOUTQ ? conn.out.bytes : conn.out.unsentBytes;
+        break;
+      case SIOCATMARK:
+        v = conn && conn.urgentAt >= 0 && conn.urgentAt === conn.in.copied ? 1 : 0;
+        break;
+      default:
+        return super.socketIoctl(task, request, arg);
+    }
+    task.mem.writeU32(arg, v);
+    return 0;
+  }
+  override get queued(): [number, number] {
+    if (this.accepting) return [this.ready.length, this.backlog];
+    return this.conn ? [this.conn.in.unread, this.conn.out.bytes] : [0, 0];
+  }
+
+  override bufferChanged(): void {
+    if (this.conn && this.roomy) this.outgoing.wakeAll(WRITABLE);
+  }
+  /** An option that the connection has to know about. */
+  protected override setLevelOption(task: TaskContext, level: number, name: number, value: OptionInput): void {
+    super.setLevelOption(task, level, name, value);
+    this.conn?.optionsChanged();
+  }
+  override setOption(task: TaskContext, level: number, name: number, value: OptionInput): void {
+    super.setOption(task, level, name, value);
+    if (level !== C.SOL_SOCKET || name !== C.SO_KEEPALIVE || !this.conn) return;
+    if (this.keepAlive) this.conn.startKeepAlive();
+    else this.conn.stopKeepAlive();
+  }
+  protected override setProtocolOption(task: TaskContext, level: number, name: number, value: OptionInput): void {
+    setTcpOption(task, this, level, name, value);
+  }
+  protected override getProtocolOption(task: TaskContext, level: number, name: number, length: number): OptionValue {
+    return getTcpOption(task, this, level, name, length);
+  }
+}
+
+/** Options that an accepted socket takes over from its listener. */
+const INHERITED: readonly string[] = [
+  'debug', 'reuseAddress', 'reusePort', 'keepAlive', 'broadcast', 'dontRoute', 'oobInline', 'linger', 'priority', 'mark', 'receiveBuffer',
+  'sendBuffer', 'receiveBufferLocked', 'sendBufferLocked', 'receiveLowWater', 'receiveTimeout', 'sendTimeout', 'timestamps', 'timestampsNew',
+  'timestamping', 'passCredentials', 'busyPoll', 'maxPacingRate', 'zeroCopy', 'filter', 'filterLocked', 'selectErrorQueue', 'ttl', 'tos',
+  'pmtuMode', 'recvErr', 'recvPktinfo', 'recvTtl', 'recvTos', 'freeBind', 'transparent', 'minTtl', 'multicastTtl', 'multicastLoop', 'v6only',
+  'hops6', 'tclass', 'multicastHops6', 'multicastLoop6', 'pmtuMode6', 'recvErr6', 'recvPktinfo6', 'recvHops6', 'recvTclass6', 'minHops6',
+  'noDelay', 'cork', 'maxSegment', 'keepIdle', 'keepInterval', 'keepCount', 'synRetries', 'finWait2', 'windowClamp', 'congestion',
+  'thinLinear', 'userTimeout', 'unsentLowWater', 'reportQueue', 'txDelay', 'portRange', 'ipOptions',
+];

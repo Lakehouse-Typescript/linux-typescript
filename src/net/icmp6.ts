@@ -1,0 +1,148 @@
+/** ICMPv6, RFC 4443. */
+import { EACCES, ECONNREFUSED, EHOSTUNREACH, EMSGSIZE, ENETUNREACH, EPROTO } from '../kernel/errno.ts';
+import { ANY6, isMulticast6, readIp6 } from './addr.ts';
+import type { Ip, Ip6 } from './addr.ts';
+import { get32, put32 } from './checksum.ts';
+import { IPPROTO_ICMPV6, IPPROTO_TCP, IPPROTO_UDP, PACKET_HOST, SO_EE_ORIGIN_ICMP6 } from './constants.ts';
+import type { NetDevice } from './device.ts';
+import { RTN_LOCAL } from './fib.ts';
+import { RateLimit } from './icmp.ts';
+import type { IcmpNotice } from './icmp.ts';
+import { count } from './mib.ts';
+import type { NetNamespace } from './namespace.ts';
+import { skipExtensions } from './offload.ts';
+import { checkSum, Packet } from './packet.ts';
+import { query } from './routing.ts';
+
+export const ICMP6_UNREACHABLE = 1;
+export const ICMP6_TOO_BIG = 2;
+export const ICMP6_TIME_EXCEEDED = 3;
+export const ICMP6_PARAM_PROBLEM = 4;
+export const ICMP6_ECHO_REQUEST = 128;
+export const ICMP6_ECHO_REPLY = 129;
+
+const UNREACHABLE: readonly [errno: number, fatal: boolean][] = [
+  [ENETUNREACH, false], [EACCES, true], [EHOSTUNREACH, false], [EHOSTUNREACH, false], [ECONNREFUSED, true], [EACCES, true], [EACCES, true],
+];
+
+export class Icmp6 {
+  private readonly ns: NetNamespace;
+  private readonly perHost = new Map<Ip, RateLimit>();
+
+  constructor(ns: NetNamespace) {
+    this.ns = ns;
+  }
+
+  receive(p: Packet, dev: NetDevice, route: number): void {
+    const { mib, raw } = this.ns;
+    mib.icmp6.InMsgs++;
+    p.flatten();
+    const b = p.buf;
+    const at = p.transport;
+    if (p.end - at < 8 || !checkSum(p, IPPROTO_ICMPV6)) {
+      mib.icmp6.InErrors++;
+      if (p.end - at >= 8) mib.icmp6.InCsumErrors++;
+      return;
+    }
+    const type = b[at]!;
+    count(mib.icmp6In, type);
+    if (type === ICMP6_ECHO_REQUEST) {
+      if (!this.ns.sysctl.icmp6_echo_ignore_all) this.reply(p, dev, route);
+    } else if (type === ICMP6_ECHO_REPLY) raw.pingReply(p, dev);
+    else if (type >= 1 && type <= 4) this.notice(p, dev, type, b[at + 1]!);
+    else if (type >= 133 && type <= 137) this.ns.ip6.discovery.receive(p, dev, type);
+  }
+
+  /** Send an ICMPv6 message. The checksum covers the addresses, so it is computed last. */
+  transmit(p: Packet, src: Ip6 | null, dst: Ip6, dev: NetDevice | null, hops: number): void {
+    const { routes, ip6, mib } = this.ns;
+    const path = routes.output(query(dst, { src, oif: dev?.index ?? 0, protocol: IPPROTO_ICMPV6 }));
+    if (typeof path === 'number') return;
+    mib.icmp6.OutMsgs++;
+    count(mib.icmp6Out, p.buf[p.off]!);
+    p.unsummed = true;
+    ip6.send(p, path, { protocol: IPPROTO_ICMPV6, ttl: hops >= 0 ? hops : routes.hopLimit(path), tos: 0, dontFragment: false });
+  }
+
+  private reply(p: Packet, dev: NetDevice, route: number): void {
+    const body = p.buf.subarray(p.transport, p.end);
+    const r = Packet.make(body.length);
+    r.buf.set(body, r.off);
+    r.buf[r.off] = ICMP6_ECHO_REPLY;
+    this.transmit(r, route === RTN_LOCAL ? (p.dst as Ip6) : null, p.src as Ip6, dev === this.ns.lo ? null : dev, -1);
+  }
+
+  private notice(p: Packet, dev: NetDevice, type: number, code: number): void {
+    const b = p.buf;
+    const at = p.transport + 8;
+    if (p.end - at < 40 || b[at]! >> 4 !== 6) return;
+    const last = skipExtensions(b, at, p.end);
+    if (last.protocol < 0 || p.end - last.at < 4) return;
+    const quoted = new Packet(b, last.at, p.end);
+    quoted.net = at;
+    quoted.transport = last.at;
+    quoted.src = readIp6(b, at + 8);
+    quoted.dst = readIp6(b, at + 24);
+    quoted.proto = last.protocol;
+    quoted.dev = dev;
+    let errno = EHOSTUNREACH;
+    let fatal = false;
+    let info = 0;
+    if (type === ICMP6_UNREACHABLE) [errno, fatal] = UNREACHABLE[code] ?? [EPROTO, false];
+    else if (type === ICMP6_TOO_BIG) {
+      errno = EMSGSIZE;
+      info = get32(b, p.transport + 4);
+      this.ns.routes.learnMtu(quoted.dst, info);
+    } else if (type === ICMP6_PARAM_PROBLEM) {
+      errno = EPROTO;
+      fatal = code === 1;
+      info = get32(b, p.transport + 4);
+    }
+    const n: IcmpNotice = { origin: SO_EE_ORIGIN_ICMP6, type, code, errno, fatal, info, from: p.src, dev, quoted };
+    this.ns.raw.error(n);
+    if (quoted.proto === IPPROTO_UDP) this.ns.udp.error(n);
+    else if (quoted.proto === IPPROTO_TCP) this.ns.tcp.error(n);
+    else if (quoted.proto === IPPROTO_ICMPV6) this.ns.raw.pingError(n);
+  }
+
+  /** The rules of RFC 4443 2.4 (e) decide who is told about an error. */
+  error(p: Packet, type: number, code: number, info: number): void {
+    const { routes } = this.ns;
+    const src = p.src as Ip6;
+    const dst = p.dst as Ip6;
+    if (src === ANY6 || isMulticast6(src)) return;
+    const aboutMany = isMulticast6(dst) || p.kind !== PACKET_HOST;
+    if (aboutMany && type !== ICMP6_TOO_BIG && !(type === ICMP6_PARAM_PROBLEM && code === 2)) return;
+    if (p.proto === IPPROTO_ICMPV6 && p.transport < p.end) {
+      const inner = p.buf[p.transport]!;
+      if (inner < 128 || inner === 137) return;
+    }
+    const own = !aboutMany && routes.isLocal(dst) ? dst : null;
+    const { dev } = p;
+    const oif = dev && dev !== this.ns.lo && src.charCodeAt(0) === 0xfe ? dev : null;
+    if (!routes.isLocal(src) && type !== ICMP6_TOO_BIG && !this.mayTell(src)) return;
+    p.off = p.net;
+    const quote = Math.min(p.length, 1280 - 48);
+    if (p.end - p.off < quote) p.flatten();
+    const r = Packet.make(8 + quote);
+    r.buf[r.off] = type;
+    r.buf[r.off + 1] = code;
+    put32(r.buf, r.off + 4, info);
+    r.buf.set(p.buf.subarray(p.net, p.net + quote), r.off + 8);
+    r.flow = p.flow;
+    r.related = p.flow !== null;
+    this.transmit(r, own, src, oif, -1);
+  }
+  private mayTell(to: Ip6): boolean {
+    const { icmp6_ratelimit } = this.ns.sysctl;
+    if (icmp6_ratelimit === 0) return true;
+    let host = this.perHost.get(to);
+    if (!host) {
+      if (this.perHost.size > 1024) this.perHost.clear();
+      this.perHost.set(to, (host = new RateLimit(6)));
+    }
+    if (host.allow(this.ns.kernel.now(), icmp6_ratelimit * 1e6)) return true;
+    this.ns.mib.icmp6.OutRateLimitHost++;
+    return false;
+  }
+}

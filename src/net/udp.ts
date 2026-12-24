@@ -1,0 +1,553 @@
+/** UDP: RFC 768, RFC 8200 8.1 and the behaviour described in udp(7). */
+import type { TaskContext } from '../kernel/context.ts';
+import {
+  EADDRINUSE, EAGAIN, EDESTADDRREQ, EINVAL, EMSGSIZE, ENETUNREACH, ENOPROTOOPT, ENOTCONN, EOPNOTSUPP, fail,
+} from '../kernel/errno.ts';
+import type { Maybe } from '../kernel/wait.ts';
+import { POLLERR, POLLHUP, POLLIN, POLLOUT, POLLPRI, POLLRDHUP, POLLRDNORM, POLLWRBAND, POLLWRNORM } from '../kernel/wait.ts';
+import { concat } from '../lib/bytes.ts';
+import { ANY6, isAny, isMulticast } from './addr.ts';
+import type { Ip } from './addr.ts';
+import { get16, put16 } from './checksum.ts';
+import { control32 } from './cmsg.ts';
+import * as C from './constants.ts';
+import type { NetDevice } from './device.ts';
+import { ICMP_DEST_UNREACH } from './icmp.ts';
+import type { IcmpNotice } from './icmp.ts';
+import { Inbox } from './inbox.ts';
+import { InetSocket } from './inet.ts';
+import type { SendChoice } from './inet.ts';
+import type { NetNamespace } from './namespace.ts';
+import { checkSum, Packet } from './packet.ts';
+import { reservedPorts } from './ports.ts';
+import type { Path } from './routing.ts';
+import { addressFamily, readInet } from './sockaddr.ts';
+import type { OptionInput, OptionValue } from './sockopt.ts';
+import { chargeFor } from './socket.ts';
+import type { Message } from './socket.ts';
+
+const HEADER = 8;
+const MAX_PAYLOAD = 65535 - HEADER - 20;
+const SIOCINQ = 0x541b;
+const SIOCOUTQ = 0x5411;
+
+/** Data that waits under MSG_MORE or UDP_CORK. */
+interface Corked {
+  parts: Uint8Array[];
+  size: number;
+  path: Path;
+  port: number;
+  choice: SendChoice;
+}
+
+export class UdpSocket extends InetSocket {
+  readonly inbox: Inbox<Packet>;
+  private corked: Corked | null = null;
+  private cork = false;
+  private segment = 0;
+  private gro = false;
+  private noSum6 = false;
+  writeShut = false;
+  private portByUser = false;
+  private ipByUser = false;
+
+  constructor(task: TaskContext | null, ns: NetNamespace, family: number, protocol: number) {
+    super(task, ns, family, C.SOCK_DGRAM, protocol);
+    this.inbox = new Inbox(this, (p, m) => {
+      const port = get16(p.buf, p.transport);
+      m.name = this.endpoint(p.src, port, p.dev?.index ?? 0);
+      if (m.wantsControl) {
+        this.describePacket(p, m);
+        if (this.gro) m.controls.push(control32(C.SOL_UDP, C.UDP_GRO, p.length));
+      }
+    });
+  }
+
+  private get table(): UdpTable {
+    return this.ns.udp;
+  }
+
+  // ---- names
+
+  override bind(task: TaskContext, address: Uint8Array): void {
+    const e = this.readBind(task, address);
+    if (this.localPort !== 0) fail(EINVAL);
+    this.table.claim(this, e.ip, e.port);
+    this.localIp = e.ip;
+    this.bound = true;
+    this.portByUser = e.port !== 0;
+    this.ipByUser = !isAny(e.ip);
+    if (typeof e.ip === 'string') this.scope = e.scope;
+    if (e.scope && this.boundDevice === 0) this.boundDevice = e.scope;
+    this.table.rehash();
+  }
+  private autobind(): void {
+    if (this.localPort === 0) this.table.claim(this, this.localIp, 0);
+  }
+
+  override connect(_task: TaskContext, address: Uint8Array): number {
+    if (address.length < 2) fail(EINVAL);
+    if (addressFamily(address) === C.AF_UNSPEC) {
+      this.disconnect();
+      return 0;
+    }
+    const e = readInet(address, this.family);
+    if (this.family === C.AF_INET6 && typeof e.ip === 'number' && this.v6only) fail(ENETUNREACH);
+    const before = [this.localIp, this.remoteIp, this.remotePort, this.scope] as const;
+    if (!this.ipByUser) this.localIp = this.family === C.AF_INET6 ? ANY6 : 0;
+    this.setPath(null);
+    let path: Path;
+    try {
+      path = this.route(e.ip, e.port, this.choice(e.ip, e.scope));
+    } catch (error) {
+      [this.localIp, this.remoteIp, this.remotePort, this.scope] = before;
+      throw error;
+    }
+    if (isAny(this.localIp)) this.localIp = path.src;
+    this.autobind();
+    this.remoteIp = path.dst;
+    this.remotePort = e.port;
+    this.scope = e.scope;
+    this.table.rehash();
+    this.pendingError = 0;
+    this.setPath(path);
+    return 0;
+  }
+  private disconnect(): void {
+    this.remoteIp = null;
+    this.remotePort = 0;
+    this.setPath(null);
+    if (!this.ipByUser) this.localIp = this.family === C.AF_INET6 ? ANY6 : 0;
+    if (!this.portByUser && !this.bound) this.table.release(this);
+    this.table.rehash();
+  }
+  override deviceBindingChanged(): void {
+    super.deviceBindingChanged();
+    this.table.rehash();
+  }
+
+  // ---- sending
+
+  override send(task: TaskContext, m: Message): Maybe<number> {
+    if (m.flags & C.MSG_OOB) return -EOPNOTSUPP;
+    const size = m.data.left;
+    if (size > 65535) return -EMSGSIZE;
+    if (this.corked) {
+      // The destination was chosen by the first piece.
+      if (m.name && addressFamily(m.name) !== C.AF_INET && addressFamily(m.name) !== C.AF_INET6) return -EINVAL;
+      return this.addPiece(m, size);
+    }
+    let dst: Ip;
+    let port: number;
+    let scope = 0;
+    let path: Path | null = null;
+    if (m.name && !(this.family === C.AF_INET6 && addressFamily(m.name) === C.AF_UNSPEC && this.remoteIp !== null)) {
+      if (this.family === C.AF_INET && m.name.length < 16) return -EINVAL;
+      const e = readInet(m.name, this.family);
+      ({ ip: dst, port, scope } = e);
+      if (port === 0) return -EINVAL;
+      if (this.family === C.AF_INET6 && typeof dst === 'number' && this.v6only) return -ENETUNREACH;
+    } else {
+      if (this.remoteIp === null) return -EDESTADDRREQ;
+      dst = this.remoteIp;
+      port = this.remotePort;
+      scope = this.scope;
+      if (port === 0) return -EINVAL;
+    }
+    if (this.pendingError) return -this.takeError();
+    if (this.writeShut) return this.brokenPipe(task, m);
+    const choice = this.choice(dst, scope);
+    choice.segment = this.segment;
+    if (m.control && m.control.length > 0) this.readControl(task, m.control, choice, dst);
+    if (size > (typeof dst === 'number' ? MAX_PAYLOAD : 65535 - HEADER)) return -EMSGSIZE;
+    this.autobind();
+    if (!m.name && !m.control && dst === this.remoteIp) path = this.connectedPath();
+    else path = this.route(dst, port, choice);
+    if (m.flags & C.MSG_MORE || this.cork) {
+      this.corked = { parts: [], size: 0, path, port, choice };
+      return this.addPiece(m, size);
+    }
+    const data = m.data.takeAll();
+    if (m.flags & C.MSG_CONFIRM) this.ns.neighbours(this.ns.familyOf(path.hop)).find(path.dev, path.hop)?.confirm();
+    const e = this.transmit(data, path, port, choice);
+    return e < 0 ? e : size;
+  }
+
+  private addPiece(m: Message, size: number): number {
+    const c = this.corked!;
+    if (c.size + size > MAX_PAYLOAD) {
+      this.corked = null;
+      return -EMSGSIZE;
+    }
+    c.parts.push(m.data.takeAll());
+    c.size += size;
+    if (!(m.flags & C.MSG_MORE) && !this.cork) {
+      const e = this.uncork();
+      if (e < 0) return e;
+    }
+    return size;
+  }
+  private uncork(): number {
+    const c = this.corked;
+    this.corked = null;
+    return c ? this.transmit(concat(c.parts), c.path, c.port, c.choice) : 0;
+  }
+
+  private transmit(data: Uint8Array, path: Path, port: number, choice: SendChoice): number {
+    const { segment } = choice;
+    if (segment > 0 && data.length > segment) {
+      // One call, many datagrams.
+      if (data.length > segment * 128) return -EINVAL;
+      const header = typeof path.dst === 'number' ? 28 : 48;
+      if (segment + header > path.mtu) return -EINVAL;
+      for (let at = 0; at < data.length; at += segment) {
+        const e = this.datagram(data.subarray(at, Math.min(at + segment, data.length)), path, port, choice);
+        if (e < 0) return e;
+      }
+      return 0;
+    }
+    return this.datagram(data, path, port, choice);
+  }
+
+  private datagram(data: Uint8Array, path: Path, port: number, choice: SendChoice): number {
+    const v4 = typeof path.dst === 'number';
+    const total = data.length + HEADER + (v4 ? 20 + ((choice.options ?? this.ipOptions)?.length ?? 0) : 40);
+    const mtu = this.mtu(path);
+    let dontFragment = this.dontFragment(path);
+    if (total > mtu) {
+      const mode = v4 ? this.pmtuMode : this.pmtuMode6;
+      if (mode === C.PMTUDISC_DO || mode === C.PMTUDISC_PROBE || mode === C.PMTUDISC_INTERFACE || (!v4 && this.dontFragment6)) {
+        this.localError(EMSGSIZE, path, port, mtu, data);
+        return -EMSGSIZE;
+      }
+      dontFragment = false;
+    }
+    const p = Packet.make(HEADER);
+    p.tail = data.length > 0 ? data : null;
+    put16(p.buf, p.off, this.localPort);
+    put16(p.buf, p.off + 2, port);
+    put16(p.buf, p.off + 4, data.length + HEADER);
+    p.unsummed = !(v4 && this.noCheck);
+    p.mark = choice.mark;
+    p.priority = this.priority;
+    p.sock = this;
+    const mib = v4 ? this.ns.mib.udp : this.ns.mib.udp6;
+    mib.OutDatagrams++;
+    const ttl = choice.ttl >= 0 ? choice.ttl : this.hopLimit(path);
+    if (v4) {
+      return this.lenient(this.ns.ip4.send(p, path, {
+        protocol: this.protocol, ttl, tos: choice.tos, dontFragment, options: choice.options ?? this.ipOptions, noLoop: !this.multicastLoop,
+      }));
+    }
+    return this.lenient(this.ns.ip6.send(p, path, { protocol: this.protocol, ttl, tos: choice.tos, dontFragment, noLoop: !this.multicastLoop6 }));
+  }
+  /** Lost packets are not an error of the call, unless the program wants to hear about them. */
+  private lenient(e: number): number {
+    return e === -EMSGSIZE || e === -1 ? e : 0;
+  }
+
+  // ---- receiving
+
+  override receive(task: TaskContext, m: Message): Maybe<number> {
+    if (m.flags & C.MSG_ERRQUEUE) return this.takeErrorReport(m, this.describeError);
+    if (m.flags & C.MSG_OOB) return -EOPNOTSUPP;
+    return this.inbox.receive(task, m);
+  }
+
+  /** A datagram for this socket. `p.off` is the UDP header. */
+  deliver(p: Packet): boolean {
+    const data = p.payload(HEADER);
+    if (this.filter) {
+      const keep = this.filter.run({ data: p.view(), length: p.length, protocol: p.protocol, kind: p.kind, ifindex: p.dev?.index, mark: p.mark });
+      if (keep === 0) return true;
+      if (keep < data.length + HEADER) p = shorten(p, Math.max(keep, HEADER));
+    }
+    if ((this.timestamps | this.timestamping) !== 0 && p.stamp === 0n) p.stamp = this.ns.kernel.realtime();
+    if (typeof p.src === 'number' ? this.minTtl > p.ttl : this.minHops6 > p.ttl) return true;
+    const mib = typeof p.dst === 'number' ? this.ns.mib.udp : this.ns.mib.udp6;
+    if (!this.inbox.push(p, p.payload(HEADER), chargeFor(data.length))) {
+      mib.RcvbufErrors++;
+      mib.InErrors++;
+      return false;
+    }
+    mib.InDatagrams++;
+    return true;
+  }
+
+  override shutdown(how: number): void {
+    if (this.remoteIp === null) fail(ENOTCONN);
+    if (how !== C.SHUT_WR) this.inbox.ended = true;
+    if (how !== C.SHUT_RD) this.writeShut = true;
+    this.wakeAll();
+  }
+
+  override poll(): number {
+    let events = POLLOUT | POLLWRNORM | POLLWRBAND;
+    if (this.inbox.length > 0) events |= POLLIN | POLLRDNORM;
+    if (this.pendingError !== 0 || this.errors.length > 0) events |= POLLERR | (this.selectErrorQueue ? POLLPRI : 0);
+    if (this.inbox.ended) {
+      events |= POLLRDHUP | POLLIN | POLLRDNORM;
+      if (this.writeShut) events |= POLLHUP;
+    }
+    return events;
+  }
+
+  protected override socketIoctl(task: TaskContext, request: number, arg: number): number {
+    if (request === SIOCINQ) task.mem.writeU32(arg, this.inbox.peek()?.data.length ?? 0);
+    else if (request === SIOCOUTQ) task.mem.writeU32(arg, 0);
+    else return super.socketIoctl(task, request, arg);
+    return 0;
+  }
+  override get queued(): [number, number] {
+    return [this.inbox.charge, 0];
+  }
+
+  protected override shut(): void {
+    this.uncork();
+    this.inbox.clear();
+    this.leaveAll();
+    this.table.release(this);
+  }
+
+  // ---- options
+
+  protected override setProtocolOption(task: TaskContext, level: number, name: number, value: OptionInput): void {
+    if (level !== C.SOL_UDP && level !== C.IPPROTO_UDPLITE) fail(ENOPROTOOPT);
+    const v = value.int();
+    switch (name) {
+      case C.UDP_CORK:
+        this.cork = v !== 0;
+        if (!this.cork) this.uncork();
+        break;
+      case C.UDP_SEGMENT:
+        if (v < 0 || v > 65535) fail(EINVAL);
+        this.segment = v;
+        break;
+      case C.UDP_GRO:
+        this.gro = v !== 0;
+        break;
+      case C.UDP_NO_CHECK6_TX:
+        this.noSum6 = v !== 0;
+        break;
+      case C.UDP_NO_CHECK6_RX:
+        break;
+      default:
+        fail(ENOPROTOOPT);
+    }
+  }
+  protected override getProtocolOption(_task: TaskContext, level: number, name: number): OptionValue {
+    if (level !== C.SOL_UDP && level !== C.IPPROTO_UDPLITE) fail(EOPNOTSUPP);
+    switch (name) {
+      case C.UDP_CORK: return this.cork ? 1 : 0;
+      case C.UDP_SEGMENT: return this.segment;
+      case C.UDP_GRO: return this.gro ? 1 : 0;
+      case C.UDP_NO_CHECK6_TX: return this.noSum6 ? 1 : 0;
+      case C.UDP_NO_CHECK6_RX: return 0;
+      case C.UDP_ENCAP: return 0;
+      default: return fail(ENOPROTOOPT);
+    }
+  }
+}
+
+function shorten(p: Packet, keep: number): Packet {
+  const c = p.copy();
+  c.trim(keep);
+  return c;
+}
+
+/** All bound UDP sockets of a namespace. */
+export class UdpTable {
+  private readonly ns: NetNamespace;
+  private readonly ports = new Map<number, UdpSocket[]>();
+  /** Last answer of `find`, because datagrams come in runs. */
+  private last: { src: Ip; dst: Ip; ports: number; dev: number; found: UdpSocket | null } | null = null;
+
+  constructor(ns: NetNamespace) {
+    this.ns = ns;
+  }
+  rehash(): void {
+    this.last = null;
+  }
+  *all(): Generator<UdpSocket> {
+    for (const list of this.ports.values()) yield* list;
+  }
+
+  claim(s: UdpSocket, ip: Ip, port: number): void {
+    if (port === 0) port = this.pickPort(s, ip);
+    else if (this.taken(s, ip, port)) fail(EADDRINUSE);
+    s.localPort = port;
+    let list = this.ports.get(port);
+    if (!list) this.ports.set(port, (list = []));
+    list.push(s);
+    this.last = null;
+  }
+  release(s: UdpSocket): void {
+    const list = this.ports.get(s.localPort);
+    if (!list) return;
+    const i = list.indexOf(s);
+    if (i >= 0) list.splice(i, 1);
+    if (list.length === 0) this.ports.delete(s.localPort);
+    s.localPort = 0;
+    this.last = null;
+  }
+
+  private taken(s: UdpSocket, ip: Ip, port: number): boolean {
+    for (const o of this.ports.get(port) ?? []) {
+      if (o === s || (o.boundDevice && s.boundDevice && o.boundDevice !== s.boundDevice)) continue;
+      if (o.reuseAddress && s.reuseAddress) continue;
+      if (o.reusePort && s.reusePort && o.created.uid === s.created.uid) continue;
+      if (overlap(s, ip, o, o.localIp)) return true;
+    }
+    return false;
+  }
+  private pickPort(s: UdpSocket, ip: Ip): number {
+    const [low, high] = s.portRange ?? this.ns.sysctl.ip_local_port_range;
+    const reserved = reservedPorts(this.ns.sysctl.ip_local_reserved_ports);
+    const n = high - low + 1;
+    const r = this.ns.kernel.random(4);
+    const start = (((r[0]! << 24) | (r[1]! << 16) | (r[2]! << 8) | r[3]!) >>> 0) % n;
+    for (let i = 0; i < n; i++) {
+      const port = low + ((start + i) % n);
+      if (!reserved(port) && !this.ports.has(port)) return port;
+    }
+    // Every port has a user. Maybe one of them does not mind.
+    for (let i = 0; i < n; i++) {
+      const port = low + ((start + i) % n);
+      if (!reserved(port) && !this.taken(s, ip, port)) return port;
+    }
+    return fail(EAGAIN);
+  }
+
+  /** The socket that fits best: the more of the address it names, the better. */
+  find(src: Ip, sport: number, dst: Ip, dport: number, dev: NetDevice): UdpSocket | null {
+    const ports = sport * 65536 + dport;
+    const { last } = this;
+    if (last !== null && last.ports === ports && last.src === src && last.dst === dst && last.dev === dev.index) return last.found;
+    let best = -1;
+    let found: UdpSocket[] = [];
+    for (const s of this.ports.get(dport) ?? []) {
+      const score = this.score(s, src, sport, dst, dev);
+      if (score < 0 || score < best) continue;
+      if (score > best) {
+        best = score;
+        found = [];
+      }
+      found.push(s);
+    }
+    let one: UdpSocket | null = found.at(-1) ?? null;
+    if (found.length > 1 && one!.reusePort) {
+      const group = found.filter((s) => s.reusePort);
+      one = group[spread(src, sport, dport) % group.length]!;
+    }
+    this.last = { src, dst, ports, dev: dev.index, found: one };
+    return one;
+  }
+  private score(s: UdpSocket, src: Ip, sport: number, dst: Ip, dev: NetDevice): number {
+    if (!s.accepts(dst)) return -1;
+    let score = s.family === C.AF_INET ? 2 : 1;
+    if (!isAny(s.localIp)) {
+      if (s.localIp !== dst) return -1;
+      score += 4;
+    }
+    if (s.remoteIp !== null) {
+      if (s.remoteIp !== src || s.remotePort !== sport) return -1;
+      score += 8;
+    }
+    if (s.boundDevice !== 0) {
+      if (s.boundDevice !== dev.index) return -1;
+      score += 4;
+    }
+    return score;
+  }
+
+  receive(p: Packet, dev: NetDevice, toMany: boolean): void {
+    const v4 = typeof p.dst === 'number';
+    const mib = v4 ? this.ns.mib.udp : this.ns.mib.udp6;
+    if (p.end - p.off < HEADER) p.flatten();
+    const at = p.transport;
+    if (p.length < HEADER) {
+      mib.InErrors++;
+      return;
+    }
+    const length = get16(p.buf, at + 4);
+    if (length > p.length || length < HEADER) {
+      if (!(length === 0 && !v4)) {
+        mib.InErrors++;
+        return;
+      }
+    } else if (length < p.length) p.trim(length);
+    if (!p.unsummed) {
+      // IPv4 allows to leave the checksum out, IPv6 does not.
+      const none = get16(p.buf, at + 6) === 0;
+      if (none ? !v4 : !checkSum(p, p.proto)) {
+        mib.InCsumErrors++;
+        mib.InErrors++;
+        return;
+      }
+    }
+    const sport = get16(p.buf, at);
+    const dport = get16(p.buf, at + 2);
+    if (toMany) {
+      this.deliverToMany(p, dev, sport, dport);
+      return;
+    }
+    const s = this.find(p.src, sport, p.dst, dport, dev);
+    if (s) {
+      s.deliver(p);
+      return;
+    }
+    mib.NoPorts++;
+    p.off = p.net;
+    if (v4) this.ns.ip4.icmp.error(p, ICMP_DEST_UNREACH, 3, 0);
+    else this.ns.ip6.icmp.error(p, 1, 4, 0);
+  }
+
+  private deliverToMany(p: Packet, dev: NetDevice, sport: number, dport: number): void {
+    let any = false;
+    for (const s of (this.ports.get(dport) ?? []).slice()) {
+      if (!s.accepts(p.dst)) continue;
+      if (s.remoteIp !== null && (s.remoteIp !== p.src || s.remotePort !== sport)) continue;
+      if (!isAny(s.localIp) && s.localIp !== p.dst) continue;
+      if (s.boundDevice !== 0 && s.boundDevice !== dev.index) continue;
+      if (isMulticast(p.dst) && !s.listensTo(p.dst, p.src, dev)) continue;
+      s.deliver(p);
+      any = true;
+    }
+    if (!any) (typeof p.dst === 'number' ? this.ns.mib.udp : this.ns.mib.udp6).IgnoredMulti++;
+  }
+
+  /** An ICMP error came back for a datagram of ours. */
+  error(n: IcmpNotice): void {
+    const q = n.quoted;
+    if (q.end - q.transport < HEADER) return;
+    const sport = get16(q.buf, q.transport);
+    const dport = get16(q.buf, q.transport + 2);
+    const s = this.find(q.dst, dport, q.src, sport, n.dev);
+    if (!s) return;
+    s.icmpError(n, q.transport + HEADER, dport, s.remoteIp !== null);
+  }
+
+  deviceGone(dev: NetDevice): void {
+    for (const s of this.ns.sockets) {
+      if (!(s instanceof InetSocket)) continue;
+      for (let i = s.memberships.length - 1; i >= 0; i--) if (s.memberships[i]!.dev === dev) s.memberships.splice(i, 1);
+    }
+  }
+}
+
+/** Whether two bound addresses can both match the same packet. */
+export function overlap(a: InetSocket, aIp: Ip, b: InetSocket, bIp: Ip): boolean {
+  const any6 = (s: InetSocket, ip: Ip): boolean => ip === ANY6 && !s.v6only && s.family === C.AF_INET6;
+  if (typeof aIp === typeof bIp) return aIp === bIp || isAny(aIp) || isAny(bIp);
+  return any6(a, aIp) || any6(b, bIp);
+}
+
+/** Picks a member of a SO_REUSEPORT group. The same peer always gets the same one. */
+export function spread(src: Ip, sport: number, dport: number): number {
+  let h = Math.imul(sport ^ (dport << 16), 0x9e3779b1);
+  if (typeof src === 'number') h ^= Math.imul(src, 0x85ebca6b);
+  else for (let i = 0; i < 16; i++) h = Math.imul(h ^ src.charCodeAt(i), 16777619);
+  h ^= h >>> 13;
+  h = Math.imul(h, 0xc2b2ae35);
+  return (h ^ (h >>> 16)) >>> 0;
+}
