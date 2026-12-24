@@ -90,10 +90,11 @@ function now(): number {
 /** Programs in address spaces of their own that take turns, like the two ends of a pipe. */
 if ('switching'.includes(filter)) {
   console.log(`\n${'two programs take turns'.padEnd(24)}${'interpreter'.padStart(12)}${'compiler'.padStart(12)}${'per switch'.padStart(12)}`);
+  // What a switch costs can only be told from the noise when there are many.
   for (const slice of [2_000, 20_000, 200_000]) {
     const slow = takeTurns(slice, 20e6, { interpretOnly: true });
     const fast = takeTurns(slice, 200e6, {});
-    console.log(`${`every ${slice} instructions`.padEnd(24)}${slow.speed.toFixed(0).padStart(12)}${fast.speed.toFixed(0).padStart(12)}${`${fast.switchCost.toFixed(2)} us`.padStart(12)}`);
+    console.log(`${`every ${slice} instructions`.padEnd(24)}${slow.speed.toFixed(0).padStart(12)}${fast.speed.toFixed(0).padStart(12)}${(slice < 10_000 ? `${fast.switchCost.toFixed(2)} us` : '').padStart(12)}`);
   }
 }
 

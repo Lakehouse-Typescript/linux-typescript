@@ -18,6 +18,12 @@ const BATCH = 8;
 const MAX_BYTES = 48 << 20;
 /** After this many times, a region is left as it is when more code turns up that leads into it. */
 const MAX_GROWTH = 5;
+/**
+ * How often code is jumped to before it is compiled. Compiling takes as long
+ * as interpreting it about this many times. Shell scripts start many programs
+ * that are over before that.
+ */
+const HOT = 8000;
 /** Hot addresses that may wait. */
 const MAX_PENDING = 64;
 /** No counter gets this far. */
@@ -84,7 +90,7 @@ export class Regions {
     this.stats = stats;
     this.options = options;
     this.finder = new RegionFinder(mem, pages, this.walk, !!options.compileEagerly);
-    this.hotLimit = options.compileEagerly ? 0 : 1000;
+    this.hotLimit = options.compileEagerly ? 0 : HOT;
     mem.i32[HOT_LIMIT >> 2] = options.interpretOnly ? NEVER : this.hotLimit;
     for (let i = MAX_REGIONS - 1; i >= 0; i--) this.freeDescriptors.push(REGION_PAGES + i * REGION_PAGES_BYTES);
   }

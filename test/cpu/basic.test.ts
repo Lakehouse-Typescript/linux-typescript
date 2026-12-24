@@ -337,7 +337,7 @@ test('code gets compiled when two address spaces take short turns', () => {
     return { root, state };
   });
   // Far fewer rounds per turn than it takes to get hot.
-  for (let turn = 0; turn < 400; turn++) {
+  for (let turn = 0; turn < 3000; turn++) {
     const { root, state } = threads[turn % 2]!;
     m.cpu.setPageTable(root);
     m.cpu.loadState(state);
@@ -345,7 +345,7 @@ test('code gets compiled when two address spaces take short turns', () => {
     m.cpu.saveState(state);
   }
   assert.equal(m.cpu.stats.compiledRegions, 1);
-  assert.equal(m.x(A0), 2000n);
+  assert.equal(m.x(A0), 15000n);
 });
 
 both('changes to a page table that is not in use are seen when it comes back', (options) => {
