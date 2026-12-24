@@ -137,7 +137,8 @@ function watchJournal(fs: Ext4Super): void {
   const { store } = fs;
   const { journal } = fs as unknown as { journal: Journal | null };
   if (!journal) return;
-  const committed = new Map<number, number>();
+  // The mount itself may have cleaned up after a crash.
+  const committed = new Map([...store.logged.values()].map((b) => [b.nr, crc32c(0, b.data)]));
   const { commit } = journal;
   journal.commit = (blocks, revoked, time) => {
     commit.call(journal, blocks, revoked, time);
