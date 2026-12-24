@@ -280,7 +280,7 @@ export const socketSyscalls: SyscallTable = {
     return guard(s, s.connect(task, readName(task, addr, length), s.nonBlocking));
   },
   getsockname(task, fd, addr, length) {
-    writeName(task, addr, length, addr === 0 ? null : socketAt(task, fd).address(false));
+    writeName(task, addr, length, socketAt(task, fd).address(false));
     return 0;
   },
   getpeername(task, fd, addr, length) {

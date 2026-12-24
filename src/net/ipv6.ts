@@ -4,7 +4,7 @@ import { ANY6, isLinkLocal6, isMulticast6, LOOPBACK6, needsScope, readIp6, solic
 import type { Ip6 } from './addr.ts';
 import { get16, put16, put32 } from './checksum.ts';
 import {
-  AF_INET6, ETH_P_IPV6, IFF_LOOPBACK, IPPROTO_FRAGMENT, IPPROTO_ICMPV6, IPPROTO_NONE, IPPROTO_ROUTING, IPPROTO_TCP, IPPROTO_UDP, PACKET_HOST, PACKET_OTHERHOST,
+  AF_INET6, ETH_P_IPV6, IFF_LOOPBACK, IPPROTO_FRAGMENT, IPPROTO_ICMPV6, IPPROTO_NONE, IPPROTO_ROUTING, IPPROTO_TCP, IPPROTO_UDP, IPPROTO_UDPLITE, PACKET_HOST, PACKET_OTHERHOST,
 } from './constants.ts';
 import type { NetDevice } from './device.ts';
 import { Discovery } from './discovery.ts';
@@ -185,7 +185,7 @@ export class Ipv6 {
     const taken = raw.active && raw.receive(p, dev);
     if (p.proto === IPPROTO_TCP) {
       if (type === RTN_LOCAL) this.ns.tcp.receive(p, dev);
-    } else if (p.proto === IPPROTO_UDP) this.ns.udp.receive(p, dev, type !== RTN_LOCAL);
+    } else if (p.proto === IPPROTO_UDP || p.proto === IPPROTO_UDPLITE) this.ns.udp.receive(p, dev, type !== RTN_LOCAL);
     else if (p.proto === IPPROTO_ICMPV6) this.icmp.receive(p, dev, type);
     else if (p.proto !== IPPROTO_NONE && !taken) {
       mib.ip6.InUnknownProtos++;

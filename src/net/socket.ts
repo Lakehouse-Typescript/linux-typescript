@@ -86,7 +86,8 @@ export function setNetworkIoctl(f: typeof networkIoctl): void {
 
 export abstract class Socket extends OpenFile {
   readonly ns: NetNamespace;
-  readonly family: number;
+  /** Changes only with IPV6_ADDRFORM. */
+  family: number;
   readonly type: number;
   readonly protocol: number;
   /** Woken when there may be something to read or accept, and when there is room to write. */

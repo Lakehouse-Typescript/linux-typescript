@@ -160,7 +160,7 @@ export function getTcpOption(_task: TaskContext, s: TcpSocket, level: number, na
     case C.TCP_DEFER_ACCEPT: return s.deferAccept;
     case C.TCP_WINDOW_CLAMP: return s.windowClamp || (conn ? conn.windowLimit : 0);
     case C.TCP_INFO: return tcpInfo(s);
-    case C.TCP_QUICKACK: return s.quickAck || !conn?.interactive ? 1 : 0;
+    case C.TCP_QUICKACK: return (s.quickAck || (conn ? !conn.interactive : s.quickAck === null)) ? 1 : 0;
     case C.TCP_CONGESTION: return name16(s.congestion);
     case C.TCP_USER_TIMEOUT: return s.userTimeout;
     case C.TCP_NOTSENT_LOWAT: return s.unsentLowWater | 0;

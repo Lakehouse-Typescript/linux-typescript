@@ -386,6 +386,7 @@ export function getSocketOption(task: TaskContext, s: Socket, name: number, leng
     case C.SO_BPF_EXTENSIONS: return 64;
     case C.SO_SELECT_ERR_QUEUE: return flag(s.selectErrorQueue);
     case C.SO_BUSY_POLL: return s.busyPoll;
+    case C.SO_WIFI_STATUS:
     case C.SO_PREFER_BUSY_POLL:
     case C.SO_BUSY_POLL_BUDGET: return 0;
     case C.SO_MAX_PACING_RATE:

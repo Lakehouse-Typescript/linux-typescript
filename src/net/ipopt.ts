@@ -382,7 +382,13 @@ export function setIp6Option(task: TaskContext, s: InetSocket, name: number, val
   const need = (n: number): void => void (value.length < n && fail(EINVAL));
   switch (name) {
     case C.IPV6_ADDRFORM:
-      return fail(value.length < 4 ? EINVAL : ENOTCONN);
+      // An IPv6 socket that talks to an IPv4 address becomes an IPv4 socket for good.
+      if (value.length < 4 || v !== C.AF_INET) fail(EINVAL);
+      if (s.type === C.SOCK_RAW) fail(ENOPROTOOPT);
+      if (s.remoteIp === null) fail(ENOTCONN);
+      if (s.v6only || typeof s.remoteIp !== 'number') fail(EADDRNOTAVAIL);
+      s.family = C.AF_INET;
+      break;
     case C.IPV6_V6ONLY:
       need(4);
       if (s.bound || s.localPort !== 0) fail(EINVAL);

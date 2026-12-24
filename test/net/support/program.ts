@@ -52,6 +52,7 @@ export const unix = (path: string): Uint8Array => new StructWriter(2 + path.leng
 export const showAddress = (b: Uint8Array): string => {
   const family = b[0]! | (b[1]! << 8);
   if (family === 1) return fromBytes(b, 2, b.length);
+  if (family === 17) return `device ${b[4]} kind ${b[10]}`;
   const e = readInet(b, family);
   return `${formatIp(e.ip)}:${e.port}`;
 };

@@ -14,7 +14,7 @@ This table names the document behind each part.
 | IPv6, neighbour discovery, ICMPv6 | RFC 8200, 4291, 4443, 4861, 4862, 6724, 8201 |
 | UDP, raw and ping sockets | RFC 768, udp(7), raw(7), icmp(7) |
 | TCP | RFC 9293, 5681, 6298, 6582, 7323, 2018, 2883, 6675, 6937, 8985, 9438, 5961, 6528, 3522, tcp(7) |
-| Packet sockets, classic BPF | packet(7), McCanne and Jacobson: The BSD Packet Filter (1993) |
+| Packet sockets with rings and fanout, classic BPF | packet(7), structure layouts from the user headers, ring contents and errors observed with a C program on a real system, McCanne and Jacobson: The BSD Packet Filter (1993) |
 | Unix sockets | unix(7), queue lengths and errors observed on a real system |
 | /proc/net and network sysctls | proc(5), Documentation/networking/ip-sysctl.rst, files of a real system |
 | Bridge, VLAN, macvlan, ipvlan, veth, tun | IEEE 802.1D and 802.1Q as described in public texts, Documentation/networking/tuntap.rst and ipvlan.rst, ip-link(8), bridge(8), behaviour of a real system |

@@ -51,6 +51,11 @@ export class TcpSocket extends InetSocket {
   // Bound by the program, so it stays when a connection ends.
   portByUser = false;
   private ipByUser = false;
+  private portAsked = false;
+  /** The port is only shown: it was given back when the connection ended. */
+  private portGone = false;
+  /** A socket that ever had a connection cannot become a listener. */
+  private wasConnected = false;
   private readShut = false;
   private writeShut = false;
 
@@ -76,7 +81,8 @@ export class TcpSocket extends InetSocket {
   /** Seconds. */
   deferAccept = 0;
   windowClamp = 0;
-  quickAck = false;
+  /** Null until the program decides. */
+  quickAck: boolean | null = null;
   congestion: string;
   thinLinear = false;
   /** Milliseconds. */
@@ -116,7 +122,8 @@ export class TcpSocket extends InetSocket {
   override bind(task: TaskContext, address: Uint8Array): void {
     const e = this.readBind(task, address);
     if (isMulticast(e.ip) || (typeof e.ip === 'number' && e.ip !== 0 && this.ns.routes.addressType(e.ip) === RTN_BROADCAST)) fail(EADDRNOTAVAIL);
-    if (this.state !== CLOSE || this.localPort !== 0 || this.conn !== null) fail(EINVAL);
+    if (this.state !== CLOSE || (this.localPort !== 0 && !this.portGone) || this.conn !== null) fail(EINVAL);
+    this.forgetPort();
     if (e.port === 0 && this.bindWithoutPort) {
       this.localIp = e.ip;
       this.ipByUser = true;
@@ -126,6 +133,7 @@ export class TcpSocket extends InetSocket {
     this.localIp = e.ip;
     this.bound = true;
     this.portByUser = true;
+    this.portAsked = e.port !== 0;
     this.ipByUser = !isAny(e.ip);
     if (typeof e.ip === 'string') this.scope = e.scope;
     if (e.scope && this.boundDevice === 0) this.boundDevice = e.scope;
@@ -186,6 +194,8 @@ export class TcpSocket extends InetSocket {
     if (this.family === C.AF_INET6 && typeof ip === 'number' && this.v6only) fail(ENETUNREACH);
     if (ip === ANY6) ip = LOOPBACK6;
     const choice = this.choice(ip, e.scope);
+    this.forgetPort();
+    this.wasConnected = true;
     const src = isAny(this.localIp) ? null : this.localIp;
     if (src !== null && typeof src !== typeof ip) fail(ENETUNREACH);
     const path = this.ns.routes.output(
@@ -223,8 +233,18 @@ export class TcpSocket extends InetSocket {
     this.progress = IDLE;
     this.remoteIp = null;
     this.remotePort = 0;
+    if (!this.portAsked && this.localPort !== 0) {
+      this.ns.tcp.release(this);
+      this.portByUser = false;
+      this.portGone = true;
+    }
     this.readShut = this.writeShut = false;
     if (!this.ipByUser) this.localIp = this.family === C.AF_INET6 ? ANY6 : 0;
+  }
+
+  private forgetPort(): void {
+    if (this.portGone) this.localPort = 0;
+    this.portGone = false;
   }
 
   override address(peer: boolean): Uint8Array {
@@ -236,7 +256,7 @@ export class TcpSocket extends InetSocket {
 
   override listen(_task: TaskContext | null, backlog: number): void {
     if (!this.accepting) {
-      if (this.conn !== null || this.progress !== IDLE) fail(EINVAL);
+      if (this.conn !== null || this.progress !== IDLE || this.wasConnected) fail(EINVAL);
       this.ns.tcp.listen(this);
       this.accepting = true;
       this.readShut = this.writeShut = false;
@@ -362,6 +382,8 @@ export class TcpSocket extends InetSocket {
     s.remotePort = c.remotePort;
     s.scope = c.oif;
     s.boundDevice = this.boundDevice;
+    s.ipByUser = this.ipByUser;
+    s.wasConnected = true;
     s.progress = CONNECTED;
     s.conn = c;
     c.sock = s;

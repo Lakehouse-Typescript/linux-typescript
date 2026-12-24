@@ -107,6 +107,7 @@ export const SO_PROTOCOL = 38;
 export const SO_DOMAIN = 39;
 export const SO_RXQ_OVFL = 40;
 export const SO_PEEK_OFF = 42;
+export const SO_WIFI_STATUS = 41;
 export const SO_NOFCS = 43;
 export const SO_LOCK_FILTER = 44;
 export const SO_SELECT_ERR_QUEUE = 45;

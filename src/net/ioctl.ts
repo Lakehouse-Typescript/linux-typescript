@@ -29,6 +29,10 @@ const SIOCADDRT = 0x890b;
 const SIOCDELRT = 0x890c;
 const SIOCGIFNAME = 0x8910;
 const SIOCGIFCONF = 0x8912;
+const SIOCSIFPFLAGS = 0x8934;
+const SIOCGIFPFLAGS = 0x8935;
+/** First of 16 numbers that every driver uses as it likes. */
+const SIOCDEVPRIVATE = 0x89f0;
 const SIOCGIFFLAGS = 0x8913;
 const SIOCSIFFLAGS = 0x8914;
 const SIOCGIFADDR = 0x8915;
@@ -101,6 +105,8 @@ const plain = (name: ByteString): ByteString => (name.includes(':') ? name.slice
 
 function general(task: TaskContext, ns: NetNamespace, request: number, arg: number): number | null {
   const { mem } = task;
+  if (request === SIOCSIFPFLAGS || request === SIOCGIFPFLAGS) return fail(EINVAL);
+  if (request >= SIOCDEVPRIVATE && request < SIOCDEVPRIVATE + 16) return fail(EOPNOTSUPP);
   if (request === SIOCGIFCONF) return interfaces(task, ns, arg);
   if (request === SIOCGIFNAME) {
     putName(task, arg, (ns.devices.get(mem.readI32(arg + IFNAMSIZ)) ?? fail(ENODEV)).name);
