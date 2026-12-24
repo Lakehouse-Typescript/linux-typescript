@@ -160,7 +160,7 @@ export function writeCore(t: Task, info: SigInfo): boolean {
       for (const { v, size } of list) {
         for (let va = v.start; va < v.start + size && at < limit; va += PAGE_SIZE) {
           // Pages that were never touched stay a hole.
-          if (space.resident(va) && space.peek(va, page) === PAGE_SIZE) put(page);
+          if (space.filled(va) && space.peek(va, page) === PAGE_SIZE) put(page);
           else at += PAGE_SIZE;
         }
       }

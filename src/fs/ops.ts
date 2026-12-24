@@ -348,7 +348,7 @@ export class FileOps {
         const leases = this.kernel.filesystems.locks.breakLeases(t, inode, wantsWrite, flags);
         const finish = (): OpenFile => {
           if (wantsWrite) inode.willChange(flags & O_TRUNC ? 0 : Infinity);
-          if (flags & O_TRUNC && inode.size > 0) this.setSize(t, inode, 0, path.mount.ownerOf(inode));
+          if (flags & O_TRUNC && (inode.size > 0 || inode.swapping)) this.setSize(t, inode, 0, path.mount.ownerOf(inode));
           else if (flags & O_TRUNC) this.touchTimes(inode, true);
           return inode.openContent(path, keep) ?? new RegularFile(inode, path, keep);
         };
@@ -521,7 +521,7 @@ export class FileOps {
     if (isUnmapped(dir.mount.ownerOf(inode))) fail(EOVERFLOW);
     demandDirWrite(t, dir);
     if (dir.dentry.inode.attributes & FS_APPEND_FL) fail(EPERM);
-    if (!mayRemove(t, dir.dentry.inode, inode, dir.mount) || inode.attributes & (FS_APPEND_FL | FS_IMMUTABLE_FL)) fail(EPERM);
+    if (!mayRemove(t, dir.dentry.inode, inode, dir.mount) || inode.attributes & (FS_APPEND_FL | FS_IMMUTABLE_FL) || inode.swapping) fail(EPERM);
     if (isDirWanted === true && !isDir(inode.mode)) fail(ENOTDIR);
     if (isDirWanted === false && isDir(inode.mode)) fail(EISDIR);
   }
@@ -784,6 +784,7 @@ export class FileOps {
 
   /** The new length of a file, after all checks. */
   setSize(t: Task, inode: Inode, size: number, owner: Owner): void {
+    if (inode.swapping) fail(ETXTBSY);
     if (size > inode.sb.maxFileSize) fail(EFBIG);
     if (size > inode.size && size > t.limit(RLIMIT_FSIZE)) {
       t.raise(SIGXFSZ);

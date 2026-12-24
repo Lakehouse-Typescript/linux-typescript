@@ -10,34 +10,35 @@ import {
   PTE_EXEC,
   PTE_PRESENT,
   PTE_READ,
-  PTE_SOFT0,
   PTE_SOFT1,
   PTE_SOFT2,
   PTE_SOFT3,
+  PTE_SOFT4,
   PTE_WRITE,
   TASK_SIZE,
 } from '../cpu/layout.ts';
 import type { Access } from '../cpu/layout.ts';
 import type { Cpu } from '../cpu/types.ts';
 import type { PageCache } from '../fs/pagecache.ts';
-import { EACCES, EBUSY, EEXIST, EFAULT, EHWPOISON, EINVAL, ENAMETOOLONG, ENOMEM, EPERM, Errno, fail } from '../kernel/errno.ts';
+import { EACCES, EBUSY, EEXIST, EFAULT, EHWPOISON, EINVAL, ENAMETOOLONG, ENOMEM, EPERM, Errno, ETXTBSY, fail } from '../kernel/errno.ts';
 import type { UserMemory } from '../kernel/iobuf.ts';
 import { fromBytes } from '../lib/bytes.ts';
 import { getI64, getU64, setU64 } from '../lib/struct.ts';
 import { PageSet } from './page-set.ts';
 import type { PhysMem } from './phys.ts';
+import { areaOf, isSwapped, PTE_HIDDEN } from './swap.ts';
 import { PROT_EXEC, PROT_READ, PROT_WRITE, Vma } from './vma.ts';
 import { FAULT_IS_WRITE, FAULT_MINOR, FAULT_WRITE_PROTECTED, PageNeeded, WATCH_MINOR, WATCH_MISSING, WATCH_WRITES } from './watch.ts';
 import type { LateStore, PageWatcher, WatchedChange, WatchedFault } from './watch.ts';
 
-/** The page stays, but the program may not touch it (PROT_NONE). PTE_PRESENT is clear then. */
-const PTE_HIDDEN = PTE_SOFT0;
 /** The frame belongs to a page cache, not to this program alone. */
 const PTE_FILE = PTE_SOFT1;
 /** Same, for memory without storage behind it (tmpfs, shared anonymous memory). */
 const PTE_SHMEM = PTE_SOFT2;
 /** The machine's zero frame. It has no use count. */
 const PTE_ZERO = PTE_SOFT3;
+/** The page may be thrown away unless it was written to since, see MADV_FREE. */
+const PTE_LENT = PTE_SOFT4;
 
 export const SIGBUS = 7;
 export const SIGSEGV = 11;
@@ -57,6 +58,36 @@ const LATER = -3;
 const STACK_GUARD = 256 * PAGE_SIZE;
 /** Faults on file mappings map cached neighbours within this window too. */
 const AROUND = 16 * PAGE_SIZE;
+
+/** What /proc shows about a page. */
+export interface PageInfo {
+  frame: number;
+  anon: boolean;
+  dirty: boolean;
+  accessed: boolean;
+  /** Free to be thrown away. */
+  lent: boolean;
+  /** Programs that have it mapped. */
+  uses: number;
+}
+
+/** What to take when memory has to be given back. */
+export interface Eviction {
+  /** Number of frames that should become free. */
+  most: number;
+  /** Take pages even if they were in use a moment ago. */
+  force?: boolean;
+  /** Only pages that are written to swap, or only others. */
+  kind?: 'swapped' | 'dropped';
+  /** Pages that this is about. */
+  mine?: ((frame: number) => boolean) | undefined;
+  /** Asked last, about a page that is as good as gone. */
+  wanted?: ((frame: number) => boolean) | undefined;
+  /** Where private pages of several programs were seen, by frame and place of the entry. Without it they stay. */
+  shared?: Map<number, Map<number, { space: AddressSpace; va: number }>> | undefined;
+  /** Who pays for pages that swap had no room for. */
+  refused?: Set<number> | undefined;
+}
 
 /** What the machine offers to every address space. */
 export interface Machine {
@@ -146,6 +177,10 @@ export class AddressSpace implements UserMemory {
   rssAnon = 0;
   rssFile = 0;
   rssShared = 0;
+  /** There can be pages that madvise(MADV_FREE) was called for. */
+  lends = false;
+  /** Private pages in swap. */
+  swapped = 0;
   peakRss = 0;
   peakSize = 0;
   /** Pages in all mappings. */
@@ -157,6 +192,12 @@ export class AddressSpace implements UserMemory {
   lockFutureOnFault = false;
   minorFaults = 0;
   majorFaults = 0;
+  /**
+   * The pages that were needed last. One instruction can need four, and it
+   * would never get done if they took each other's place.
+   */
+  private readonly needed = new Float64Array(8).fill(-1);
+  private faultCount = 0;
 
   /** Limits of the owning process, looked up on use. */
   stackLimit: () => number = () => 8 << 20;
@@ -170,6 +211,7 @@ export class AddressSpace implements UserMemory {
     this.machine = machine;
     this.phys = machine.phys;
     this.root = this.phys.alloc() * PAGE_SIZE;
+    this.phys.spaces.add(this);
   }
 
   // -------------------------------------------------------------------------
@@ -210,8 +252,11 @@ export class AddressSpace implements UserMemory {
     if (this.machine.activeSpace === this) this.machine.cpu.flushPage(va);
   }
 
-  /** Visit every filled entry in [start, end). `fn` gets the index into phys.u32. */
-  private eachEntry(start: number, end: number, fn: (index: number, va: number, value: number) => void): void {
+  /**
+   * Visit every filled entry in [start, end). `fn` gets the index into
+   * phys.u32, and can end the round with true. Returns where to go on.
+   */
+  private eachEntry(start: number, end: number, fn: (index: number, va: number, value: number) => boolean | void): number {
     const u32 = this.phys.u32;
     let va = start;
     while (va < end) {
@@ -231,9 +276,10 @@ export class AddressSpace implements UserMemory {
       for (; va < stop; va += PAGE_SIZE) {
         const i = base + (((va >>> 0) >>> PAGE_SHIFT) & 1023);
         const e = u32[i]!;
-        if (e !== 0) fn(i, va, e);
+        if (e !== 0 && fn(i, va, e) === true) return va + PAGE_SIZE;
       }
     }
+    return end;
   }
 
   private flush(start: number, end: number): void {
@@ -245,6 +291,10 @@ export class AddressSpace implements UserMemory {
   /** Keep the counters of /proc/PID/status up to date when an entry appears or goes away. */
   private count(entry: number, by: number): void {
     if (entry & PTE_ZERO) return;
+    if (isSwapped(entry)) {
+      this.swapped += by;
+      return;
+    }
     if (entry & PTE_SHMEM) this.rssShared += by;
     else if (entry & PTE_FILE) this.rssFile += by;
     else this.rssAnon += by;
@@ -261,7 +311,7 @@ export class AddressSpace implements UserMemory {
   /** Every page the program can reach right now. */
   eachPage(fn: (frame: number, anon: boolean) => void): void {
     this.eachEntry(0, TASK_SIZE, (_i, _va, e) => {
-      if (!(e & PTE_ZERO)) fn(e >>> PAGE_SHIFT, (e & (PTE_FILE | PTE_SHMEM)) === 0);
+      if (!(e & PTE_ZERO) && !isSwapped(e)) fn(e >>> PAGE_SHIFT, (e & (PTE_FILE | PTE_SHMEM)) === 0);
     });
   }
   tableFrames(): number[] {
@@ -275,11 +325,12 @@ export class AddressSpace implements UserMemory {
     return out;
   }
 
-  /** Empty an entry and let go of its frame. */
+  /** Empty an entry and let go of its frame, or its place in swap. */
   private clearEntry(index: number, entry: number): void {
     this.phys.u32[index] = 0;
     this.count(entry, -1);
-    if (!(entry & PTE_ZERO)) this.phys.put(entry >>> PAGE_SHIFT);
+    if (isSwapped(entry)) this.phys.swap.release(entry);
+    else if (!(entry & PTE_ZERO)) this.phys.put(entry >>> PAGE_SHIFT);
   }
 
   private release(start: number, end: number): void {
@@ -547,6 +598,8 @@ export class AddressSpace implements UserMemory {
       this.modify(v, () => (v.prot = prot));
       const ownWrite = !v.shared && (prot & PROT_WRITE) !== 0;
       this.eachEntry(v.start, v.end, (i, va, e) => {
+        // A page in swap gets its rights when it comes back.
+        if (isSwapped(e)) return;
         let next = (e & ~(PTE_PRESENT | PTE_READ | PTE_WRITE | PTE_EXEC | PTE_HIDDEN)) | base;
         // Spare a fault for pages that only this program has.
         if (ownWrite && !(e & (PTE_FILE | PTE_SHMEM | PTE_ZERO)) && this.phys.uses[e >>> PAGE_SHIFT] === 1 && !this.writeProtected?.has(va)) next |= PTE_WRITE;
@@ -649,15 +702,25 @@ export class AddressSpace implements UserMemory {
     }
   }
 
+  /** The content may go when memory is needed, page by page, until the program writes there again (MADV_FREE). */
+  lend(start: number, end: number): void {
+    this.lends = true;
+    this.eachEntry(start, end, (i, _va, e) => {
+      if (isSwapped(e)) this.clearEntry(i, e);
+      else if (!(e & (PTE_FILE | PTE_SHMEM | PTE_ZERO))) this.phys.u32[i] = ((e & ~(PTE_DIRTY | PTE_ACCESSED)) | PTE_LENT) >>> 0;
+    });
+    this.flush(start, end);
+  }
+
   /** Throw away up to `most` pages of a droppable mapping. Returns how many went. */
   dropPages(v: Vma, most: number, wanted?: (frame: number) => boolean): number {
     let n = 0;
-    for (let va = v.start; va < v.end && n < most; va += PAGE_SIZE) {
-      const page = this.inspect(va);
-      if (!page || (wanted && !wanted(page.frame))) continue;
+    if (most <= 0) return n;
+    this.eachEntry(v.start, v.end, (_i, va, e) => {
+      if (e & PTE_ZERO || isSwapped(e) || (wanted && !wanted(e >>> PAGE_SHIFT))) return false;
       this.release(va, va + PAGE_SIZE);
-      n++;
-    }
+      return ++n >= most;
+    });
     return n;
   }
 
@@ -694,16 +757,30 @@ export class AddressSpace implements UserMemory {
   /** Whether the page is in memory, for mincore(2). */
   resident(va: number): boolean {
     const i = this.entry(va);
-    if (i >= 0 && this.phys.u32[i] !== 0) return true;
+    const e = i < 0 ? 0 : this.phys.u32[i]!;
+    if (e !== 0) return !isSwapped(e);
     const v = this.find(va);
     return v?.pages?.peek(v.objectPage(va)) !== undefined;
   }
+  /** Whether there is something at `va`, in memory or in swap. */
+  filled(va: number): boolean {
+    const i = this.entry(va);
+    if (i >= 0 && this.phys.u32[i] !== 0) return true;
+    const v = this.find(va);
+    return v?.pages?.has(v.objectPage(va)) === true;
+  }
 
   /** The entry for /proc/PID/pagemap and smaps: what kind of page is at `va`. */
-  inspect(va: number): { frame: number; anon: boolean; dirty: boolean; accessed: boolean; uses: number } | null {
+  inspect(va: number): PageInfo | null {
     const i = this.entry(va);
-    const e = i < 0 ? 0 : this.phys.u32[i]!;
-    if (e === 0 || e & PTE_ZERO) return null;
+    return i < 0 ? null : this.describe(this.phys.u32[i]!);
+  }
+  /** The same for all pages of a range, or the entry of a page in swap. */
+  inspectAll(start: number, end: number, fn: (page: PageInfo | null, swapped: number) => void): void {
+    this.eachEntry(start, end, (_i, _va, e) => fn(this.describe(e), isSwapped(e) ? e : 0));
+  }
+  private describe(e: number): PageInfo | null {
+    if (e === 0 || e & PTE_ZERO || isSwapped(e)) return null;
     const frame = e >>> PAGE_SHIFT;
     const fromFile = (e & (PTE_FILE | PTE_SHMEM)) !== 0;
     return {
@@ -711,8 +788,16 @@ export class AddressSpace implements UserMemory {
       anon: !fromFile,
       dirty: (e & PTE_DIRTY) !== 0,
       accessed: (e & PTE_ACCESSED) !== 0,
+      lent: (e & (PTE_LENT | PTE_DIRTY)) === PTE_LENT,
       uses: this.phys.uses[frame]! - (fromFile ? 1 : 0),
     };
+  }
+
+  /** The entry of a private page that is in swap, or 0. */
+  inspectSwapped(va: number): number {
+    const i = this.entry(va);
+    const e = i < 0 ? 0 : this.phys.u32[i]!;
+    return isSwapped(e) ? e : 0;
   }
 
   /** What else /proc/PID/pagemap shows: a page of zeros that everybody shares, guards, and what a watcher did. */
@@ -758,7 +843,7 @@ export class AddressSpace implements UserMemory {
       const cache = vma.pages;
       const index = vma.objectPage(page);
       if (cache && index * PAGE_SIZE >= cache.inode.size) return -1;
-      const known = cache?.peek(index) !== undefined;
+      const known = cache?.has(index) === true;
       if (mode & WATCH_MISSING && !known) return write ? FAULT_IS_WRITE : 0;
       if (mode & WATCH_MINOR && known) return FAULT_MINOR | (write ? FAULT_IS_WRITE : 0);
     }
@@ -788,7 +873,7 @@ export class AddressSpace implements UserMemory {
     if (cache) {
       const index = vma.objectPage(page);
       if (index * PAGE_SIZE >= cache.inode.size) fail(EFAULT);
-      if (cache.peek(index) !== undefined || this.occupied(page, content === null)) fail(EEXIST);
+      if (cache.has(index) || this.occupied(page, content === null)) fail(EEXIST);
       cache.inode.prepareWrite(index * PAGE_SIZE, PAGE_SIZE);
       const frame = cache.fresh(index);
       if (content) phys.u8.set(content, frame * PAGE_SIZE);
@@ -810,9 +895,10 @@ export class AddressSpace implements UserMemory {
   /** Let the program see a page that the object has already. */
   reveal(vma: Vma, page: number, protect: boolean): void {
     const cache = vma.pages!;
-    const frame = cache.peek(vma.objectPage(page));
-    if (frame === undefined) return fail(EFAULT);
+    const index = vma.objectPage(page);
+    if (!cache.has(index)) fail(EFAULT);
     if (this.occupied(page, false)) fail(EEXIST);
+    const frame = cache.load(index);
     this.phys.get(frame);
     this.fill(this.makeEntry(page), page, frame, this.placed(vma, page, vma.shared, protect) | PTE_SHMEM);
   }
@@ -831,7 +917,7 @@ export class AddressSpace implements UserMemory {
     const e = i < 0 ? 0 : this.phys.u32[i]!;
     if (e === 0) return false;
     // A page that a fork made read-only may still have other users. The next store sorts that out.
-    const own = !(e & (PTE_FILE | PTE_SHMEM)) && this.phys.uses[e >>> PAGE_SHIFT] === 1 && ((e & PTE_WRITE) !== 0 || this.writeProtected?.has(from));
+    const own = isSwapped(e) ? this.phys.swap.usersOf(e) === 1 : !(e & (PTE_FILE | PTE_SHMEM)) && this.phys.uses[e >>> PAGE_SHIFT] === 1 && ((e & PTE_WRITE) !== 0 || this.writeProtected?.has(from));
     if (!(e & PTE_ZERO) && !own) fail(EBUSY);
     this.setEntry(i, from, 0);
     this.forgetMarks(from, from + PAGE_SIZE);
@@ -851,7 +937,7 @@ export class AddressSpace implements UserMemory {
       }
       this.eachEntry(from, to, (i, va, e) => {
         set.add(va);
-        this.phys.u32[i] = (e & ~PTE_WRITE) >>> 0;
+        if (!isSwapped(e)) this.phys.u32[i] = (e & ~PTE_WRITE) >>> 0;
       });
     }
     this.flush(start, end);
@@ -881,9 +967,11 @@ export class AddressSpace implements UserMemory {
         return this.refuse(FAULT_WATCHED, 0);
       }
     }
+    const major = this.majorFaults;
+    this.needed[this.faultCount++ % this.needed.length] = pageDown(va);
     try {
       this.resolve(vma, pageDown(va), access === ACCESS_WRITE);
-      this.minorFaults++;
+      if (this.majorFaults === major) this.minorFaults++;
       return true;
     } catch (e) {
       if (!(e instanceof Errno)) throw e;
@@ -915,7 +1003,8 @@ export class AddressSpace implements UserMemory {
 
   private resolve(vma: Vma, page: number, write: boolean): void {
     const i = this.makeEntry(page);
-    const e = this.phys.u32[i]!;
+    let e = this.phys.u32[i]!;
+    if (isSwapped(e)) e = this.comeBack(vma, page, i, e);
     if (e !== 0) {
       if (write && !(e & PTE_WRITE)) this.makeWritable(vma, page, i, e);
       else this.setEntry(i, page, e | PTE_ACCESSED);
@@ -932,7 +1021,7 @@ export class AddressSpace implements UserMemory {
     const cache = vma.pages;
     const index = vma.objectPage(page);
     if (index < 0 || index * PAGE_SIZE >= cache.inode.size) fail(EFAULT);
-    if (cache.peek(index) === undefined && !cache.permanent) this.majorFaults++;
+    if (cache.isSwapped(index) || (cache.peek(index) === undefined && !cache.permanent)) this.majorFaults++;
     if (write && !vma.shared) {
       const source = cache.load(index);
       phys.get(source); // the allocation below may shrink the cache
@@ -992,6 +1081,7 @@ export class AddressSpace implements UserMemory {
   private announceStore(vma: Vma, index: number): void {
     const cache = vma.pages!;
     const { inode } = cache;
+    if (inode.swapping) fail(ETXTBSY);
     if (!cache.permanent) {
       const at = index * PAGE_SIZE;
       inode.prepareWrite(at, Math.min(PAGE_SIZE, inode.size - at));
@@ -1014,11 +1104,160 @@ export class AddressSpace implements UserMemory {
       return;
     }
     this.noteWrite(vma);
-    const zero = (e & PTE_ZERO) !== 0;
-    const copy = phys.alloc(zero);
-    if (!zero) phys.u8.copyWithin(copy * PAGE_SIZE, frame * PAGE_SIZE, (frame + 1) * PAGE_SIZE);
-    this.clearEntry(index, e);
+    let copy: number;
+    if (e & PTE_ZERO) {
+      copy = phys.alloc();
+    } else {
+      phys.get(frame); // the allocation may take the page away
+      try {
+        copy = phys.alloc(false);
+        phys.u8.copyWithin(copy * PAGE_SIZE, frame * PAGE_SIZE, (frame + 1) * PAGE_SIZE);
+      } finally {
+        phys.put(frame);
+      }
+    }
+    const now = phys.u32[index]!;
+    if (now !== 0) this.clearEntry(index, now);
     this.fill(index, page, copy, AddressSpace.readable(vma.prot) | PTE_ACCESSED | PTE_WRITE | PTE_DIRTY);
+  }
+
+  // -------------------------------------------------------------------------
+  // Giving memory back
+  // -------------------------------------------------------------------------
+
+  /** Read a private page from swap. Returns its new entry, which cannot be written to yet. */
+  private comeBack(vma: Vma, page: number, index: number, e: number): number {
+    const { phys } = this;
+    const frame = phys.alloc(false, phys.swap.payerOf(e));
+    try {
+      phys.swap.read(e, phys.page(frame));
+    } catch (x) {
+      phys.put(frame);
+      throw x;
+    }
+    this.clearEntry(index, e);
+    this.fill(index, page, frame, AddressSpace.readable(vma.prot));
+    this.majorFaults++;
+    return phys.u32[index]!;
+  }
+  /** Read back everything that is in one area of swap. */
+  returnFrom(area: number): void {
+    for (const v of this.vmas) {
+      this.eachEntry(v.start, v.end, (i, va, e) => {
+        if (isSwapped(e) && areaOf(e) === area) this.comeBack(v, va, i, e);
+      });
+    }
+  }
+  /** Have the pages of a range in memory, see MADV_WILLNEED. */
+  expectSwapped(start: number, end: number): void {
+    for (const v of this.overlapping(start, end)) {
+      const [from, to] = [Math.max(v.start, start), Math.min(v.end, end)];
+      this.eachEntry(from, to, (i, va, e) => {
+        if (isSwapped(e)) this.comeBack(v, va, i, e);
+      });
+      v.pages?.expectSwapped(v.objectPage(from), v.objectPage(to));
+    }
+  }
+  /** Count these pages as unused, see MADV_COLD. */
+  cool(start: number, end: number): void {
+    this.eachEntry(start, end, (i, _va, e) => {
+      if (!isSwapped(e)) this.phys.u32[i] = (e & ~PTE_ACCESSED) >>> 0;
+    });
+    this.flush(start, end);
+  }
+
+  /**
+   * Take pages away that were not used since the last time, and forget about
+   * the use of the others. `at` is where it stopped, `end` if it got through.
+   */
+  evict(start: number, end: number, how: Eviction): { freed: number; at: number } {
+    const { u32, uses, swap } = this.phys;
+    const mayStore = how.kind !== 'dropped' && swap.open;
+    let freed = 0;
+    for (const v of this.overlapping(start, end)) {
+      if (v.locked) continue;
+      const some = mayStore || (how.kind !== 'swapped' && (v.droppable || this.lends || (v.pages !== null && !v.pages.permanent)));
+      if (!some) continue;
+      const from = Math.max(v.start, start);
+      let changed = false;
+      const at = this.eachEntry(from, Math.min(v.end, end), (i, va, e) => {
+        if (e & PTE_ZERO || isSwapped(e)) return false;
+        const inFile = (e & (PTE_FILE | PTE_SHMEM)) !== 0;
+        const lent = (e & (PTE_LENT | PTE_DIRTY)) === PTE_LENT;
+        const stored = inFile ? v.pages!.permanent : !v.droppable && !lent;
+        if (stored ? !mayStore || (inFile && !v.pages!.swappable) : how.kind === 'swapped') return false;
+        // Whoever watches would hear about pages that were never gone.
+        if (inFile && v.watcher) return false;
+        const frame = e >>> PAGE_SHIFT;
+        if (how.mine && !how.mine(frame)) return false;
+        const payer = this.phys.payers[frame]!;
+        if (stored && how.refused?.has(payer)) return false;
+        // Asked for by one program, so it is not for others to suffer.
+        if (how.force && inFile && uses[frame]! > 2) return false;
+        if (!how.force && !lent) {
+          if (e & PTE_ACCESSED) {
+            u32[i] = (e & ~PTE_ACCESSED) >>> 0;
+            changed = true;
+            return false;
+          }
+          if (this.needed.includes(va)) return false;
+        }
+        if (inFile) {
+          this.clearEntry(i, e);
+          changed = true;
+          // The last mapping that lets go frees the page.
+          if (v.pages!.giveUp(v.objectPage(va), how.wanted)) freed++;
+          return freed >= how.most;
+        }
+        if (uses[frame]! > 1) {
+          // Programs share it since a fork. It can go once all of them were found.
+          if (!how.shared) return false;
+          let seen = how.shared.get(frame);
+          if (!seen) how.shared.set(frame, (seen = new Map()));
+          seen.set(i, { space: this, va });
+          if (seen.size < uses[frame]!) return false;
+          how.shared.delete(frame);
+          if (!this.evictShared(frame, seen, how)) return false;
+        } else {
+          if (how.wanted && !how.wanted(frame)) return false;
+          const entry = stored ? swap.store(this.phys.page(frame), payer) : 0;
+          if (stored && entry === 0) {
+            how.refused?.add(payer);
+            return false;
+          }
+          this.replaceEntry(i, entry);
+        }
+        changed = true;
+        return ++freed >= how.most;
+      });
+      if (changed) this.flush(from, at);
+      if (freed >= how.most) return { freed, at };
+    }
+    return { freed, at: end };
+  }
+
+  private evictShared(frame: number, places: Map<number, { space: AddressSpace; va: number }>, how: Eviction): boolean {
+    const { u32, swap } = this.phys;
+    if (how.wanted && !how.wanted(frame)) return false;
+    const lent = [...places.keys()].every((i) => (u32[i]! & (PTE_LENT | PTE_DIRTY)) === PTE_LENT);
+    const entry = lent ? 0 : swap.store(this.phys.page(frame), this.phys.payers[frame]!);
+    if (entry === 0 && !lent) return false;
+    let first = true;
+    for (const [i, { space, va }] of places) {
+      if (entry !== 0 && !first) swap.share(entry);
+      first = false;
+      space.replaceEntry(i, entry);
+      space.flush(va, va + PAGE_SIZE);
+    }
+    return true;
+  }
+  /** The page goes, and the entry says where to find it, if anywhere. */
+  private replaceEntry(index: number, entry: number): void {
+    const { u32 } = this.phys;
+    this.clearEntry(index, u32[index]!);
+    if (entry === 0) return;
+    u32[index] = entry;
+    this.count(entry, 1);
   }
 
   /** The object behind a mapping takes a page away (truncate), or wants to hear about the next store (write-back). */
@@ -1048,6 +1287,7 @@ export class AddressSpace implements UserMemory {
     ] as const;
     for (const f of fields) (child as unknown as Record<string, unknown>)[f] = this[f];
     child.exe = this.exe?.hold() ?? null;
+    child.lends = this.lends;
     child.guards = this.guards?.copy() ?? null;
     child.poisoned = this.poisoned?.copy() ?? null;
     const watchers = new Map<PageWatcher, PageWatcher | null>();
@@ -1078,11 +1318,19 @@ export class AddressSpace implements UserMemory {
         if (v.wipeOnFork) child.forgetMarks(v.start, v.end);
         if (copy.watcher && !v.wipeOnFork) for (const va of this.writeProtected?.addresses(v.start, v.end) ?? []) (child.writeProtected ??= new PageSet()).add(va);
         if (v.shared || v.wipeOnFork) continue;
-        this.eachEntry(v.start, v.end, (i, va, e) => {
+        this.eachEntry(v.start, v.end, (i, va, before) => {
           // Pages of files and zeros are found again by a fault.
-          if (e & (PTE_FILE | PTE_SHMEM | PTE_ZERO)) return;
-          const shared = (e & ~PTE_WRITE) >>> 0;
+          if (before & (PTE_FILE | PTE_SHMEM | PTE_ZERO)) return;
           const to = child.makeEntry(va);
+          // Making room for a table can move the page to swap.
+          const e = u32[i]!;
+          if (isSwapped(e)) {
+            this.phys.swap.share(e);
+            u32[to] = e;
+            child.count(e, 1);
+            return;
+          }
+          const shared = (e & ~PTE_WRITE) >>> 0;
           u32[i] = shared;
           u32[to] = shared;
           uses[shared >>> PAGE_SHIFT]!++;
@@ -1109,6 +1357,7 @@ export class AddressSpace implements UserMemory {
   }
 
   private destroy(): void {
+    this.phys.spaces.delete(this);
     for (const fn of this.onDestroy) fn();
     const { u32 } = this.phys;
     if (this.machine.activeSpace === this) {

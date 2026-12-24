@@ -1,13 +1,14 @@
 /**
  * Run programs of the Linux Test Project, each in a kernel of its own:
  *
- *   node tools/ltp.ts [-j jobs] [-o results.json] [-t seconds] [-d MB] [-b MB] [-f lists] [-v] BASE.tar BUILD INSTALLED [test ...]
+ *   node tools/ltp.ts [-j jobs] [-o results.json] [-t seconds] [-d MB] [-b MB] [-s MB] [-f lists] [-v] BASE.tar BUILD INSTALLED [test ...]
  *   node tools/ltp.ts -one test BASE.tar BUILD INSTALLED      (output as it comes)
  *
  * BASE is a root filesystem with the shared libraries the tests need (several archives with commas between), BUILD a
  * built source tree, INSTALLED the same after `make install`. Tests are names
  * from runtest/syscalls (or the lists named with -f, commas between), or all of them. With -d, /tmp is an ext4 disk of that
- * size, for the tests that want a filesystem on a device. With -b there is another disk for the tests that format one.
+ * size, for the tests that want a filesystem on a device. With -b there is another disk for the tests that format one,
+ * and with -s one for swap.
  */
 import { fork } from 'node:child_process';
 import type { ChildProcess } from 'node:child_process';
@@ -29,7 +30,7 @@ interface Result {
 }
 
 const args = process.argv.slice(2);
-const options: Record<string, string> = { j: '3', o: '', t: '60', d: '0', b: '0', f: 'syscalls' };
+const options: Record<string, string> = { j: '3', o: '', t: '60', d: '0', b: '0', s: '0', f: 'syscalls' };
 let verbose = false;
 while (args[0]?.startsWith('-')) {
   const a = args.shift()!.slice(1);
@@ -123,7 +124,9 @@ function runOne(name: string): Promise<{ code: number; output: string }> {
   }
   const big = Number(options.b) * 2 ** 20;
   if (big > 0) kernel.devices.addDisk(new MemoryDisk('vdb', big));
-  const script = `mkdir -p /tmp /dev/shm; mount --make-rshared /;${disk > 0 ? ' mount -t ext4 /dev/vda /tmp; chmod 1777 /tmp;' : ''} printf '#!/bin/sh\\necho vm-other\\n' > /usr/bin/systemd-detect-virt; chmod 755 /usr/bin/systemd-detect-virt; cd /tmp; ulimit -c 0; ip link set lo up; ${command}; exit $?`;
+  const swap = Number(options.s) * 2 ** 20;
+  if (swap > 0) kernel.devices.addDisk(new MemoryDisk('vdc', swap));
+  const script = `mkdir -p /tmp /dev/shm; mount --make-rshared /;${disk > 0 ? ' mount -t ext4 /dev/vda /tmp; chmod 1777 /tmp;' : ''}${swap > 0 ? ' mkswap /dev/vdc >/dev/null; swapon /dev/vdc;' : ''} printf '#!/bin/sh\\necho vm-other\\n' > /usr/bin/systemd-detect-virt; chmod 755 /usr/bin/systemd-detect-virt; cd /tmp; ulimit -c 0; ip link set lo up; ${command}; exit $?`;
   const env = ['PATH=/opt/ltp/testcases/bin:/usr/sbin:/usr/bin:/sbin:/bin', 'LTPROOT=/opt/ltp', 'TMPDIR=/tmp', 'HOME=/root', 'LTP_COLORIZE_OUTPUT=0', 'LTP_TIMEOUT_MUL=1', 'LTP_RUNTIME_MUL=0.05', ...(big > 0 ? ['LTP_BIG_DEV=/dev/vdb', 'LTP_BIG_DEV_FS_TYPE=ext4'] : [])];
   return new Promise((done) => {
     const end = (code: number): void => {
@@ -161,7 +164,7 @@ class Worker {
     });
   }
   private spawn(): ChildProcess {
-    const child = fork(import.meta.filename, [...(verbose ? ['-v'] : []), '-d', options.d!, '-b', options.b!, '-f', options.f!, '-serve', '1', base, build, installed], { stdio: ['ignore', 'pipe', 'pipe', 'ipc'], execArgv: ['--max-old-space-size=3000'] });
+    const child = fork(import.meta.filename, [...(verbose ? ['-v'] : []), '-d', options.d!, '-b', options.b!, '-s', options.s!, '-f', options.f!, '-serve', '1', base, build, installed], { stdio: ['ignore', 'pipe', 'pipe', 'ipc'], execArgv: ['--max-old-space-size=3000'] });
     for (const s of [child.stdout!, child.stderr!]) s.on('data', (b: Buffer) => void (this.stderr = (this.stderr + b.toString('latin1')).slice(-100000)));
     return child;
   }

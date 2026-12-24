@@ -64,6 +64,7 @@ export class MemInode extends Inode {
       this.size = 40;
     } else if (isReg(mode)) {
       this.pages = new PageCache(sb.kernel.phys, this, true);
+      this.pages.swappable = sb.swappable;
     }
   }
 
@@ -189,7 +190,7 @@ export class MemInode extends Inode {
     const pages = this.pages!;
     let more = 0;
     for (let i = Math.floor(offset / PAGE_SIZE); i <= Math.floor((offset + length - 1) / PAGE_SIZE); i++) {
-      if (pages.peek(i) === undefined) more++;
+      if (!pages.has(i)) more++;
       if (this.blank.size > 0) this.blank.delete(i);
     }
     this.recount();
@@ -198,7 +199,7 @@ export class MemInode extends Inode {
   }
   /** Settle the difference between what was announced and what is really there. */
   private recount(): void {
-    const really = this.pages?.count ?? 0;
+    const really = this.pages ? this.pages.count + this.pages.swappedCount : 0;
     this.blocks = really * 8;
     if (really === this.charged) return;
     this.sb.usedPages += really - this.charged;
@@ -221,8 +222,8 @@ export class MemInode extends Inode {
       const from = Math.ceil(offset / PAGE_SIZE);
       const to = Math.floor(end / PAGE_SIZE);
       const clear = (a: number, b: number): void => {
-        const frame = pages.peek(Math.floor(a / PAGE_SIZE));
-        if (b > a && frame !== undefined) pages.phys.page(frame).fill(0, a % PAGE_SIZE, a % PAGE_SIZE + (b - a));
+        const index = Math.floor(a / PAGE_SIZE);
+        if (b > a && pages.has(index)) pages.phys.page(pages.load(index)).fill(0, a % PAGE_SIZE, a % PAGE_SIZE + (b - a));
       };
       if (from > to) clear(offset, end);
       else {
@@ -236,23 +237,23 @@ export class MemInode extends Inode {
     if (mode & ~FALLOC_FL_KEEP_SIZE) fail(EOPNOTSUPP);
     if (this.seals & F_SEAL_GROW && end > this.size) fail(EPERM);
     let more = 0;
-    for (let i = Math.floor(offset / PAGE_SIZE); i < Math.ceil(end / PAGE_SIZE); i++) if (pages.peek(i) === undefined) more++;
+    for (let i = Math.floor(offset / PAGE_SIZE); i < Math.ceil(end / PAGE_SIZE); i++) if (!pages.has(i)) more++;
     this.recount();
     this.sb.claimPages(more);
     this.sb.usedPages -= more;
     for (let i = Math.floor(offset / PAGE_SIZE); i < Math.ceil(end / PAGE_SIZE); i++) {
-      if (pages.peek(i) === undefined) this.blank.add(i);
+      if (pages.has(i)) continue;
+      this.blank.add(i);
       pages.fresh(i);
     }
     if (!(mode & FALLOC_FL_KEEP_SIZE) && end > this.size) this.size = end;
     this.recount();
   }
   private isHole(pages: PageCache, index: number): boolean {
-    const frame = pages.peek(index);
-    if (frame === undefined) return true;
+    if (!pages.has(index)) return true;
     if (!this.blank.has(index)) return false;
     // A mapping could have written to it.
-    if (pages.phys.page(frame).every((b) => b === 0)) return true;
+    if (pages.phys.page(pages.load(index)).every((b) => b === 0)) return true;
     this.blank.delete(index);
     return false;
   }
@@ -314,6 +315,8 @@ export interface MemFsOptions {
   uid?: number;
   gid?: number;
   magic?: number;
+  /** The pages stay in memory. */
+  noSwap?: boolean;
 }
 
 export class MemFs extends SuperBlock {
@@ -321,6 +324,8 @@ export class MemFs extends SuperBlock {
   declare root: MemInode;
   private lastIno = 0;
   private readonly inodes = new Map<number, MemInode>();
+  /** Pages may go to swap. */
+  swappable: boolean;
   usedPages = 0;
   usedInodes = 0;
   maxPages: number;
@@ -340,6 +345,7 @@ export class MemFs extends SuperBlock {
     this.maxPages = options.size === undefined ? 0 : Math.ceil(options.size / PAGE_SIZE);
     this.maxInodes = options.inodes ?? 0;
     this.magic = options.magic ?? 0x01021994;
+    this.swappable = !options.noSwap;
     this.root = this.make(S_IFDIR | (options.mode ?? 0o1777), { uid: options.uid ?? 0, gid: options.gid ?? 0 });
     this.root.parentIno = this.root.ino;
     this.usedInodes = 1;
@@ -428,6 +434,7 @@ function shownOptions(o: MemFsOptions): ByteString {
   if (o.mode !== undefined && o.mode !== 0o1777) s += `,mode=${o.mode.toString(8)}`;
   if (o.uid) s += `,uid=${o.uid}`;
   if (o.gid) s += `,gid=${o.gid}`;
+  if (o.noSwap) s += ',noswap';
   return s;
 }
 
@@ -479,7 +486,9 @@ function parseMemOptions(options: ByteString, kernel: KernelServices, ids: IdCon
       case 'mpol':
       case 'inode32':
       case 'inode64':
+        break;
       case 'noswap':
+        o.noSwap = true;
         break;
       default:
         fail(EINVAL);
@@ -507,7 +516,7 @@ export class TmpFsType implements FileSystemType {
     const fs = new MemFs(this, this.kernel, {
       uid: r.task.cred.fsuid,
       gid: r.task.cred.fsgid,
-      ...(ram ? { mode: 0o755, magic: 0x858458f6 } : { size: half * PAGE_SIZE, inodes: half }),
+      ...(ram ? { mode: 0o755, magic: 0x858458f6, noSwap: true } : { size: half * PAGE_SIZE, inodes: half }),
       ...given,
     });
     fs.show(given);

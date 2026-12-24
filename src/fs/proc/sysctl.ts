@@ -321,7 +321,7 @@ function table(fs: ProcFs): Record<string, Sysctl> {
     'vm/page-cluster': kept(3),
     'vm/panic_on_oom': kept(0),
     'vm/stat_interval': kept(1),
-    'vm/swappiness': kept(60),
+    'vm/swappiness': setting('swappiness', 0, 200),
     'vm/unprivileged_userfaultfd': setting('unprivilegedUserfaultfd', 0, 1),
     'vm/user_reserve_kbytes': kept(Math.min(131072, Math.floor((kernel.phys.total * 4) / 32))),
     'vm/vfs_cache_pressure': kept(100),

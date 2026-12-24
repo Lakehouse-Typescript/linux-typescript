@@ -62,6 +62,14 @@ export class Segment extends IpcObject {
   get resident(): number {
     return this.file.inode.pages?.count ?? 0;
   }
+  get swapped(): number {
+    return this.file.inode.pages?.swappedCount ?? 0;
+  }
+  /** SHM_LOCK: the pages stay in memory. */
+  lock(on: boolean): void {
+    this.locked = on;
+    this.file.inode.pages!.swappable = !on;
+  }
 
   // ---- called by mappings
 
@@ -182,7 +190,7 @@ export function shmctl(t: Task, id: number, cmd: number, buf: number): number {
     case SHM_INFO: {
       const all = ns.shm.all();
       const sum = (f: (s: Segment) => number): number => all.reduce((n, s) => n + f(s), 0);
-      t.mem.write(buf, new StructWriter(48).u64(all.length).u64(sum((s) => s.pages)).u64(sum((s) => s.resident)).bytes);
+      t.mem.write(buf, new StructWriter(48).u64(all.length).u64(sum((s) => s.pages)).u64(sum((s) => s.resident)).u64(sum((s) => s.swapped)).bytes);
       return ns.shm.highest;
     }
     case IPC_STAT:
@@ -215,7 +223,7 @@ export function shmctl(t: Task, id: number, cmd: number, buf: number): number {
         if (cmd === SHM_LOCK && t.limit(RLIMIT_MEMLOCK) === 0) fail(EPERM);
         if (cmd === SHM_LOCK && seg.size > t.limit(RLIMIT_MEMLOCK)) fail(ENOMEM);
       }
-      seg.locked = cmd === SHM_LOCK;
+      seg.lock(cmd === SHM_LOCK);
       return 0;
     }
     default:
@@ -236,7 +244,7 @@ export function shmTable(t: Task): string {
       return (
         `${p(s.key | 0, 10)} ${p(s.id, 10)}  ${p(mode, 4)} ${p(s.size, 21)} ${p(showPid(t, s.creator), 5)} ${p(showPid(t, s.lastPid), 5)}  ${p(s.attaches, 5)} ` +
         `${p(u.showUid(s.uid), 5)} ${p(u.showGid(s.gid), 5)} ${p(u.showUid(s.cuid), 5)} ${p(u.showGid(s.cgid), 5)} ${p(s.attached, 10)} ${p(s.detached, 10)} ${p(s.changed, 10)} ` +
-        `${p(s.resident * PAGE_SIZE, 21)} ${p(0, 21)}\n`
+        `${p(s.resident * PAGE_SIZE, 21)} ${p(s.swapped * PAGE_SIZE, 21)}\n`
       );
     }).join('')
   );

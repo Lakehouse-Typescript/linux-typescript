@@ -79,6 +79,8 @@ This table names the document behind each part.
 | Partition tables | UEFI specification for GPT, the public MBR layout, sfdisk(8), BLKPG and BLKRRPART as seen on a real system |
 | Block device ioctls, loop devices, FIEMAP | loop(4), ioctl(2) pages, `Documentation/filesystems/fiemap.rst`, programs run on a real system |
 | /proc/kpagecount, kpageflags, kpagecgroup, pagemap | `Documentation/admin-guide/mm/pagemap.rst` |
+| Swap: areas, what /proc and smaps show, discarding, MADV_PAGEOUT and MADV_FREE | swapon(2), mkswap(8), madvise(2), proc(5), `Documentation/admin-guide/mm/pagemap.rst`, `Documentation/admin-guide/sysctl/vm.rst`, the kernel document "Control Group v2"; header layout, messages and error order from programs run on a real 6.18 system |
+| Which pages go when memory runs short | the clock algorithm of textbooks: pages that were used since the last round stay for one more |
 | mseal and droppable mappings | `Documentation/userspace-api/mseal.rst`, programs run on a real 6.18 system |
 
 Results that the documents leave open, mostly which error comes first, were also

@@ -40,7 +40,8 @@ function sysinfo(t: Task, out: number): number {
   const { phys } = kernel;
   const w = new StructWriter(112).u64(Math.ceil((kernel.now() + t.ns.time.boottime) / 1e9));
   for (const l of kernel.load) w.u64(Math.round(l * 65536));
-  w.u64(phys.total * PAGE_SIZE).u64(phys.free * PAGE_SIZE).u64(kernel.filesystems.shmFs.usedPages * PAGE_SIZE).u64(0).u64(0).u64(0);
+  w.u64(phys.total * PAGE_SIZE).u64(phys.free * PAGE_SIZE).u64(kernel.filesystems.shmFs.usedPages * PAGE_SIZE).u64(0);
+  w.u64(phys.swap.total * PAGE_SIZE).u64(phys.swap.free * PAGE_SIZE);
   w.u16(Math.min(65535, kernel.processes.threads)).u16(0).u32(0).u64(0).u64(0).u32(1);
   t.mem.write(out, w.bytes);
   return 0;
@@ -293,8 +294,6 @@ export const systemCalls: Table = {
   riscv_flush_icache: (_t, _start, _end, flags) => (flags & ~1 ? fail(EINVAL) : 0),
 
   acct: refuse(CAP_SYS_PACCT),
-  swapon: refuse(CAP_SYS_ADMIN),
-  swapoff: (t) => (t.capable(CAP_SYS_ADMIN) ? fail(EINVAL) : fail(EPERM)),
   init_module: (t) => (t.capable(CAP_SYS_MODULE) ? fail(ENOEXEC) : fail(EPERM)),
   finit_module: (t) => (t.capable(CAP_SYS_MODULE) ? fail(ENOEXEC) : fail(EPERM)),
   delete_module: (t, name) => {

@@ -10,6 +10,7 @@
 import type { Attachments } from './bpf/cgroup.ts';
 import type { OpenFile } from '../fs/vfs.ts';
 import { reclaim } from './cgroup-reclaim.ts';
+import type { Kinds } from './cgroup-reclaim.ts';
 import type { UserNamespace } from './cred.ts';
 import { EAGAIN, EBADF, EBUSY, EINVAL, ENODEV, ENOENT, EOPNOTSUPP, fail } from './errno.ts';
 import type { Kernel } from './kernel.ts';
@@ -167,6 +168,16 @@ export class Cgroup {
   /** Frames in use, here and below. */
   pages = 0;
   pagesPeak = 0;
+  /** Frames of files that it pays for itself. */
+  cachedPages = 0;
+  /** Pages in swap, and how many ever went there and came back. */
+  swapPages = 0;
+  swapPeak = 0;
+  swapOuts = 0;
+  swapIns = 0;
+  /** Open files that started to look for a peak of their own. */
+  readonly peakReaders = { pages: new Set<{ peak: number }>(), swapPages: new Set<{ peak: number }>() };
+  readonly swapEvents = new EventCounts(['high', 'max', 'fail']);
   readonly memoryEvents = new EventPair(['low', 'high', 'max', 'oom', 'oom_kill', 'oom_group_kill', 'sock_throttled']);
 
   readonly diskUse = new Map<number, DiskUse>();
@@ -535,17 +546,46 @@ export class Cgroup {
       g.pages += n;
       if (n < 0) continue;
       if (g.pages > g.pagesPeak) g.pagesPeak = g.pages;
+      for (const r of g.peakReaders.pages) r.peak = Math.max(r.peak, g.pages);
       if (g.pages > g.limits.max || g.pages > g.limits.high) over = true;
     }
     if (over) this.tree.burden();
+  }
+  /** One page in swap more or less. */
+  chargeSwap(n: number): void {
+    let over = false;
+    for (let g: Cgroup | null = this; g; g = g.parent) {
+      g.swapPages += n;
+      if (n < 0) continue;
+      g.swapOuts += n;
+      if (g.swapPages > g.swapPeak) g.swapPeak = g.swapPages;
+      for (const r of g.peakReaders.swapPages) r.peak = Math.max(r.peak, g.swapPages);
+      if (g.swapPages > g.limits.swapHigh) over = true;
+    }
+    if (over) this.tree.burden();
+  }
+  /** The group whose memory.swap.max leaves no room for one more page. */
+  private get swapFull(): Cgroup | null {
+    for (let g: Cgroup | null = this; g; g = g.parent) if (g.swapPages >= g.limits.swapMax) return g;
+    return null;
+  }
+  get hasSwap(): boolean {
+    return this.tree.kernel.phys.swap.open && !this.swapFull;
+  }
+  /** Whether one more page may go to swap. */
+  mayStore(): boolean {
+    const full = this.swapFull;
+    full?.swapEvents.add('max');
+    full?.swapEvents.add('fail');
+    return !full;
   }
   memoryEvent(name: string): void {
     this.memoryEvents.local.add(name);
     for (let g: Cgroup = this; g.parent; g = g.parent) g.memoryEvents.all.add(name);
   }
-  /** Give back cached file pages and what may be dropped. Returns the number of frames. */
-  shrink(pages: number): number {
-    return reclaim(this, pages);
+  /** Give memory back. Returns the number of frames. */
+  shrink(pages: number, only?: Kinds): number {
+    return reclaim(this, pages, only);
   }
   /** Over memory.max: make room, or end a process. */
   private *enforceMax(t: Task): Blocking<void> {
@@ -594,6 +634,11 @@ export class Cgroup {
     }
   }
 
+  /** The further a group is above its limit, the longer everybody in it has to wait. */
+  private *wait(t: Task, pages: number, limit: number): Blocking<void> {
+    const left = pages - limit;
+    if (left > 0) yield* t.sleep([], { deadline: this.tree.kernel.now() + Math.min(2e9, 1e6 + (left / Math.max(1, limit)) * 2e9) });
+  }
   /** Bring the groups of `t` back within their limits. The thread waits meanwhile. */
   *settle(t: Task): Blocking<void> {
     const { kernel } = this.tree;
@@ -601,11 +646,12 @@ export class Cgroup {
       if (g.pages > g.limits.max) yield* g.enforceMax(t);
       if (g.pages > g.limits.high) {
         g.memoryEvent('high');
-        const excess = g.pages - g.limits.high;
-        g.shrink(excess + 32);
-        const left = g.pages - g.limits.high;
-        // The further it is above, the longer everybody in the group has to wait.
-        if (left > 0) yield* t.sleep([], { deadline: kernel.now() + Math.min(2e9, 1e6 + (left / Math.max(1, g.limits.high)) * 2e9) });
+        g.shrink(g.pages - g.limits.high + 32);
+        yield* g.wait(t, g.pages, g.limits.high);
+      }
+      if (g.swapPages > g.limits.swapHigh) {
+        g.swapEvents.add('high');
+        yield* g.wait(t, g.swapPages, g.limits.swapHigh);
       }
       for (const due of g.diskDue.values()) {
         // Short bursts are fine.
@@ -628,6 +674,15 @@ export class CgroupTree {
     this.kernel = kernel;
     this.root = new Cgroup(this, null, '');
     kernel.phys.onCharge = (payer, n) => this.numbered[payer]!.chargePage(n);
+    kernel.phys.onCached = (payer, n) => void (this.numbered[payer]!.cachedPages += n);
+    kernel.phys.swap.accounts = {
+      admit: (payer) => this.numbered[payer]!.mayStore(),
+      refused: (payer) => this.numbered[payer]!.swapEvents.add('fail'),
+      charge: (payer, n) => this.numbered[payer]!.chargeSwap(n),
+      returned: (payer) => {
+        for (let g: Cgroup | null = this.numbered[payer]!; g; g = g.parent) g.swapIns++;
+      },
+    };
   }
   /** Groups that exist. */
   get count(): number {
@@ -642,6 +697,7 @@ export class CgroupTree {
     this.numbered.forEach((x, i) => {
       if (x === g) this.numbered[i] = heir;
     });
+    heir.cachedPages += g.cachedPages;
   }
   payerOf(id: number): Cgroup {
     return this.numbered[id]!;

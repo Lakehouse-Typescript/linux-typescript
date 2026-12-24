@@ -247,12 +247,13 @@ function* copyFileRange(t: Task, inFd: number, inOffset: number, outFd: number, 
   if (flags !== 0) return -EINVAL;
   const from = t.files.get(inFd);
   const to = t.files.get(outFd);
-  if (!from.readable || !to.writable || to.flags & O_APPEND) return -EBADF;
   if (isDir(from.inode.mode) || isDir(to.inode.mode)) return -EISDIR;
   if (!isReg(from.inode.mode) || !isReg(to.inode.mode)) return -EINVAL;
+  if (!from.readable || !to.writable || to.flags & O_APPEND) return -EBADF;
   if (!from.inode.pages || !to.inode.pages) return -EXDEV;
   if (from.inode.sb !== to.inode.sb && from.inode.sb.type !== to.inode.sb.type) return -EXDEV;
   if (to.inode.attributes & (FS_IMMUTABLE_FL | FS_APPEND_FL)) return -EPERM;
+  if (from.inode.swapping || to.inode.swapping) return -ETXTBSY;
   const a = inOffset === 0 ? from.pos : t.mem.readI64(inOffset);
   const b = outOffset === 0 ? to.pos : t.mem.readI64(outOffset);
   if (length < 0 || a < 0 || b < 0) return length < 0 ? -EOVERFLOW : -EINVAL;
@@ -438,7 +439,7 @@ function fallocate(t: Task, fd: number, mode: number, offset: number, length: nu
   if (!f.writable) fail(EBADF);
   const { inode } = f;
   if (inode.attributes & FS_IMMUTABLE_FL || (inode.attributes & FS_APPEND_FL && mode & ~FALLOC_FL_KEEP_SIZE)) fail(EPERM);
-  if (t.kernel.files.writers(inode) < 0) fail(ETXTBSY);
+  if (t.kernel.files.writers(inode) < 0 || inode.swapping) fail(ETXTBSY);
   const type = inode.mode & S_IFMT;
   if (type === S_IFIFO) fail(ESPIPE);
   if (isDir(inode.mode)) fail(EISDIR);

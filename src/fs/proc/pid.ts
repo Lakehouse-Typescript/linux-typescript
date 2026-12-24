@@ -21,6 +21,7 @@ import { toBytes } from '../../lib/bytes.ts';
 import type { ByteString } from '../../lib/bytes.ts';
 import { StructReader, StructWriter } from '../../lib/struct.ts';
 import type { AddressSpace } from '../../mm/address-space.ts';
+import { areaOf, slotOf } from '../../mm/swap.ts';
 import { PROT_EXEC, PROT_READ, PROT_WRITE } from '../../mm/vma.ts';
 import { WATCH_MINOR, WATCH_MISSING, WATCH_WRITES } from '../../mm/watch.ts';
 import type { MemoryPolicy, Vma } from '../../mm/vma.ts';
@@ -424,9 +425,13 @@ type Counters = Record<(typeof COUNTERS)[number], number>;
 
 function countPages(space: AddressSpace, v: Vma): Counters {
   const c = Object.fromEntries(COUNTERS.map((n) => [n, 0])) as Counters;
-  for (let va = v.start; va < v.end; va += PAGE_SIZE) {
-    const page = space.inspect(va);
-    if (!page) continue;
+  const { swap } = space.phys;
+  space.inspectAll(v.start, v.end, (page, swapped) => {
+    if (swapped) {
+      c.Swap += 4;
+      c.SwapPss += 4 / swap.usersOf(swapped);
+    }
+    if (!page) return;
     c.Rss += 4;
     c.Pss += 4 / Math.max(1, page.uses);
     if (page.dirty) c.Pss_Dirty += 4 / Math.max(1, page.uses);
@@ -434,7 +439,9 @@ function countPages(space: AddressSpace, v: Vma): Counters {
     else c[page.dirty ? 'Private_Dirty' : 'Private_Clean'] += 4;
     if (page.accessed) c.Referenced += 4;
     if (page.anon) c.Anonymous += 4;
-  }
+    if (page.lent) c.LazyFree += 4;
+  });
+  if (v.pages?.swappedCount) c.Swap += 4 * v.pages.swappedIn(v.objectPage(v.start), v.objectPage(v.end));
   if (v.locked) c.Locked = c.Pss;
   return c;
 }
@@ -451,14 +458,13 @@ function nodeLine(space: AddressSpace, v: Vma, reader: Task, usual: MemoryPolicy
   if (v.file) words.push(`file=${name.replace(/[ \t\\]/g, (c) => `\\${c.charCodeAt(0).toString(8).padStart(3, '0')}`)}`);
   else if (name === '[heap]' || name === '[stack]') words.push(name.slice(1, -1));
   let [pages, anon, dirty, most] = [0, 0, 0, 0];
-  for (let va = v.start; va < v.end; va += PAGE_SIZE) {
-    const page = space.inspect(va);
-    if (!page) continue;
+  space.inspectAll(v.start, v.end, (page) => {
+    if (!page) return;
     pages++;
     if (page.anon) anon++;
     if (page.dirty) dirty++;
     most = Math.max(most, page.uses);
-  }
+  });
   if (anon) words.push(`anon=${anon}`);
   if (dirty) words.push(`dirty=${dirty}`);
   if (pages !== anon && pages !== dirty) words.push(`mapped=${pages}`);
@@ -598,10 +604,12 @@ class PageMapFile extends MemoryFile {
     for (let i = 0; i < count; i++) {
       const va = (at / 8 + i) * PAGE_SIZE;
       const page = this.target.inspect(va);
+      const swapped = page ? 0 : this.target.inspectSwapped(va);
       const { zero, guarded, poisoned, writeProtected } = this.target.marks(va);
       let bits = (writeProtected ? 1n << 57n : 0n) | (guarded ? 1n << 58n : 0n);
       if (page) bits |= (1n << 63n) | (page.anon ? 0n : 1n << 61n) | (page.uses <= 1 ? 1n << 56n : 0n) | BigInt(this.showFrames ? page.frame : 0);
       else if (zero) bits |= 1n << 63n;
+      else if (swapped) bits |= (1n << 62n) | BigInt(this.showFrames ? areaOf(swapped) + slotOf(swapped) * 32 : 0);
       else if (guarded || poisoned || writeProtected) bits |= 1n << 62n;
       w.u64(bits);
     }
@@ -698,7 +706,7 @@ function status(who: Subject, reader: Task): string {
     out += pages('VmPeak', Math.max(space.peakSize, space.totalPages)) + pages('VmSize', space.totalPages) + pages('VmLck', space.lockedPages) + pages('VmPin', 0);
     out += pages('VmHWM', Math.max(space.peakRss, space.rss)) + pages('VmRSS', space.rss) + pages('RssAnon', space.rssAnon) + pages('RssFile', space.rssFile);
     out += pages('RssShmem', space.rssShared) + pages('VmData', space.dataPages) + pages('VmStk', stack) + pages('VmExe', text);
-    out += pages('VmLib', Math.max(0, code - text)) + pages('VmPTE', space.tableBytes / PAGE_SIZE) + pages('VmSwap', 0) + pages('HugetlbPages', 0);
+    out += pages('VmLib', Math.max(0, code - text)) + pages('VmPTE', space.tableBytes / PAGE_SIZE) + pages('VmSwap', space.swapped) + pages('HugetlbPages', 0);
     out += `CoreDumping:\t${p.coreDumping ? 1 : 0}\nTHP_enabled:\t${t.thpDisabled ? 0 : 1}\nuntag_mask:\t0xffffffffffffffff\n`;
   }
   out += `Threads:\t${p.tasks.size}\nSigQ:\t${p.pending.count + t.pending.count}/${t.limit(RLIMIT_SIGPENDING)}\n`;

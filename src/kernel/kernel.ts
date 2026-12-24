@@ -237,12 +237,13 @@ export class Kernel implements KernelServices, Machine, CpuHost {
   /** Overcommit policy, see /proc/sys/vm/overcommit_memory in proc(5). */
   get commitLimit(): number {
     const s = this.settings;
-    return s.overcommitKbytes > 0 ? Math.floor(s.overcommitKbytes / 4) : Math.floor((this.phys.total * s.overcommitRatio) / 100);
+    const ofMemory = s.overcommitKbytes > 0 ? Math.floor(s.overcommitKbytes / 4) : Math.floor((this.phys.total * s.overcommitRatio) / 100);
+    return ofMemory + this.phys.swap.total;
   }
   mayCommit(pages: number, _space: AddressSpace): boolean {
     const mode = this.settings.overcommitMemory;
     if (mode === 1) return true;
-    if (mode === 0) return pages <= this.phys.total;
+    if (mode === 0) return pages <= this.phys.total + this.phys.swap.total;
     return this.committed + pages <= this.commitLimit;
   }
 

@@ -9,6 +9,8 @@ export class Settings {
   /** Everybody may hold up system calls with userfaultfd(2). */
   unprivilegedUserfaultfd = 0;
   overcommitKbytes = 0;
+  /** With 0, pages only go to swap when there is no other way. */
+  swappiness = 60;
   maxMapCount = 65530;
   mmapMinAddr = 65536;
   randomizeVaSpace = 2;

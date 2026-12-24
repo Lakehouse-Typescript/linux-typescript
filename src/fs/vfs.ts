@@ -129,6 +129,8 @@ export interface Inode {
   generation: number;
   /** Cached content of a regular file. */
   pages: PageCache | null;
+  /** In use by swapon(2): the content belongs to the kernel, and the name stays. */
+  swapping: boolean;
 }
 
 /** What name_to_handle_at(2) calls a file by, whatever its names are. */
@@ -165,6 +167,7 @@ export abstract class Inode {
     this.attributes = 0;
     this.generation = 0;
     this.pages = null;
+    this.swapping = false;
   }
 
   /** st_dev */

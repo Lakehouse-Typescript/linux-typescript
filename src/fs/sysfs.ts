@@ -279,6 +279,7 @@ export class SysFs extends VirtualFs {
     });
     attributes(this.sub(root, 'kernel', 'cgroup'), { delegate: DELEGATED.join('\n'), features: 'nsdelegate\nfavordynmods\nmemory_localevents\nmemory_recursiveprot\n' });
     attributes(this.sub(root, 'kernel', 'mm', 'transparent_hugepage'), { enabled: 'always madvise [never]', defrag: 'always defer defer+madvise madvise [never]', shmem_enabled: 'always within_size advise [never] deny force', hpage_pmd_size: 2097152 });
+    attributes(this.sub(root, 'kernel', 'mm', 'swap'), { vma_ra_enabled: 'true' });
     for (const name of ['debug', 'security', 'tracing', 'config']) this.sub(root, 'kernel', name);
   }
 }

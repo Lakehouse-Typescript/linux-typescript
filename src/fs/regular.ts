@@ -1,7 +1,7 @@
 /** Open regular files, directories and O_PATH handles. */
 import { PAGE_SIZE } from '../cpu/layout.ts';
 import type { TaskContext } from '../kernel/context.ts';
-import { EBADF, EFBIG, EINVAL, EISDIR, ENXIO, Errno, fail } from '../kernel/errno.ts';
+import { EBADF, EFBIG, EINVAL, EISDIR, ENXIO, Errno, ETXTBSY, fail } from '../kernel/errno.ts';
 import type { IoBuf } from '../kernel/iobuf.ts';
 import { RLIMIT_FSIZE } from '../kernel/limits.ts';
 import { SIGXFSZ } from '../kernel/signals.ts';
@@ -49,7 +49,7 @@ export function readPages(inode: Inode, buf: IoBuf, at: number): number {
     const within = pos % PAGE_SIZE;
     const index = Math.floor(pos / PAGE_SIZE);
     // A hole in a file that lives in memory stays one.
-    const hole = cache.permanent && cache.peek(index) === undefined;
+    const hole = cache.permanent && !cache.has(index);
     let got: number;
     let frame = -1;
     try {
@@ -85,7 +85,7 @@ export function writePages(inode: Inode, buf: IoBuf, at: number): number {
     try {
       inode.prepareWrite(pos, n);
       const whole = within === 0 && (n === PAGE_SIZE || pos + n >= inode.size);
-      const known = cache.peek(index) !== undefined;
+      const known = cache.has(index);
       const frame = whole || index * PAGE_SIZE >= inode.size ? cache.fresh(index) : cache.load(index);
       phys.get(frame);
       try {
@@ -155,6 +155,7 @@ export class RegularFile extends OpenFile {
 
   override write(task: TaskContext, buf: IoBuf, at: number): Maybe<number> {
     const { inode } = this;
+    if (inode.swapping) fail(ETXTBSY);
     if (this.flags & O_APPEND) at = inode.size;
     if (this.flags & O_DIRECT) this.checkDirect(buf, at);
     if (buf.left === 0) return 0;

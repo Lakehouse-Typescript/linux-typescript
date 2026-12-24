@@ -13,7 +13,7 @@ import type { MemoryPolicy, Vma } from '../../mm/vma.ts';
 import type { Segment } from '../ipc/shm.ts';
 import { CAP_IPC_LOCK, CAP_SYS_ADMIN, CAP_SYS_NICE, CAP_SYS_RAWIO } from '../cred.ts';
 import {
-  E2BIG, EACCES, EAGAIN, EBADF, EBUSY, EEXIST, EFAULT, EIDRM, EINVAL, ENODEV, ENOMEM, EOPNOTSUPP, EOVERFLOW, EPERM, Errno, ESRCH, fail,
+  E2BIG, EACCES, EAGAIN, EBADF, EBUSY, EEXIST, EFAULT, EIDRM, EINVAL, ENODEV, ENOMEM, EOPNOTSUPP, EOVERFLOW, EPERM, Errno, ESRCH, ETXTBSY, fail,
 } from '../errno.ts';
 import { RLIMIT_AS, RLIMIT_DATA, RLIMIT_MEMLOCK } from '../limits.ts';
 import { READ_IMPLIES_EXEC } from '../exec.ts';
@@ -92,6 +92,7 @@ function mmap(t: Task, addr: number, length: number, prot: number, flags: number
       maxProt &= ~PROT_WRITE;
     }
     if (shared && prot & PROT_WRITE && file.inode.attributes & FS_APPEND_FL) fail(EACCES);
+    if (shared && prot & PROT_WRITE && file.inode.swapping) fail(ETXTBSY);
     if (file.path && file.path.mount.flags & MS_NOEXEC) {
       if (prot & PROT_EXEC) fail(EPERM);
       maxProt &= ~PROT_EXEC;
@@ -375,7 +376,7 @@ function adviseOne(t: Task, space: AddressSpace, v: Vma, from: number, to: numbe
       if (v.pages && !v.pages.permanent) {
         const last = Math.ceil(v.pages.inode.size / PAGE_SIZE);
         for (let p = v.objectPage(from); p < Math.min(last, v.objectPage(to)); p++) v.pages.load(p);
-      }
+      } else space.expectSwapped(from, to);
       return;
     case MADV.DONTNEED:
     case MADV.DONTNEED_LOCKED:
@@ -385,9 +386,7 @@ function adviseOne(t: Task, space: AddressSpace, v: Vma, from: number, to: numbe
       return;
     case MADV.FREE:
       if (v.pages || v.locked) fail(EINVAL);
-      // The pages may go at any time, so they may go now.
-      space.discard(from, to);
-      return;
+      return space.lend(from, to);
     case MADV.REMOVE: {
       if (v.locked || !v.pages || !v.shared) return fail(EINVAL);
       if (!(v.maxProt & PROT_WRITE)) fail(EACCES);
@@ -417,12 +416,15 @@ function adviseOne(t: Task, space: AddressSpace, v: Vma, from: number, to: numbe
       if (v.droppable) fail(EINVAL);
       return change((m) => (m.wipeOnFork = false));
     case MADV.COLD:
+      if (v.locked) fail(EINVAL);
+      return space.cool(from, to);
     case MADV.PAGEOUT:
       if (v.locked) fail(EINVAL);
-      if (advice === MADV.PAGEOUT && v.pages && !v.pages.permanent && permitted(t, v.pages.inode, MAY_WRITE, v.file ? ownerOfFile(v.file) : undefined)) {
+      if (v.pages) {
+        if (!permitted(t, v.pages.inode, MAY_WRITE, v.file ? ownerOfFile(v.file) : undefined)) return;
         v.pages.writeOut(v.objectPage(from), v.objectPage(to));
-        space.discard(from, to);
       }
+      t.kernel.phys.evictor.takeFrom(space, from, to);
       return;
     case MADV.GUARD_INSTALL:
       if (v.locked) fail(EINVAL);

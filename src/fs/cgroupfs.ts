@@ -5,6 +5,7 @@ import type { TaskContext } from '../kernel/context.ts';
 import type { Cred } from '../kernel/cred.ts';
 import { EACCES, EAGAIN, EEXIST, EINVAL, ENODATA, ENODEV, ENOENT, EOPNOTSUPP, EPERM, ERANGE, ESRCH, fail } from '../kernel/errno.ts';
 import type { IoBuf } from '../kernel/iobuf.ts';
+import type { Kinds } from '../kernel/cgroup-reclaim.ts';
 import type { Kernel } from '../kernel/kernel.ts';
 import { niceWeight } from '../kernel/scheduler.ts';
 import type { Task } from '../kernel/task.ts';
@@ -95,6 +96,15 @@ const memoryLimit = (key: 'min' | 'low' | 'high' | 'max' | 'swapMax' | 'swapHigh
     }
   },
 });
+/** The most there ever was, or since the last write to the same open file. */
+const peak = (now: 'pages' | 'swapPages', most: 'pagesPeak' | 'swapPeak'): Spec => ({
+  belowRoot: true,
+  read: (g, _t, file) => `${(g.peakReaders[now].has(file) ? file.peak : g[most]) * PAGE}\n`,
+  write: (g, _text, _t, file) => {
+    file.peak = g[now];
+    g.peakReaders[now].add(file);
+  },
+});
 const events = (which: 'memoryEvents' | 'pidEvents', local: boolean): Spec => ({
   belowRoot: true,
   read: (g) => String(local ? g[which].local : g[which].all),
@@ -117,6 +127,7 @@ function memoryStat(g: Cgroup): string {
   let dirty = 0;
   let mapped = 0;
   for (const cache of phys.caches) {
+    if (![...cache.payers.keys()].some((p) => g.tree.payerOf(p).isBelow(g))) continue;
     for (const i of cache.indexes()) {
       const frame = cache.peek(i)!;
       const payer = phys.payers[frame]!;
@@ -136,7 +147,7 @@ function memoryStat(g: Cgroup): string {
   ];
   const plain = ['workingset_refault_anon', 'workingset_refault_file', 'workingset_activate_anon', 'workingset_activate_file', 'workingset_restore_anon', 'workingset_restore_file', 'workingset_nodereclaim',
     'pgscan', 'pgsteal', 'pgfault', 'pgmajfault', 'pgrefill', 'pgactivate', 'pgdeactivate', 'pglazyfree', 'pglazyfreed', 'thp_fault_alloc', 'thp_collapse_alloc'];
-  return rows.map(([n, v]) => `${n} ${v * PAGE}\n`).join('') + plain.map((n) => `${n} 0\n`).join('');
+  return rows.map(([n, v]) => `${n} ${v * PAGE}\n`).join('') + `pswpin ${g.swapIns}\npswpout ${g.swapOuts}\n` + plain.map((n) => `${n} 0\n`).join('');
 }
 
 const CORE: Record<string, Spec> = {
@@ -274,14 +285,7 @@ const CONTROLLED: Record<Controller, Record<string, Spec>> = {
   },
   memory: {
     'memory.current': { belowRoot: true, read: (g) => `${g.pages * PAGE}\n` },
-    'memory.peak': {
-      belowRoot: true,
-      read: (g, _t, file) => {
-        if (file.peakFrom !== null) file.peakFrom = Math.max(file.peakFrom, g.pages);
-        return `${(file.peakFrom ?? g.pagesPeak) * PAGE}\n`;
-      },
-      write: (g, _text, _t, file) => void (file.peakFrom = g.pages),
-    },
+    'memory.peak': peak('pages', 'pagesPeak'),
     'memory.min': memoryLimit('min'),
     'memory.low': memoryLimit('low'),
     'memory.high': memoryLimit('high'),
@@ -290,20 +294,25 @@ const CONTROLLED: Record<Controller, Record<string, Spec>> = {
       mode: 0o200,
       write: (g, text) => {
         const words = text.trim().split(/\s+/);
-        for (const w of words.slice(1)) if (!/^swappiness=(\d+|max)$/.test(w)) fail(EINVAL);
         const n = pagesOf(words[0] ?? '');
-        if (g.shrink(n) < n) fail(EAGAIN);
+        let only: Kinds;
+        for (const w of words.slice(1)) {
+          const swappiness = /^swappiness=(\d+|max)$/.exec(w)?.[1] ?? fail(EINVAL);
+          if (Number(swappiness) > 200) fail(EINVAL);
+          only = swappiness === 'max' ? 'swapped' : Number(swappiness) === 0 ? 'dropped' : undefined;
+        }
+        if (g.shrink(n, only) < n) fail(EAGAIN);
       },
     },
     'memory.oom.group': { belowRoot: true, read: (g) => `${g.limits.oomGroup ? 1 : 0}\n`, write: (g, text) => void (g.limits.oomGroup = flag(text)) },
     'memory.events': events('memoryEvents', false),
     'memory.events.local': events('memoryEvents', true),
     'memory.stat': { read: memoryStat },
-    'memory.swap.current': { belowRoot: true, read: () => '0\n' },
-    'memory.swap.peak': { belowRoot: true, read: () => '0\n', write: () => {} },
+    'memory.swap.current': { belowRoot: true, read: (g) => `${g.swapPages * PAGE}\n` },
+    'memory.swap.peak': peak('swapPages', 'swapPeak'),
     'memory.swap.high': memoryLimit('swapHigh'),
     'memory.swap.max': memoryLimit('swapMax'),
-    'memory.swap.events': { belowRoot: true, read: () => 'high 0\nmax 0\nfail 0\n' },
+    'memory.swap.events': { belowRoot: true, read: (g) => String(g.swapEvents), watch: (g) => g.swapEvents },
   },
   pids: {
     'pids.max': { belowRoot: true, read: (g) => showMax(g.limits.pids), write: (g, text) => void (g.limits.pids = countOrMax(text)) },
@@ -371,8 +380,9 @@ class CgroupFile extends TextFile {
   readonly fs: CgroupFs;
   /** Who opened it decides what may be moved, no matter who writes later. */
   readonly opener: Cred;
-  /** memory.peak starts over for one open file. */
-  peakFrom: number | null = null;
+  /** Since the last write to a file like memory.peak. */
+  peak = 0;
+  private readonly group: Cgroup;
   constructor(inode: CgroupFileInode, path: Path, flags: number) {
     const { group, spec } = inode;
     const { read, write } = spec;
@@ -389,6 +399,11 @@ class CgroupFile extends TextFile {
     super(inode, path, flags, text);
     this.fs = inode.sb;
     this.opener = this.fs.caller.cred;
+    this.group = group;
+  }
+  protected override release(): void {
+    for (const readers of Object.values(this.group.peakReaders)) readers.delete(this);
+    super.release();
   }
   override write(task: TaskContext, buf: IoBuf, at: number): Maybe<number> {
     return buf.left === 0 ? 0 : super.write(task, buf, at);

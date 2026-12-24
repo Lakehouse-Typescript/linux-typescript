@@ -1,5 +1,6 @@
 import { PAGE_SHIFT, PAGE_SIZE } from '../cpu/layout.ts';
 import type { PhysMem } from '../mm/phys.ts';
+import { areaOf } from '../mm/swap.ts';
 import type { Inode } from './vfs.ts';
 
 /** Someone who mapped pages of a file into an address space and has to let go when the file shrinks. */
@@ -20,6 +21,13 @@ export class PageCache {
   readonly users = new Set<PageUser>();
   /** True for filesystems without storage behind them: pages are never dropped or written out. */
   readonly permanent: boolean;
+  /** Such pages may go to swap instead. */
+  swappable = false;
+  /** Control groups that pay for pages in memory, and how many. */
+  readonly payers = new Map<number, number>();
+  private hand: Iterator<[index: number, frame: number]> | null = null;
+  /** Pages in swap by index, as entries of a page table. */
+  private away: Map<number, number> | null = null;
 
   constructor(phys: PhysMem, inode: Inode, permanent = false) {
     this.phys = phys;
@@ -27,8 +35,12 @@ export class PageCache {
     this.permanent = permanent;
   }
 
+  /** Pages in memory. */
   get count(): number {
     return this.frames.size;
+  }
+  get swappedCount(): number {
+    return this.away?.size ?? 0;
   }
   get dirtyCount(): number {
     return this.dirtyPages.size;
@@ -41,12 +53,36 @@ export class PageCache {
   peek(index: number): number | undefined {
     return this.frames.get(index);
   }
+  /** How many pages of a range are in swap. */
+  swappedIn(from: number, to: number): number {
+    let n = 0;
+    if (this.away) for (const i of this.away.keys()) if (i >= from && i < to) n++;
+    return n;
+  }
+  /** Whether a page has content, in memory or in swap. */
+  has(index: number): boolean {
+    return this.frames.has(index) || this.isSwapped(index);
+  }
+  isSwapped(index: number): boolean {
+    return this.away !== null && this.away.has(index);
+  }
 
   private add(index: number, frame: number): void {
     if (this.frames.size === 0) this.phys.caches.add(this);
     this.frames.set(index, frame);
+    this.pay(frame, 1);
   }
+  private pay(frame: number, by: number): void {
+    const payer = this.phys.payers[frame]!;
+    if (payer === 0) return;
+    const n = (this.payers.get(payer) ?? 0) + by;
+    if (n === 0) this.payers.delete(payer);
+    else this.payers.set(payer, n);
+    if (!this.permanent) this.phys.onCached!(payer, by);
+  }
+  /** Comes before the frame is given back. */
   private remove(index: number): void {
+    this.pay(this.frames.get(index)!, -1);
     this.frames.delete(index);
     if (this.frames.size === 0) this.phys.caches.delete(this);
   }
@@ -55,6 +91,7 @@ export class PageCache {
   load(index: number): number {
     const have = this.frames.get(index);
     if (have !== undefined) return have;
+    if (this.isSwapped(index)) return this.comeBack(index);
     const frame = this.phys.alloc(false);
     try {
       this.inode.readPage(index, this.phys.page(frame));
@@ -70,9 +107,39 @@ export class PageCache {
   fresh(index: number): number {
     const have = this.frames.get(index);
     if (have !== undefined) return have;
+    if (this.isSwapped(index)) return this.comeBack(index);
     const frame = this.phys.alloc(true);
     this.add(index, frame);
     return frame;
+  }
+
+  private comeBack(index: number): number {
+    const { swap } = this.phys;
+    const entry = this.away!.get(index)!;
+    const frame = this.phys.alloc(false, swap.payerOf(entry));
+    try {
+      swap.read(entry, this.phys.page(frame));
+    } catch (e) {
+      this.phys.put(frame);
+      throw e;
+    }
+    this.forgetSwapped(index, entry);
+    this.add(index, frame);
+    return frame;
+  }
+  private forgetSwapped(index: number, entry: number): void {
+    const { swap } = this.phys;
+    this.away!.delete(index);
+    if (this.away!.size === 0) swap.caches.delete(this);
+    swap.release(entry);
+  }
+  /** Read back what is in swap of a range. */
+  expectSwapped(from: number, to: number): void {
+    for (const index of [...(this.away?.keys() ?? [])]) if (index >= from && index < to) this.comeBack(index);
+  }
+  /** Read back what is in one area of swap. */
+  returnFrom(area: number): void {
+    for (const [index, entry] of [...(this.away ?? [])]) if (areaOf(entry) === area) this.comeBack(index);
   }
 
   markDirty(index: number): void {
@@ -113,6 +180,7 @@ export class PageCache {
     } else {
       for (const [i, frame] of [...this.frames]) if (i >= from && i < to) forget(i, frame);
     }
+    for (const [i, entry] of [...(this.away ?? [])]) if (i >= from && i < to) this.forgetSwapped(i, entry);
   }
 
   /** The file now ends at `size`: drop pages behind it and clear the rest of the last one. */
@@ -121,6 +189,7 @@ export class PageCache {
     this.drop(keep);
     const within = size % PAGE_SIZE;
     if (within !== 0) {
+      if (this.isSwapped(keep - 1)) this.comeBack(keep - 1);
       const frame = this.frames.get(keep - 1);
       if (frame !== undefined) this.phys.u8.fill(0, (frame << PAGE_SHIFT) + within, (frame + 1) * PAGE_SIZE);
     }
@@ -128,17 +197,39 @@ export class PageCache {
 
   /** Give back clean pages in [from, to) that nobody maps. Returns how many frames were freed. */
   shrink(limit: number, from = 0, to = Infinity, only?: (frame: number) => boolean): number {
-    if (this.permanent) return 0;
+    return this.permanent ? 0 : this.leave(limit, from, to, only);
+  }
+  /** The same for files in memory: their pages go to swap. */
+  swapOut(limit: number, only?: (frame: number) => boolean): number {
+    return this.swappable ? this.leave(limit, 0, Infinity, only) : 0;
+  }
+  /** Goes on where it stopped the last time, so that pages that have to stay are not looked at again and again. */
+  private leave(limit: number, from: number, to: number, only?: (frame: number) => boolean): number {
+    const { uses } = this.phys;
     let freed = 0;
-    for (const [i, frame] of this.frames) {
-      if (freed >= limit) break;
-      if (i < from || i >= to) continue;
-      if (this.phys.uses[frame] !== 1 || this.dirtyPages.has(i)) continue;
-      if (only && !only(frame)) continue;
-      this.remove(i);
-      this.phys.put(frame);
-      freed++;
+    for (let left = this.frames.size; left > 0 && freed < limit; left--) {
+      let next = (this.hand ??= this.frames.entries()).next();
+      if (next.done) next = (this.hand = this.frames.entries()).next();
+      if (next.done) break;
+      const [i, frame] = next.value;
+      if (uses[frame] === 1 && i >= from && i < to && this.giveUp(i, only)) freed++;
     }
     return freed;
+  }
+  /** Let go of a page if nobody maps it and nothing is lost. Returns whether its frame is free now. */
+  giveUp(index: number, only?: (frame: number) => boolean): boolean {
+    const { phys } = this;
+    const frame = this.frames.get(index);
+    if (frame === undefined || phys.uses[frame] !== 1 || this.dirtyPages.has(index) || (this.permanent && !this.swappable)) return false;
+    if (only && !only(frame)) return false;
+    if (this.permanent) {
+      const entry = phys.swap.store(phys.page(frame), phys.payers[frame]!);
+      if (entry === 0) return false;
+      (this.away ??= new Map()).set(index, entry);
+      phys.swap.caches.add(this);
+    }
+    this.remove(index);
+    phys.put(frame);
+    return true;
   }
 }

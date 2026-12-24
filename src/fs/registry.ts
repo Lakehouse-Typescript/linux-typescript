@@ -1,6 +1,6 @@
 /** All filesystems of the machine: types, mounted instances, and what they share. */
 import { PAGE_SIZE } from '../cpu/layout.ts';
-import { reclaimAny } from '../kernel/cgroup-reclaim.ts';
+import { reclaimAny, takeIdle } from '../kernel/cgroup-reclaim.ts';
 import { CAP_SYS_ADMIN } from '../kernel/cred.ts';
 import type { UserNamespace } from '../kernel/cred.ts';
 import { EACCES, EBUSY, EINVAL, ENODEV, ENOENT, ENOTBLK, EPERM, Errno, fail } from '../kernel/errno.ts';
@@ -315,30 +315,38 @@ export class FileSystems implements Keeper {
 
   /** Frames ran out: give up what can be read again. */
   private reclaim(): boolean {
-    const { phys } = this.kernel;
+    const { kernel } = this;
+    const { phys, cgroups } = kernel;
     const enough = 512;
-    const free = (wanted?: (frame: number) => boolean): number => {
+    // With fewer than this we would be back in a moment.
+    const few = 64;
+    const cached = (wanted?: (frame: number) => boolean): number => {
       let n = 0;
       for (const c of [...phys.caches]) if (n < enough) n += c.shrink(enough - n, 0, Infinity, wanted);
       for (const v of [...phys.droppable]) if (n < enough) n += v.space.dropPages(v, enough - n, wanted);
       return n;
     };
-    const shrink = (): number => reclaimAny(this.kernel.cgroups, free);
-    let freed = shrink();
-    if (freed === 0) {
-      let wrote = false;
-      for (const c of [...phys.caches]) {
-        if (c.dirtyCount === 0) continue;
-        try {
-          c.writeOut();
-          wrote = true;
-        } catch (e) {
-          if (!(e instanceof Errno)) throw e;
-        }
-      }
-      if (wrote) freed = shrink();
-    }
+    const written = (): number => (this.writeChanged() ? reclaimAny(cgroups, cached) : 0);
+    let freed = reclaimAny(cgroups, cached);
+    if (freed < few) freed += written();
+    if (freed < few) freed += reclaimAny(cgroups, (wanted) => takeIdle(kernel, { most: enough, wanted }));
+    // Changed pages that nobody maps any more.
+    if (freed === 0) freed = written();
     return freed > 0;
+  }
+  /** Hand all changed pages to their filesystems. False when there were none. */
+  private writeChanged(): boolean {
+    let wrote = false;
+    for (const c of [...this.kernel.phys.caches]) {
+      if (c.dirtyCount === 0) continue;
+      try {
+        c.writeOut();
+        wrote = true;
+      } catch (e) {
+        if (!(e instanceof Errno)) throw e;
+      }
+    }
+    return wrote;
   }
   /** /proc/sys/vm/drop_caches */
   dropCaches(pages: boolean, names: boolean): void {

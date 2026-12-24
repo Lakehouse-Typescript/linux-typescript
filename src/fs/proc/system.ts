@@ -8,13 +8,14 @@ import { RELEASE, takeRecords, VERSION } from '../../kernel/sys/system.ts';
 import type { Task } from '../../kernel/task.ts';
 import { POLLIN, POLLRDNORM } from '../../kernel/wait.ts';
 import type { Maybe, WaitQueue } from '../../kernel/wait.ts';
-import { devMajor, devMinor, OpenFile } from '../vfs.ts';
+import { devMajor, devMinor, isReg, OpenFile } from '../vfs.ts';
 import type { Path } from '../vfs.ts';
 import { TextInode, VirtualInode } from '../virtual.ts';
 import type { TextSpec, VirtualDir } from '../virtual.ts';
-import { kiloLine, ticks } from './format.ts';
+import { escapeName, kiloLine, ticks } from './format.ts';
 import { frameFiles } from './frames.ts';
 import type { ProcFs } from './index.ts';
+import { describeFile } from './pid.ts';
 
 const EXTENSIONS = 'rv64imafdc_zicntr_zicond_zicsr_zifencei_zihpm_zaamo_zalrsc_zca_zcd_zba_zbb_zbs';
 
@@ -36,13 +37,13 @@ export function memoryUse(kernel: Kernel): Record<'cached' | 'shared' | 'dirty' 
 }
 
 function meminfo(kernel: Kernel): string {
-  const { total, free } = kernel.phys;
+  const { total, free, swap } = kernel.phys;
   const use = memoryUse(kernel);
   const inFiles = use.cached - use.shared;
   const rows: [string, number][] = [
     ['MemTotal', total], ['MemFree', free], ['MemAvailable', free + inFiles - use.dirty], ['Buffers', 0], ['Cached', use.cached], ['SwapCached', 0],
     ['Active', inFiles], ['Inactive', use.anon + use.shared], ['Active(anon)', 0], ['Inactive(anon)', use.anon + use.shared], ['Active(file)', inFiles],
-    ['Inactive(file)', 0], ['Unevictable', use.locked], ['Mlocked', use.locked], ['SwapTotal', 0], ['SwapFree', 0], ['Dirty', use.dirty], ['Writeback', 0],
+    ['Inactive(file)', 0], ['Unevictable', use.locked], ['Mlocked', use.locked], ['SwapTotal', swap.total], ['SwapFree', swap.free], ['Dirty', use.dirty], ['Writeback', 0],
     ['AnonPages', use.anon], ['Mapped', use.mapped], ['Shmem', use.shared], ['KReclaimable', 0], ['Slab', 0], ['SReclaimable', 0], ['SUnreclaim', 0],
     ['KernelStack', 0], ['PageTables', use.tables], ['SecPageTables', 0], ['NFS_Unstable', 0], ['Bounce', 0], ['WritebackTmp', 0],
     ['CommitLimit', kernel.commitLimit], ['Committed_AS', kernel.committed], ['VmallocTotal', 2 ** 24], ['VmallocUsed', 0], ['VmallocChunk', 0], ['Percpu', 0],
@@ -69,6 +70,7 @@ function stat(kernel: Kernel): string {
 
 function vmstat(kernel: Kernel): string {
   const use = memoryUse(kernel);
+  const { swap } = kernel.phys;
   let minor = 0;
   let major = 0;
   for (const p of kernel.processes.all()) {
@@ -79,10 +81,22 @@ function vmstat(kernel: Kernel): string {
   const rows: Record<string, number> = {
     nr_free_pages: kernel.phys.free, nr_inactive_anon: use.anon, nr_active_anon: 0, nr_inactive_file: 0, nr_active_file: use.cached - use.shared, nr_unevictable: use.locked,
     nr_mlock: use.locked, nr_anon_pages: use.anon, nr_mapped: use.mapped, nr_file_pages: use.cached, nr_dirty: use.dirty, nr_writeback: 0, nr_shmem: use.shared,
-    nr_page_table_pages: use.tables, nr_dirtied: 0, nr_written: 0, pgpgin: 0, pgpgout: 0, pswpin: 0, pswpout: 0, pgfault: minor + major, pgmajfault: major,
+    nr_page_table_pages: use.tables, nr_dirtied: 0, nr_written: 0, pgpgin: 0, pgpgout: 0, pswpin: swap.pagesIn, pswpout: swap.pagesOut, pgfault: minor + major, pgmajfault: major,
     pgsteal_kswapd: 0, pgsteal_direct: 0, pgscan_kswapd: 0, pgscan_direct: 0, oom_kill: 0, swap_ra: 0, swap_ra_hit: 0,
   };
   return Object.entries(rows).map(([n, v]) => `${n} ${Math.floor(v)}\n`).join('');
+}
+
+function swaps(kernel: Kernel, reader: Task): string {
+  // Numbers with less than eight digits take two stops to the next column.
+  const column = (n: number): string => `${n}\t${n < 1e7 ? '\t' : ''}`;
+  let out = 'Filename\t\t\t\tType\t\tSize\t\tUsed\t\tPriority\n';
+  for (const a of kernel.phys.swap.areas) {
+    if (!a) continue;
+    const type = isReg(a.file.inode.mode) ? 'file\t' : 'partition';
+    out += `${escapeName(describeFile(a.file, reader.fs.root)).padEnd(39)} ${type}\t${column(a.size * 4)}${column(a.used * 4)}${a.priority}\n`;
+  }
+  return out;
 }
 
 /** /proc/kmsg takes the records away that it gives. */
@@ -172,7 +186,7 @@ export function fillRoot(fs: ProcFs, root: VirtualDir): void {
       `${String(devMajor(d.dev)).padStart(4)} ${String(devMinor(d.dev)).padStart(8)} ${String(d.size / 1024).padStart(10)} ${d.name}\n`).join(''));
   file('softirqs', () => '                    CPU0       \n');
   file('stat', () => stat(kernel));
-  file('swaps', () => 'Filename\t\t\t\tType\t\tSize\t\tUsed\t\tPriority\n');
+  file('swaps', (t) => swaps(kernel, t));
   root.add('sysrq-trigger', new TextInode(fs, 0o200, { write: (_t, v) => sysrq(kernel, v) }));
   file('uptime', (t) => `${two(kernel.now() + t.ns.time.boottime)} ${two(kernel.idleTime)}\n`);
   file('version', () => `Linux version ${RELEASE} (linux-typescript) ${VERSION}\n`);

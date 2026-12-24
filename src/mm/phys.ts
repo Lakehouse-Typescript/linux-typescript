@@ -1,6 +1,9 @@
 import { ENOMEM, fail } from '../kernel/errno.ts';
 import type { PageCache } from '../fs/pagecache.ts';
 import { PAGE_SHIFT, PAGE_SIZE } from '../cpu/layout.ts';
+import type { AddressSpace } from './address-space.ts';
+import { Evictor } from './evictor.ts';
+import { SwapSpace } from './swap.ts';
 import type { Vma } from './vma.ts';
 
 /** What the CPU gets on top of the machine's memory. It is address space until code runs. */
@@ -11,6 +14,8 @@ const MAX_MEGABYTES = 4096;
  * The machine's memory, handed out in 4 KiB frames with a use count each.
  * It is one WebAssembly memory of fixed size, so the views below never go stale.
  */
+const RESERVE = 32;
+
 export class PhysMem {
   readonly memory: WebAssembly.Memory;
   readonly u8: Uint8Array;
@@ -28,10 +33,19 @@ export class PhysMem {
   /** Who pays for frames that are taken from now on. */
   payer = 0;
   onCharge: ((payer: number, frames: number) => void) | null = null;
+  /** The same for frames with content of files, which are a part of the others. */
+  onCached: ((payer: number, frames: number) => void) | null = null;
   private readonly freeList: Uint32Array;
   private freeCount = 0;
   /** All page caches that hold frames, oldest first. */
   readonly caches = new Set<PageCache>();
+  /** All programs' memory, also that of programs on their way in or out. */
+  readonly spaces = new Set<AddressSpace>();
+  /** Where pages go when there is no room for them here. */
+  readonly swap = new SwapSpace();
+  readonly evictor = new Evictor(this);
+  /** Frames that only whoever makes room may take: writing pages out needs some memory, too. */
+  private reserve = RESERVE;
   /** Mappings whose content may be thrown away. */
   readonly droppable = new Set<Vma>();
   /** Asked to release memory when frames run out. Returns true if it freed something. */
@@ -68,16 +82,26 @@ export class PhysMem {
   }
 
   /** A frame with one user. Zeroed unless the caller overwrites all of it anyway. */
-  alloc(zeroed = true): number {
-    while (this.freeCount === 0) if (!this.reclaim?.()) fail(ENOMEM);
+  alloc(zeroed = true, payer = this.payer): number {
+    while (this.freeCount <= this.reserve) if (!this.makeRoom()) fail(ENOMEM);
     const frame = this.freeList[--this.freeCount]!;
     this.uses[frame] = 1;
-    if (this.payer !== 0) {
-      this.payers[frame] = this.payer;
-      this.onCharge!(this.payer, 1);
+    if (payer !== 0) {
+      this.payers[frame] = payer;
+      this.onCharge!(payer, 1);
     }
     if (zeroed) this.u8.fill(0, frame << PAGE_SHIFT, (frame << PAGE_SHIFT) + PAGE_SIZE);
     return frame;
+  }
+
+  private makeRoom(): boolean {
+    if (!this.reclaim || this.reserve === 0) return false;
+    this.reserve = 0;
+    try {
+      return this.reclaim();
+    } finally {
+      this.reserve = RESERVE;
+    }
   }
 
   get(frame: number): void {

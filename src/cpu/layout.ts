@@ -107,6 +107,7 @@ export const PTE_SOFT0 = 1 << 6;
 export const PTE_SOFT1 = 1 << 7;
 export const PTE_SOFT2 = 1 << 8;
 export const PTE_SOFT3 = 1 << 9;
+export const PTE_SOFT4 = 1 << 10;
 
 export const ACCESS_READ = 1;
 export const ACCESS_WRITE = 2;
