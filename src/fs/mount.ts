@@ -3,6 +3,7 @@
  * documentation.
  */
 import type { UserNamespace } from '../kernel/cred.ts';
+import { POLLERR, POLLPRI, WaitQueue } from '../kernel/wait.ts';
 import { EBUSY, EINVAL, ELOOP, ENOENT, ENOSPC, ENOTDIR, fail } from '../kernel/errno.ts';
 import { DentryNode } from './dentry.ts';
 import { isDir } from './vfs.ts';
@@ -230,7 +231,7 @@ export class MountNamespace {
   users = 1;
   /** Woken when anything changes: poll on /proc/PID/mounts. */
   version = 0;
-  onChange: (() => void) | null = null;
+  readonly queue = new WaitQueue();
   /** /proc/sys/fs/mount-max */
   limit = 100000;
   /** Holds one tree of mounts that is not part of any file tree yet, see fsmount(2) and open_tree(2). */
@@ -243,7 +244,7 @@ export class MountNamespace {
 
   changed(): void {
     this.version++;
-    this.onChange?.();
+    this.queue.wakeAll(POLLERR | POLLPRI);
   }
 
   setRoot(m: MountNode): void {

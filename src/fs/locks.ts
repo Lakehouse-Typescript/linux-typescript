@@ -3,12 +3,13 @@ import { CAP_LEASE } from '../kernel/cred.ts';
 import { EACCES, EAGAIN, EDEADLK, EINVAL, ENOLCK, fail, RESTART_IF_ALLOWED } from '../kernel/errno.ts';
 import type { FdTable } from '../kernel/files.ts';
 import type { Kernel } from '../kernel/kernel.ts';
+import type { PidNamespace } from '../kernel/pid.ts';
 import { SIGIO } from '../kernel/signals.ts';
 import type { Task } from '../kernel/task.ts';
 import { WaitQueue } from '../kernel/wait.ts';
 import type { Blocking, Maybe } from '../kernel/wait.ts';
 import { writersOf } from './regular.ts';
-import { isReg, O_NONBLOCK } from './vfs.ts';
+import { devMajor, devMinor, isReg, O_NONBLOCK } from './vfs.ts';
 import type { Inode, OpenFile } from './vfs.ts';
 
 export const F_RDLCK = 0;
@@ -62,6 +63,7 @@ class InodeLocks {
 }
 
 const locksKey = Symbol('locks');
+const hex2 = (v: number): string => v.toString(16).padStart(2, '0');
 const usesRanges = Symbol('has taken range locks');
 
 export class FileLocks {
@@ -319,6 +321,40 @@ export class FileLocks {
       l.released.wakeAll();
     }
     this.tidy(file.inode);
+  }
+
+  /** Lines as in /proc/locks. `which` picks the holders to list. */
+  describe(inode: Inode, which: (lock: { owner?: unknown; file?: OpenFile }) => boolean, ns: PidNamespace, prefix = '', first = 1): string {
+    const l = this.peek(inode);
+    if (!l) return '';
+    const { dev } = inode.sb;
+    const where = `${hex2(devMajor(dev))}:${hex2(devMinor(dev))}:${inode.ino}`;
+    let out = '';
+    let n = first;
+    const pidIn = (nr: number): number => this.kernel.initPidns.numbers.get(nr)?.in(ns) ?? 0;
+    const line = (kind: string, how: string, write: boolean | null, pid: number, start: number, end: number): void => {
+      const mode = write === null ? 'UNLCK' : write ? 'WRITE' : 'READ ';
+      out += `${prefix}${n++}: ${kind} ${how} ${mode} ${pid} ${where} ${start} ${end === Infinity ? 'EOF' : end - 1}\n`;
+    };
+    for (const r of l.ranges) {
+      if (!which(r)) continue;
+      if (r.ofd) line('OFDLCK', 'ADVISORY ', r.write, -1, r.start, r.end);
+      else if (ns.level === 0 || pidIn(r.pid) > 0) line('POSIX ', 'ADVISORY ', r.write, pidIn(r.pid), r.start, r.end);
+    }
+    for (const f of l.flocks) if (which(f)) line('FLOCK ', 'ADVISORY ', f.write, pidIn(f.pid), 0, Infinity);
+    for (const x of l.leases) if (which(x)) line('LEASE ', x.breakTo === null ? 'ACTIVE   ' : 'BREAKING ', x.write, x.task.process.pid.in(ns), 0, Infinity);
+    return out;
+  }
+  /** /proc/locks */
+  table(ns: PidNamespace): string {
+    let out = '';
+    let n = 1;
+    for (const inode of this.inodes) {
+      const lines = this.describe(inode, () => true, ns, '', n);
+      n += lines.split('\n').length - 1;
+      out += lines;
+    }
+    return out;
   }
 
   static readonly END = END;

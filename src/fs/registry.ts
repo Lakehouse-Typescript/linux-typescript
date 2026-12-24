@@ -50,6 +50,8 @@ export class FileSystems implements Keeper {
   private lastDev = 0;
   /** Descriptions open right now. */
   openFiles = 0;
+  /** Requests that io_setup(2) made room for: /proc/sys/fs/aio-nr */
+  aioCount = 0;
 
   readonly pipeFs: HiddenFs;
   readonly anonFs: HiddenFs;
@@ -351,6 +353,22 @@ export class FileSystems implements Keeper {
   }
   static describeMagic(f: MiscFormat): string {
     return f.magic ? [...f.magic].map((b) => b.toString(16).padStart(2, '0')).join('') : fromBytes(new Uint8Array());
+  }
+
+  private readonly hiddenMounts = new Map<SuperBlock, MountNode>();
+  /** Mount number of files that are not in any tree, for /proc/PID/fdinfo. */
+  hiddenMountId(file: OpenFile): number {
+    return (this.placeOfFile(file).mount as MountNode).id;
+  }
+  /** The place of an open file, also of one that never had a name. Good until the next sleep. */
+  placeOfFile(file: OpenFile): Path {
+    if (file.path) return file.path;
+    const { inode } = file;
+    let mount = this.hiddenMounts.get(inode.sb);
+    if (!mount) this.hiddenMounts.set(inode.sb, (mount = new MountNode(inode.sb, new DentryNode('/', null, inode.sb.root ?? inode), 0)));
+    const dentry = new DentryNode(file.label || inode.readlink(), null, inode);
+    dentry.forget();
+    return { mount, dentry };
   }
 
   /** Where the program side of a pty is, given an open master. */

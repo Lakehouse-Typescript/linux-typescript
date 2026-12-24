@@ -4,7 +4,7 @@ import { ownerOf, NS_FLAGS, NsFile } from '../fs/nsfs.ts';
 import type { AnyNamespace } from '../fs/nsfs.ts';
 import { NetNamespace } from '../net/namespace.ts';
 import { CgroupNamespace } from './cgroup.ts';
-import { CAP_SYS_ADMIN, CAP_SYS_CHROOT, CAPS_ALL, CAPS_NONE, UserNamespace } from './cred.ts';
+import { CAP_SETFCAP, CAP_SYS_ADMIN, CAP_SYS_CHROOT, CAPS_ALL, CAPS_NONE, UserNamespace } from './cred.ts';
 import type { Cred } from './cred.ts';
 import { EINVAL, ENOSPC, EPERM, ESRCH, EUSERS, fail } from './errno.ts';
 import { IpcNamespace } from './ipc/namespace.ts';
@@ -97,6 +97,7 @@ export function makeUserNamespace(t: Task): Cred {
   }
   if (parent.uidFromHost(cred.euid) < 0 || parent.gidFromHost(cred.egid) < 0) fail(EPERM);
   const userns = new UserNamespace(parent, cred.euid, cred.egid, kernel.newInum());
+  userns.ownerMaySetFcap = cred.capable(CAP_SETFCAP, parent);
   return fullPower(cred, userns);
 }
 const fullPower = (cred: Cred, userns: UserNamespace): Cred =>

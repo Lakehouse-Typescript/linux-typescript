@@ -56,6 +56,9 @@ export class Cgroup {
 export class CgroupTree {
   private lastId = 0;
   readonly root: Cgroup;
+  readonly controllers = ['cpuset', 'cpu', 'io', 'memory', 'pids'];
+  /** Groups that exist. */
+  count = 1;
   constructor() {
     this.root = new Cgroup(this, null, '');
   }

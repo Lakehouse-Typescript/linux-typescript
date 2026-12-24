@@ -572,6 +572,13 @@ function memfdCreate(t: Task, name: number, flags: number): number {
   const huge = (flags & MFD_HUGETLB) !== 0;
   if (flags & ~(huge ? 0xfc00001f : 0x1f)) fail(EINVAL);
   if (flags & MFD_EXEC && flags & MFD_NOEXEC_SEAL) fail(EINVAL);
+  if (!(flags & (MFD_EXEC | MFD_NOEXEC_SEAL))) {
+    const level = t.pidRef.ns.memfdNoexec;
+    if (level === 2) fail(EACCES);
+    flags |= level === 1 ? MFD_NOEXEC_SEAL : MFD_EXEC;
+  } else if (flags & MFD_EXEC && t.pidRef.ns.memfdNoexec === 2) {
+    fail(EACCES);
+  }
   let title: string;
   try {
     title = t.mem.readString(name, 250);

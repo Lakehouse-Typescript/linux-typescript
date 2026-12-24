@@ -174,7 +174,7 @@ export class Exec {
           space.drop();
           return 0;
         }
-        this.commit(t, space, cred, personality, program, start);
+        this.commit(t, space, cred, personality, program, start, request.path.split('/').pop() || place.dentry.name);
       } finally {
         loader?.file.drop();
       }
@@ -447,7 +447,7 @@ export class Exec {
     }
   }
 
-  private commit(t: Task, space: AddressSpace, cred: Cred & { secure: boolean }, personality: number, program: Program, start: { entry: number; sp: number }): void {
+  private commit(t: Task, space: AddressSpace, cred: Cred & { secure: boolean }, personality: number, program: Program, start: { entry: number; sp: number }, comm: string): void {
     const kernel = t.kernel;
     const p = t.process;
     const old = t.space!;
@@ -488,7 +488,7 @@ export class Exec {
     t.rseq = { addr: 0, length: 0, signature: 0 };
     t.extra.clear();
     space.exe = program.file.hold();
-    t.setName(program.place.dentry.name);
+    t.setName(comm);
     p.execed = true;
     t.files.execClose();
 

@@ -119,6 +119,9 @@ export class Kernel implements KernelServices, Machine, CpuHost {
   private readonly logLevel: number;
   readonly logRecords: LogRecord[] = [];
   private logSequence = 0;
+  /** First record that syslog(2) and /proc/kmsg did not give yet, and first one after the last clear. */
+  logTaken = 0;
+  logCleared = 0;
   /** Woken by every new record: readers of /dev/kmsg and syslog(2). */
   readonly logQueue = new WaitQueue();
   /** Nanoseconds without work. */

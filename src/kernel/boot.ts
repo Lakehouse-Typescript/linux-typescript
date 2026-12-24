@@ -3,6 +3,7 @@ import { attachMount, MountNamespace, MS_RELATIME, PathRef } from '../fs/mount.t
 import type { MountNode } from '../fs/mount.ts';
 import { Notifier } from '../fs/inotify.ts';
 import { FileOps } from '../fs/ops.ts';
+import { ProcType } from '../fs/proc/index.ts';
 import { Devices } from '../fs/devices.ts';
 import { FileSystems } from '../fs/registry.ts';
 import { MemFs, TmpFsType } from '../fs/tmpfs.ts';
@@ -71,6 +72,7 @@ export function createKernel(options: BootOptions): Kernel {
   const notifier = new Notifier();
   kernel.files = new FileOps(kernel, notifier);
   kernel.devices = new Devices(kernel);
+  kernel.filesystems.register(new ProcType(kernel));
   kernel.filesystems.onAsyncClosed = stopAsync;
   notifier.onNotice = (file, fd) => sendIo(file, fd, POLLIN);
   kernel.processes.onExec.push((t) => ProcessTimers.of(t.process).onExec());
@@ -89,7 +91,7 @@ function makeConsole(kernel: Kernel, c: ConsoleOptions): Terminal {
 
 /** An empty filesystem in memory that can be the root. */
 export function memoryRoot(kernel: Kernel): MemFs {
-  const fs = new MemFs(new TmpFsType(kernel, 'rootfs'), kernel, { mode: 0o755 });
+  const fs = new MemFs(new TmpFsType(kernel), kernel, { mode: 0o755 });
   fs.source = 'rootfs';
   return fs;
 }
@@ -156,7 +158,14 @@ export function startInit(kernel: Kernel, root: SuperBlock, options: InitOptions
   const console = kernel.devices.console;
   if (console) {
     const node = kernel.devices.tree.root.lookup('console')!;
-    const file = new TerminalFile(node, null, O_RDWR, console);
+    let path: PathRef | null = null;
+    try {
+      const at = walk(t, '/dev/console');
+      if (at.dentry.inode === node) path = new PathRef(at.mount, at.dentry);
+    } catch (e) {
+      if (!(e instanceof Errno)) throw e;
+    }
+    const file = new TerminalFile(node, path, O_RDWR, console);
     t.files.install(file, false);
     t.files.install(file.hold(), false);
     t.files.install(file.hold(), false);

@@ -35,3 +35,4 @@ This table names the document behind each part.
 | Device files, loop devices | null(4), random(4), loop(4), tty(4), kmsg in the kernel's ABI documents |
 | Limits, machine information | getrlimit(2), sysinfo(2), syslog(2), reboot(2), uname(2), the kernel document on riscv hwprobe |
 | Archives | POSIX.1-2017 pax interchange format, the GNU tar manual |
+| The proc filesystem | proc(5), user_namespaces(7) on id maps, the kernel documents on proc and the sysctl directories; layouts compared with the output of a real 6.18 system |

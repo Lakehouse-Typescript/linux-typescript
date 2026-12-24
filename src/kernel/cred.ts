@@ -77,7 +77,8 @@ export class UserNamespace {
   uidMap: readonly IdRange[];
   gidMap: readonly IdRange[];
   setgroupsAllowed: boolean;
-  /** Capabilities the creator had, which limits who may write certain maps. */
+  /** The creator had CAP_SETFCAP, which limits who may map uid 0 of the parent. */
+  ownerMaySetFcap = false;
   readonly inum: number;
 
   constructor(parent: UserNamespace | null, owner: number, ownerGroup: number, inum: number) {

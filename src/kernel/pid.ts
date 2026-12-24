@@ -16,6 +16,8 @@ export class PidNamespace {
   max = 32768;
   /** /proc/sys/kernel/ns_last_pid */
   last = 0;
+  /** /proc/sys/vm/memfd_noexec */
+  memfdNoexec = 0;
   /** Its init died, nothing new may start here. */
   dead = false;
 
@@ -24,7 +26,10 @@ export class PidNamespace {
     this.level = parent ? parent.level + 1 : 0;
     this.inum = inum;
     this.userns = userns;
-    if (parent) this.max = parent.max;
+    if (parent) {
+      this.max = parent.max;
+      this.memfdNoexec = parent.memfdNoexec;
+    }
   }
 
   allocate(wanted = 0): number {

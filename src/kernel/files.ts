@@ -89,6 +89,10 @@ export class FdTable implements FileTable {
     this.slots.length = n;
     return n;
   }
+  /** Room before the table has to grow, FDSize in /proc/PID/status. */
+  get capacity(): number {
+    return Math.max(64, 2 ** Math.ceil(Math.log2(Math.max(1, this.slots.length))));
+  }
   closeRange(first: number, last: number, onlyMark: boolean): void {
     if (first > last) fail(EINVAL);
     for (let fd = first; fd <= Math.min(last, this.slots.length - 1); fd++) {

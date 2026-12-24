@@ -250,17 +250,20 @@ export class DevPts extends MemFs {
   open(t: Task): Pty {
     let index = 0;
     while (this.ptys.has(index)) index++;
-    if (index >= this.options.max) fail(ENOSPC);
+    const { devices } = this.machine;
+    if (index >= this.options.max || devices.ptyCount >= devices.ptyLimit) fail(ENOSPC);
     const { uid, gid, mode } = this.options;
     const owner = { uid: uid ?? t.cred.fsuid, gid: gid ?? t.cred.fsgid };
     const inode = this.root.create(String(index), S_IFCHR | mode, owner, makeDev(PTS_MAJOR, index)) as MemInode;
     inode.pin();
     const pty = new Pty(this.machine, this, index, inode);
     this.ptys.set(index, pty);
+    devices.ptyCount++;
     return pty;
   }
   remove(pty: Pty): void {
     this.ptys.delete(pty.index);
+    this.machine.devices.ptyCount--;
     this.machine.filesystems.dropName(this, String(pty.index));
     this.root.unlink(String(pty.index), pty.inode);
     pty.inode.unpin();

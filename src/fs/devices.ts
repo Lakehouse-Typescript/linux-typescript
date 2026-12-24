@@ -377,6 +377,9 @@ export class Devices {
   readonly loops: LoopDisk[] = [];
   /** Names for /proc/devices and /proc/misc. */
   readonly misc = new Map<number, string>();
+  /** /proc/sys/kernel/pty/nr and max */
+  ptyCount = 0;
+  ptyLimit = 4096;
   private lastDisk = 0;
 
   constructor(kernel: Kernel) {
@@ -470,6 +473,12 @@ export class Devices {
     const out: [number, string][] = [];
     for (const [major, c] of this.chars) out.push([major, c.name]);
     return [...out, [5, '/dev/tty'] as [number, string]].filter(([m, n], i, all) => all.findIndex(([a, b]) => a === m && b === n) === i).sort((a, b) => a[0] - b[0]);
+  }
+  get blockNames(): [number, string][] {
+    const out: [number, string][] = [];
+    if (this.loops.length > 0) out.push([7, 'loop']);
+    out.push([254, 'virtblk']);
+    return out;
   }
   /** Bring writes that went through a device file to the device, and forget what was read. */
   syncBlockDevice(device: BlockDevice, drop: boolean): void {
