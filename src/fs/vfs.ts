@@ -1,0 +1,481 @@
+/**
+ * What a filesystem and an open file look like to the rest of the kernel.
+ *
+ * Division of work. The common code (namei.ts, ops.ts) walks paths, checks
+ * permissions, applies the umask, keeps the name cache, updates timestamps and
+ * sends inotify events. A filesystem only stores: it finds, adds and removes
+ * names, keeps `nlink`, and moves pages between the page cache and its storage.
+ *
+ * All filesystem methods are synchronous and fail by calling `fail(errno)`.
+ */
+import type { TaskContext } from '../kernel/context.ts';
+import type { UserNamespace } from '../kernel/cred.ts';
+import { EINVAL, ENODATA, ENOTDIR, ENOTTY, EOPNOTSUPP, EPERM, ESPIPE, ENODEV, fail } from '../kernel/errno.ts';
+import type { IoBuf } from '../kernel/iobuf.ts';
+import { NO_QUEUES, POLLIN, POLLOUT, POLLRDNORM, POLLWRNORM } from '../kernel/wait.ts';
+import type { Maybe, WaitQueue } from '../kernel/wait.ts';
+import type { ByteString } from '../lib/bytes.ts';
+import type { PageCache } from './pagecache.ts';
+
+// File types and mode bits, see inode(7).
+export const S_IFMT = 0o170000;
+export const S_IFSOCK = 0o140000;
+export const S_IFLNK = 0o120000;
+export const S_IFREG = 0o100000;
+export const S_IFBLK = 0o060000;
+export const S_IFDIR = 0o040000;
+export const S_IFCHR = 0o020000;
+export const S_IFIFO = 0o010000;
+export const S_ISUID = 0o4000;
+export const S_ISGID = 0o2000;
+export const S_ISVTX = 0o1000;
+
+export const isDir = (mode: number): boolean => (mode & S_IFMT) === S_IFDIR;
+export const isReg = (mode: number): boolean => (mode & S_IFMT) === S_IFREG;
+export const isLink = (mode: number): boolean => (mode & S_IFMT) === S_IFLNK;
+
+/** d_type of a directory entry. */
+export const dirType = (mode: number): number => (mode & S_IFMT) >>> 12;
+
+// Open flags, see open(2). Values of asm-generic.
+export const O_ACCMODE = 3;
+export const O_RDONLY = 0;
+export const O_WRONLY = 1;
+export const O_RDWR = 2;
+export const O_CREAT = 0o100;
+export const O_EXCL = 0o200;
+export const O_NOCTTY = 0o400;
+export const O_TRUNC = 0o1000;
+export const O_APPEND = 0o2000;
+export const O_NONBLOCK = 0o4000;
+export const O_DSYNC = 0o10000;
+export const O_ASYNC = 0o20000;
+export const O_DIRECT = 0o40000;
+export const O_LARGEFILE = 0o100000;
+export const O_DIRECTORY = 0o200000;
+export const O_NOFOLLOW = 0o400000;
+export const O_NOATIME = 0o1000000;
+export const O_CLOEXEC = 0o2000000;
+export const O_SYNC = 0o4010000;
+export const O_PATH = 0o10000000;
+export const O_TMPFILE = 0o20200000;
+
+/** Inode attributes that chattr(1) shows, as far as the common code acts on them. */
+export const FS_SYNC_FL = 0x8;
+export const FS_IMMUTABLE_FL = 0x10;
+export const FS_APPEND_FL = 0x20;
+export const FS_NODUMP_FL = 0x40;
+export const FS_NOATIME_FL = 0x80;
+
+export interface Owner {
+  uid: number;
+  gid: number;
+}
+
+/** Device number, major and minor packed the way stat(2) returns them. */
+export const makeDev = (major: number, minor: number): number =>
+  (((major & 0xfff) << 8) | (minor & 0xff)) + (minor >>> 8) * 0x100000;
+export const devMajor = (dev: number): number => (dev >>> 8) & 0xfff;
+export const devMinor = (dev: number): number => (dev & 0xff) | (Math.floor(dev / 0x100000) << 8);
+
+/** Called for each entry of a directory. Return false to stop, the entry is then not consumed. */
+export type DirEmit = (name: ByteString, ino: number, type: number, next: number) => boolean;
+
+export interface AttrChange {
+  mode?: number;
+  uid?: number;
+  gid?: number;
+  atime?: bigint;
+  mtime?: bigint;
+  ctime?: bigint;
+}
+
+export const XATTR_CREATE = 1;
+export const XATTR_REPLACE = 2;
+
+/** A file, directory, device, ... independent of its names. */
+export abstract class Inode {
+  readonly sb: SuperBlock;
+  readonly ino: number;
+  /** Type and permission bits. */
+  mode: number;
+  /** Host ids, see UserNamespace. */
+  uid = 0;
+  gid = 0;
+  nlink = 1;
+  /** For device files. */
+  rdev = 0;
+  /** Bytes. */
+  size = 0;
+  /** Storage in use, in units of 512 bytes. */
+  blocks = 0;
+  /** Nanoseconds since 1970. */
+  atime = 0n;
+  mtime = 0n;
+  ctime = 0n;
+  btime = 0n;
+  /** FS_*_FL. */
+  attributes = 0;
+  generation = 0;
+  /** Cached content of a regular file. */
+  pages: PageCache | null = null;
+  /** State that common code attaches: file locks, watches, a bound socket, a FIFO's pipe. */
+  readonly attached = new Map<symbol, unknown>();
+  private pins = 0;
+
+  constructor(sb: SuperBlock, ino: number, mode: number) {
+    this.sb = sb;
+    this.ino = ino;
+    this.mode = mode;
+  }
+
+  /** Someone in memory uses this inode: a cached name, an open file, a mapping. */
+  pin(): void {
+    this.pins++;
+  }
+  unpin(): void {
+    if (--this.pins === 0) this.sb.release(this);
+  }
+  get pinned(): boolean {
+    return this.pins > 0;
+  }
+
+  // ---- names in a directory. Names never contain '/' and are not '.' or '..'.
+
+  /** The inode called `name`, or null. The same file must give the same Inode object while it is pinned. */
+  lookup(name: ByteString): Inode | null {
+    return fail(ENOTDIR);
+  }
+  /** Make a new entry. `mode` includes the file type: regular, FIFO, socket or device. The name does not exist yet. */
+  create(name: ByteString, mode: number, owner: Owner, rdev: number): Inode {
+    return fail(EPERM);
+  }
+  mkdir(name: ByteString, mode: number, owner: Owner): Inode {
+    return fail(EPERM);
+  }
+  symlink(name: ByteString, target: ByteString, owner: Owner): Inode {
+    return fail(EPERM);
+  }
+  link(name: ByteString, target: Inode): void {
+    fail(EPERM);
+  }
+  unlink(name: ByteString, target: Inode): void {
+    fail(EPERM);
+  }
+  /** Throws ENOTEMPTY when the directory has entries. */
+  rmdir(name: ByteString, target: Inode): void {
+    fail(EPERM);
+  }
+  /**
+   * Move `source`, called `name` here, to `newName` in `newDir`. `replaced` is
+   * what is called that now (already checked to be a legal replacement, except
+   * that a directory must be empty). With `exchange` both trade places.
+   */
+  rename(name: ByteString, source: Inode, newDir: Inode, newName: ByteString, replaced: Inode | null, exchange: boolean): void {
+    fail(EPERM);
+  }
+  /** A regular file without a name (O_TMPFILE). nlink is 0 until it is linked. */
+  tmpfile(mode: number, owner: Owner): Inode {
+    return fail(EOPNOTSUPP);
+  }
+  /**
+   * List entries from `cookie` on, without '.' and '..'. Cookies are chosen by
+   * the filesystem, at least 2, below 2**53, and stay valid while entries come
+   * and go. The first call passes 2.
+   */
+  iterate(cookie: number, emit: DirEmit): void {
+    fail(ENOTDIR);
+  }
+  readlink(): ByteString {
+    return fail(EINVAL);
+  }
+
+  // ---- attributes
+
+  /** Store changed attributes. The default keeps them in memory. */
+  setAttributes(change: AttrChange): void {
+    if (change.mode !== undefined) this.mode = (this.mode & S_IFMT) | (change.mode & 0o7777);
+    if (change.uid !== undefined) this.uid = change.uid;
+    if (change.gid !== undefined) this.gid = change.gid;
+    if (change.atime !== undefined) this.atime = change.atime;
+    if (change.mtime !== undefined) this.mtime = change.mtime;
+    if (change.ctime !== undefined) this.ctime = change.ctime;
+    this.markDirty();
+  }
+  /** Fields of this object changed (times, size, nlink, ...) and need to reach the storage at some point. */
+  markDirty(): void {}
+
+  getXattr(name: ByteString): Uint8Array {
+    return fail(ENODATA);
+  }
+  /** flags: XATTR_CREATE fails with EEXIST, XATTR_REPLACE with ENODATA. */
+  setXattr(name: ByteString, value: Uint8Array, flags: number): void {
+    fail(EOPNOTSUPP);
+  }
+  removeXattr(name: ByteString): void {
+    fail(EOPNOTSUPP);
+  }
+  listXattr(): ByteString[] {
+    return [];
+  }
+  /** chattr(1). */
+  setFlags(flags: number): void {
+    fail(ENOTTY);
+  }
+
+  // ---- content of a regular file that uses the page cache
+
+  /** Fill a page with the stored content. Holes and the part after the end are zeros. */
+  readPage(index: number, dst: Uint8Array): void {
+    dst.fill(0);
+  }
+  /** Store a page. Only the part below `size` matters. Space was reserved before by prepareWrite. */
+  writePage(index: number, src: Uint8Array): void {}
+  /** Bytes [offset, offset + length) are about to change. Get the space now, so that running out fails here with ENOSPC. */
+  prepareWrite(offset: number, length: number): void {}
+  /** Change the length. Cached pages beyond the new end are gone already. Sets `size`. */
+  resize(size: number): void {
+    this.size = size;
+    this.markDirty();
+  }
+  /** fallocate(2). `mode` holds FALLOC_FL_* bits. Cached pages in the range were written out and dropped where needed. */
+  allocate(mode: number, offset: number, length: number): void {
+    fail(EOPNOTSUPP);
+  }
+  /** Next position >= offset that is data (hole = false) or a hole (hole = true). Only called below `size`. -1 when there is no more data. */
+  seekHole(offset: number, hole: boolean): number {
+    return hole ? this.size : offset;
+  }
+  /** Return once attributes and content written so far are on stable storage. Dirty pages were passed to writePage before. */
+  sync(dataOnly: boolean): void {}
+
+  // ---- opening
+
+  /**
+   * Special open behaviour. Returning null means the usual thing for the type
+   * (page cache file, directory, FIFO, device).
+   */
+  open(task: TaskContext, path: Path, flags: number): Maybe<OpenFile> | null {
+    return null;
+  }
+  /** Overrides the permission bits: return true or false to decide, null for the usual check. */
+  permission(task: TaskContext, mask: number): boolean | null {
+    return null;
+  }
+  /** Links such as /proc/PID/cwd that lead straight to an object. */
+  followLink(task: TaskContext): Path | null {
+    return null;
+  }
+}
+
+export interface StatFs {
+  type: number;
+  blockSize: number;
+  blocks: number;
+  free: number;
+  available: number;
+  files: number;
+  filesFree: number;
+  /** f_fsid */
+  id: [number, number];
+  nameMax: number;
+  fragment: number;
+}
+
+/** A mounted filesystem instance. */
+export abstract class SuperBlock {
+  readonly type: FileSystemType;
+  /** st_dev of its files. */
+  dev = 0;
+  /** What /proc/mounts shows as the device. */
+  source: ByteString = 'none';
+  root!: Inode;
+  blockSize = 4096;
+  maxFileSize = 2 ** 53 - 1;
+  nameMax = 255;
+  readOnly = false;
+  /** Owner of the mount, decides about capabilities over it. */
+  userns: UserNamespace | null = null;
+  /** Names can come and go by themselves (/proc). The name cache then asks `revalidate`. */
+  volatile = false;
+  /** How often this instance is mounted. */
+  mounts = 0;
+
+  constructor(type: FileSystemType) {
+    this.type = type;
+  }
+
+  abstract statfs(): StatFs;
+
+  /** Nobody uses this inode any more. Free its storage if nlink is 0, else write back what is dirty. */
+  release(inode: Inode): void {}
+  /** For volatile filesystems: is `inode` still what `name` in `dir` means? */
+  revalidate(dir: Inode, name: ByteString, inode: Inode): boolean {
+    return true;
+  }
+  /** Bring everything to stable storage. */
+  sync(): void {}
+  /** Called now and then, so that written data does not stay in memory only. */
+  writeback(): void {}
+  /** Last mount is gone. */
+  shutdown(): void {}
+  remount(readOnly: boolean, options: ByteString): void {
+    this.readOnly = readOnly;
+  }
+  /** Extra options for /proc/mounts, starting with a comma, or empty. */
+  showOptions(): ByteString {
+    return '';
+  }
+}
+
+export interface MountRequest {
+  task: TaskContext;
+  /** First argument of mount(2). */
+  source: ByteString;
+  readOnly: boolean;
+  /** Filesystem specific options, comma separated. */
+  options: ByteString;
+  /** Resolve a path to a block device. Fails with ENOENT, ENOTBLK, ... */
+  blockDevice(path: ByteString): import('./block.ts').BlockDevice;
+}
+
+export interface FileSystemType {
+  readonly name: string;
+  /** Shows "nodev" in /proc/filesystems and takes any source. */
+  readonly nodev: boolean;
+  /** May be mounted by root of a user namespace that is not the initial one. */
+  readonly userMountable: boolean;
+  mount(request: MountRequest): SuperBlock;
+}
+
+/** A cached name. */
+export interface Dentry {
+  readonly name: ByteString;
+  readonly parent: Dentry | null;
+  readonly inode: Inode;
+}
+
+/** A place in the tree: which mount, and which name in it. */
+export interface Path {
+  readonly mount: Mount;
+  readonly dentry: Dentry;
+}
+
+export interface Mount {
+  readonly sb: SuperBlock;
+  readonly root: Dentry;
+  readonly flags: number;
+}
+
+export const SEEK_SET = 0;
+export const SEEK_CUR = 1;
+export const SEEK_END = 2;
+export const SEEK_DATA = 3;
+export const SEEK_HOLE = 4;
+
+/** What a mapping of a file needs, see mmap in mm/. */
+export interface Mappable {
+  /** Frame with page `index` of the object. The caller takes its own use count. Throws when the page lies beyond the end (SIGBUS). */
+  mapPage(index: number, write: boolean): number;
+}
+
+/**
+ * An open file: what a file descriptor points to. Shared by dup(2) and fork(2).
+ * Subclasses override what they support.
+ */
+export abstract class OpenFile {
+  readonly inode: Inode;
+  readonly path: Path | null;
+  /** O_* status flags and access mode. */
+  flags: number;
+  /** Position for files that have one. */
+  pos = 0;
+  private uses = 1;
+  /** Who gets SIGIO, see fcntl(2) F_SETOWN. */
+  owner: unknown = null;
+  ownerSignal = 0;
+
+  constructor(inode: Inode, path: Path | null, flags: number) {
+    this.inode = inode;
+    this.path = path;
+    this.flags = flags;
+    inode.pin();
+  }
+
+  get readable(): boolean {
+    return (this.flags & O_ACCMODE) !== O_WRONLY && (this.flags & O_PATH) === 0;
+  }
+  get writable(): boolean {
+    return (this.flags & O_ACCMODE) !== O_RDONLY && (this.flags & O_PATH) === 0;
+  }
+  get nonBlocking(): boolean {
+    return (this.flags & O_NONBLOCK) !== 0;
+  }
+
+  hold(): this {
+    this.uses++;
+    return this;
+  }
+  /** Drop a reference. The last one closes the file. */
+  drop(): void {
+    if (--this.uses === 0) {
+      this.release();
+      this.inode.unpin();
+    }
+  }
+  get useCount(): number {
+    return this.uses;
+  }
+
+  /** True when reads and writes have a position (pread works, lseek works). */
+  get seekable(): boolean {
+    return false;
+  }
+
+  /**
+   * Read into `buf`. `at` is the position for seekable files, others ignore it.
+   * The caller moves `pos`. Returns the number of bytes, 0 at the end, or fails.
+   * `nonBlocking` can be asked for per call (RWF_NOWAIT, MSG_DONTWAIT).
+   */
+  read(task: TaskContext, buf: IoBuf, at: number, nonBlocking: boolean): Maybe<number> {
+    return fail(EINVAL);
+  }
+  write(task: TaskContext, buf: IoBuf, at: number, nonBlocking: boolean): Maybe<number> {
+    return fail(EINVAL);
+  }
+  /** Which POLL* events hold right now. */
+  poll(task: TaskContext): number {
+    return POLLIN | POLLOUT | POLLRDNORM | POLLWRNORM;
+  }
+  /** Queues that are woken whenever the answer of `poll` may have changed. */
+  pollQueues(): readonly WaitQueue[] {
+    return NO_QUEUES;
+  }
+  /** Regular files are always ready and cannot be added to epoll. */
+  get pollable(): boolean {
+    return true;
+  }
+  seek(task: TaskContext, offset: number, whence: number): number {
+    return fail(ESPIPE);
+  }
+  ioctl(task: TaskContext, request: number, arg: number): Maybe<number> {
+    return fail(ENOTTY);
+  }
+  /** The object to map, for mmap(2). */
+  mappable(task: TaskContext, shared: boolean, writable: boolean): Mappable {
+    return fail(ENODEV);
+  }
+  sync(dataOnly: boolean): void {
+    fail(EINVAL);
+  }
+  /** One descriptor was closed (not necessarily the last). */
+  flush(task: TaskContext): void {}
+  /** The last reference is gone. */
+  protected release(): void {}
+  /** fcntl(F_SETFL) changed flags that matter to the file. */
+  flagsChanged(): void {}
+  /** Lines for /proc/PID/fdinfo. */
+  fdInfo(): string {
+    return '';
+  }
+}

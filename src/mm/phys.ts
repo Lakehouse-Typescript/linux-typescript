@@ -1,0 +1,73 @@
+import { ENOMEM, fail } from '../kernel/errno.ts';
+import { FIRST_FRAME, PAGE_SHIFT, PAGE_SIZE } from '../cpu/layout.ts';
+
+/**
+ * The machine's memory, handed out in 4 KiB frames with a use count each.
+ * It is one WebAssembly memory of fixed size, so the views below never go stale.
+ */
+export class PhysMem {
+  readonly memory: WebAssembly.Memory;
+  readonly u8: Uint8Array;
+  readonly u32: Uint32Array;
+  readonly i32: Int32Array;
+  readonly view: DataView;
+  /** Number of frames including those reserved for the CPU. */
+  readonly frames: number;
+  /** How many users each frame has. 0 means free. */
+  readonly uses: Int32Array;
+  private readonly freeList: Uint32Array;
+  private freeCount = 0;
+  /** Asked to release memory when frames run out. Returns true if it freed something. */
+  reclaim: (() => boolean) | null = null;
+  /** Called before a frame that held program code goes back to the free list. */
+  onFree: ((frame: number) => void) | null = null;
+
+  constructor(megabytes: number) {
+    const pages = megabytes * 16;
+    this.memory = new WebAssembly.Memory({ initial: pages, maximum: pages });
+    const buffer = this.memory.buffer;
+    this.u8 = new Uint8Array(buffer);
+    this.u32 = new Uint32Array(buffer);
+    this.i32 = new Int32Array(buffer);
+    this.view = new DataView(buffer);
+    this.frames = this.u8.length / PAGE_SIZE;
+    this.uses = new Int32Array(this.frames);
+    this.freeList = new Uint32Array(this.frames);
+    // Low frames come out first, which keeps the touched part of the memory small.
+    for (let f = this.frames - 1; f >= FIRST_FRAME; f--) this.freeList[this.freeCount++] = f;
+  }
+
+  get free(): number {
+    return this.freeCount;
+  }
+  get total(): number {
+    return this.frames - FIRST_FRAME;
+  }
+
+  /** A frame with one user. Zeroed unless the caller overwrites all of it anyway. */
+  alloc(zeroed = true): number {
+    while (this.freeCount === 0) if (!this.reclaim?.()) fail(ENOMEM);
+    const frame = this.freeList[--this.freeCount]!;
+    this.uses[frame] = 1;
+    if (zeroed) this.u8.fill(0, frame << PAGE_SHIFT, (frame << PAGE_SHIFT) + PAGE_SIZE);
+    return frame;
+  }
+
+  get(frame: number): void {
+    this.uses[frame]!++;
+  }
+
+  put(frame: number): void {
+    const n = --this.uses[frame]!;
+    if (n > 0) return;
+    if (n < 0) throw new Error(`frame ${frame} released twice`);
+    this.onFree?.(frame);
+    this.freeList[this.freeCount++] = frame;
+  }
+
+  /** The bytes of a frame. */
+  page(frame: number): Uint8Array {
+    const start = frame * PAGE_SIZE;
+    return this.u8.subarray(start, start + PAGE_SIZE);
+  }
+}

@@ -1,0 +1,105 @@
+/**
+ * Blocking in a kernel that runs on one JavaScript thread.
+ *
+ * A kernel routine that may have to wait is a generator. It yields while the
+ * thread sleeps, and the scheduler resumes it after a wake-up. Between two
+ * yields nothing else runs, so "check, then sleep" has no lost wake-ups and the
+ * kernel needs no locks for anything that does not span a sleep.
+ */
+export type Blocking<T> = Generator<undefined, T, undefined>;
+
+/** A routine that usually finishes at once, and only sometimes has to wait. */
+export type Maybe<T> = T | Blocking<T>;
+
+export type WakeReason = 'event' | 'timeout' | 'signal';
+
+export function isBlocking<T>(v: Maybe<T>): v is Blocking<T> {
+  return typeof v === 'object' && v !== null && typeof (v as Blocking<T>).next === 'function' && Symbol.iterator in (v as object);
+}
+
+/** `yield* settle(x)` gives the value of a Maybe. */
+export function* settle<T>(v: Maybe<T>): Blocking<T> {
+  return isBlocking(v) ? yield* v : v;
+}
+
+/** Someone who wants to hear about events on a queue: a sleeping thread, or an epoll entry. */
+export interface Waiter {
+  /**
+   * `events` is a poll mask describing what happened, or 0 when unknown.
+   * Return true if this wake-up was used by someone who waited exclusively.
+   */
+  notify(events: number, queue: WaitQueue): boolean;
+}
+
+interface Entry {
+  waiter: Waiter;
+  exclusive: boolean;
+}
+
+/** A list of waiters. Any object that can become ready owns one. */
+export class WaitQueue {
+  private entries: Entry[] = [];
+
+  get empty(): boolean {
+    return this.entries.length === 0;
+  }
+
+  /** Exclusive waiters are woken one per event, in order, after all others. */
+  add(waiter: Waiter, exclusive = false): void {
+    if (exclusive) this.entries.push({ waiter, exclusive });
+    else this.entries.unshift({ waiter, exclusive });
+  }
+
+  remove(waiter: Waiter): void {
+    const i = this.entries.findIndex((e) => e.waiter === waiter);
+    if (i >= 0) this.entries.splice(i, 1);
+  }
+
+  /** Wake everyone who waits normally, and up to `exclusive` of those who wait exclusively. */
+  wake(events = 0, exclusive = 1): void {
+    if (this.entries.length === 0) return;
+    let left = exclusive;
+    // A copy, because waking may remove entries.
+    for (const e of this.entries.slice()) {
+      if (e.exclusive && left <= 0) break;
+      if (e.waiter.notify(events, this) && e.exclusive) left--;
+    }
+  }
+
+  wakeAll(events = 0): void {
+    this.wake(events, Infinity);
+  }
+}
+
+export interface SleepOptions {
+  /** Give up at this point of the monotonic clock (nanoseconds). */
+  deadline?: number;
+  /** Do not wake up for signals. Only for waits that are certain to end soon. */
+  uninterruptible?: boolean;
+  exclusive?: boolean;
+}
+
+/** The part of a thread that lets it wait. */
+export interface Sleeper {
+  /**
+   * Sleep until one of the queues is woken, the deadline passes or a signal is
+   * pending. Always check the condition again after 'event'.
+   */
+  sleep(queues: WaitQueue | readonly WaitQueue[], options?: SleepOptions): Blocking<WakeReason>;
+}
+
+export const NO_QUEUES: readonly WaitQueue[] = [];
+
+// Poll masks, see poll(2).
+export const POLLIN = 0x1;
+export const POLLPRI = 0x2;
+export const POLLOUT = 0x4;
+export const POLLERR = 0x8;
+export const POLLHUP = 0x10;
+export const POLLNVAL = 0x20;
+export const POLLRDNORM = 0x40;
+export const POLLRDBAND = 0x80;
+export const POLLWRNORM = 0x100;
+export const POLLWRBAND = 0x200;
+export const POLLMSG = 0x400;
+export const POLLRDHUP = 0x2000;
