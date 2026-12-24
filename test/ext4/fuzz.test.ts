@@ -1,0 +1,32 @@
+/**
+ * Random work. `EXT4_FUZZ=n npm test` runs n seeds of everything, much longer
+ * than the default, which only makes sure that nothing is badly broken.
+ */
+import { test } from 'node:test';
+import { crashTest } from './crash.ts';
+import { damageTest } from './damage.ts';
+import { FLAVOURS, fuzz } from './fuzz.ts';
+import { noTools } from './support.ts';
+
+const seeds = Number(process.env['EXT4_FUZZ'] ?? 0);
+const all = Object.keys(FLAVOURS);
+
+for (const flavour of seeds ? all : ['default', 'own', '1k', 'ext2', 'inline']) {
+  test(`random work on ${flavour}`, { skip: noTools }, () => {
+    if (!seeds) return fuzz(flavour, 1, { steps: 300, every: 150 });
+    for (let seed = 1; seed <= seeds; seed++) fuzz(flavour, seed, { steps: 2000, every: 400, maxFile: seed % 3 ? 600_000 : 8_000_000 });
+  });
+}
+
+for (const flavour of seeds ? all : ['default', 'orphan-file']) {
+  // Without a journal a crash may break things.
+  test(`crashes of ${flavour}`, { skip: noTools }, () => {
+    for (let seed = 1; seed <= (seeds || 1); seed++) crashTest(flavour, seed, seeds ? 300 : 60, 0.05);
+  });
+}
+
+for (const flavour of seeds ? all : ['default', 'no-checksums']) {
+  test(`damaged ${flavour}`, { skip: noTools }, () => {
+    for (let seed = 1; seed <= (seeds || 1); seed++) damageTest(flavour, seed, seeds ? 300 : 40);
+  });
+}

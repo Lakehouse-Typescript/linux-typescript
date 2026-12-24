@@ -23,6 +23,8 @@ export interface FormatOptions {
   label?: ByteString;
   /** 16 bytes. Default: random. */
   uuid?: Uint8Array;
+  /** 16 bytes that make the order of large directories hard to guess. Default: random. */
+  hashSeed?: Uint8Array;
   /** Blocks of the journal, 0 for none. Default: depends on the size of the disk. */
   journalBlocks?: number;
   /** Share of the blocks that only root can use. Default: 5. */
@@ -138,10 +140,12 @@ class Formatter {
       RO_COMPAT.SPARSE_SUPER | RO_COMPAT.LARGE_FILE | RO_COMPAT.HUGE_FILE | RO_COMPAT.DIR_NLINK | RO_COMPAT.EXTRA_ISIZE | RO_COMPAT.METADATA_CSUM,
     );
     const uuid = options.uuid ?? randomUuid();
-    if (uuid.length !== 16) fail(EINVAL);
+    const hashSeed = options.hashSeed ?? randomUuid();
+    const label = options.label ?? '';
+    if (uuid.length !== 16 || hashSeed.length !== 16 || label.length > 16) fail(EINVAL);
     bytes.set(uuid, SB.uuid);
-    for (let i = 0; i < Math.min(16, options.label?.length ?? 0); i++) bytes[SB.label + i] = options.label!.charCodeAt(i);
-    bytes.set(randomUuid(), SB.hashSeed);
+    for (let i = 0; i < label.length; i++) bytes[SB.label + i] = label.charCodeAt(i);
+    bytes.set(hashSeed, SB.hashSeed);
     bytes[SB.hashVersion] = HASH_HALF_MD4;
     u16(SB.descSize, 64);
     // user_xattr and acl, like everywhere.

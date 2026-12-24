@@ -44,9 +44,11 @@ export function loadDisk(path: string): MemoryDisk {
   const disk = new MemoryDisk('test', size);
   const fd = openSync(path, 'r');
   const buffer = new Uint8Array(65536);
+  const words = new BigUint64Array(buffer.buffer);
   for (let at = 0; at < size; at += buffer.length) {
     const n = readSync(fd, buffer, 0, buffer.length, at);
-    if (buffer.subarray(0, n).some((b) => b !== 0)) disk.write(at, buffer.subarray(0, n));
+    buffer.fill(0, n);
+    if (words.some((w) => w !== 0n)) disk.write(at, buffer.subarray(0, n));
   }
   closeSync(fd);
   return disk;
