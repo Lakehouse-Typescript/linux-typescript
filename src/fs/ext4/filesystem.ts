@@ -80,6 +80,7 @@ export class Ext4Super extends SuperBlock {
   /** Blocks that no file can have. Unknown until the descriptors are read. */
   private zones: Zones | null = null;
   private readonly inodes = new Map<number, Ext4Inode>();
+  private shrinkAt = IDLE_INODES;
   /** Inodes that differ from the inode table, by number. */
   private readonly dirty = new Map<number, Ext4Inode>();
   private readonly dirtyTables = new Set<number>();
@@ -344,7 +345,11 @@ export class Ext4Super extends SuperBlock {
   /** Leave the disk as if nobody had it mounted. */
   private stopWriting(): void {
     if (this.readOnly) return;
-    for (const inode of this.inodes.values()) {
+    for (const inode of [...this.inodes.values()]) {
+      if (inode.nlink === 0 && inode.orphan && !inode.pinned) {
+        this.quietly(() => this.finishOrphan(inode));
+        continue;
+      }
       this.quietly(() => inode.pages?.writeOut());
       this.quietly(() => inode.trimExcess());
       this.groups.dropWindow(inode);
@@ -628,7 +633,7 @@ export class Ext4Super extends SuperBlock {
     const { nr, at } = this.place(ino);
     const raw = this.store.read(nr).data.slice(at, at + this.geo.inodeSize);
     const inode = this.openRecord(ino, raw);
-    if (this.inodes.size >= IDLE_INODES) this.shrinkInodes();
+    if (this.inodes.size >= this.shrinkAt) this.shrinkInodes();
     this.inodes.set(ino, inode);
     return inode;
   }
@@ -763,20 +768,22 @@ export class Ext4Super extends SuperBlock {
     // To the end of the queue of those that may go.
     this.inodes.delete(own.ino);
     this.inodes.set(own.ino, own);
-    if (this.inodes.size > IDLE_INODES) this.shrinkInodes();
+    if (this.inodes.size >= this.shrinkAt) this.shrinkInodes();
   }
 
   /** Forget unused inodes, those not used for the longest time first. */
   private shrinkInodes(): void {
     let goal = IDLE_INODES / 8;
     for (const inode of this.inodes.values()) {
-      if (goal <= 0) return;
+      if (goal <= 0) break;
       goal -= 0.1;
       if (inode.pinned || inode === this.root || this.dirty.has(inode.ino) || inode.orphan || (inode.pages?.dirtyCount ?? 0) > 0) continue;
       inode.pages?.drop();
       this.inodes.delete(inode.ino);
       goal -= 0.9;
     }
+    // Most were still needed. Do not look at them again for every new one.
+    this.shrinkAt = Math.max(IDLE_INODES, this.inodes.size + IDLE_INODES / 8);
   }
 
   // ---- space

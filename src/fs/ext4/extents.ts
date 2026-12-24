@@ -377,7 +377,17 @@ export class ExtentTree implements BlockMap {
 
   insert(logical: number, physical: number, count: number, unwritten: boolean): void {
     const path = this.descend(logical);
-    const { at } = path[path.length - 1]!;
+    const { node, at } = path[path.length - 1]!;
+    if (at >= 0 && at === entries(node) - 1) {
+      // The most common case: a file grows at its end.
+      const e = extentOf(node, at);
+      const fits = e.count + count <= (unwritten ? MAX_UNWRITTEN : MAX_EXTENT);
+      if (fits && e.unwritten === unwritten && e.logical + e.count === logical && e.physical + e.count === physical) {
+        this.touch(node);
+        node.view.setUint16(entry(node, at) + 4, e.count + count + (unwritten ? MAX_EXTENT : 0), true);
+        return;
+      }
+    }
     this.replace(path, at + 1, at, [{ logical, physical, count, unwritten }]);
   }
 

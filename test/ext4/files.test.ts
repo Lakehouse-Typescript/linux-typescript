@@ -1,0 +1,214 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { MemoryDisk } from '../../src/fs/block.ts';
+import type { Ext4Inode } from '../../src/fs/ext4/inode.ts';
+import type { Ext4Super } from '../../src/fs/ext4/filesystem.ts';
+import { MB, ROOT, check, debugfs, dump, fallocate, fsync, get, makeImage, messages, mount, noTools, pattern, read, truncate, write } from './support.ts';
+
+const open = (fs: Ext4Super, name = 'file'): Ext4Inode => {
+  const inode = fs.root.create(name, 0o100644, ROOT, 0) as Ext4Inode;
+  inode.pin();
+  return inode;
+};
+/** Depth of the extent tree. */
+const depth = (inode: Ext4Inode): number => inode.view.getUint16(0x28 + 6, true);
+
+test('what we write can be read by debugfs', { skip: noTools }, () => {
+  const disk = makeImage(32 * MB);
+  const fs = mount(disk);
+  const file = open(fs);
+  const data = pattern(1_234_567, 1);
+  write(file, 0, data);
+  file.unpin();
+  fs.shutdown();
+  assert.deepEqual(new Uint8Array(dump(disk, '/file')), data);
+  assert.match(debugfs(disk, 'ex /file'), /0\/ +0\s+1\/ +1\s+0 -\s+301/, 'the file is in one piece');
+});
+
+for (const [title, args, size] of [
+  ['extents', ['-t', 'ext4'], 2 ** 44 - 4096],
+  ['extents, 1K', ['-t', 'ext4', '-b', '1024'], 2 ** 42 - 1024],
+  ['block map', ['-t', 'ext3', '-b', '4096'], 2 ** 41 - 4096],
+  ['block map, 1K', ['-t', 'ext3', '-b', '1024'], (12 + 256 + 256 ** 2 + 256 ** 3) * 1024],
+] as const) {
+  test(`the largest files: ${title}`, { skip: noTools }, () => {
+    const disk = makeImage(32 * MB, args);
+    const fs = mount(disk);
+    const { free } = fs.statfs();
+    const file = open(fs);
+    const most = file.maxSize;
+    assert.equal(most, size);
+    const places = [0, 100_000, 5 * MB, 300 * MB, 5 * 2 ** 30, most - 5000].filter((p) => p + 5000 <= most);
+    places.forEach((p, i) => write(file, p, pattern(5000, i)));
+    assert.throws(() => write(file, most, new Uint8Array(1)), /EFBIG/);
+    assert.throws(() => truncate(file, most + 1), /EFBIG/);
+    fsync(file);
+    file.pages!.drop();
+    places.forEach((p, i) => assert.deepEqual(read(file, p, 5000), pattern(5000, i), `at ${p}`));
+    assert.ok(read(file, 2 * MB, 10_000).every((b) => b === 0));
+    // Data and holes alternate.
+    const found: number[] = [];
+    for (let at = 0; ; ) {
+      const data = file.seekHole(at, false);
+      if (data < 0) break;
+      found.push(data);
+      at = file.seekHole(data, true);
+      if (at >= file.size) break;
+    }
+    assert.deepEqual(found, places.map((p) => Math.floor(p / fs.blockSize) * fs.blockSize));
+    file.unpin();
+    fs.shutdown();
+    check(disk);
+    const again = mount(disk);
+    const old = get(again, 'file');
+    places.forEach((p, i) => assert.deepEqual(read(old, p, 5000), pattern(5000, i), `at ${p} after a new mount`));
+    old.pin();
+    again.root.unlink('file', old);
+    old.unpin();
+    assert.equal(again.statfs().free, free, 'everything was given back');
+    again.shutdown();
+    check(disk);
+  });
+}
+
+test('thousands of fragments', { skip: noTools }, () => {
+  const disk = makeImage(64 * MB, ['-t', 'ext4', '-b', '1024']);
+  const fs = mount(disk);
+  const file = open(fs);
+  const pages = 3000;
+  for (let i = 0; i < pages; i++) write(file, i * 8192, pattern(1000, i));
+  fs.sync();
+  assert.equal(depth(file), 2);
+  const copy = new MemoryDisk('copy', disk.size, disk.toBytes());
+  mount(copy).shutdown();
+  check(copy);
+  for (let i = 0; i < pages; i += 100) assert.deepEqual(read(file, i * 8192, 1000), pattern(1000, i));
+  // Fill the gaps from the back, then take everything apart again in odd ways.
+  for (let i = pages - 1; i >= 0; i--) write(file, i * 8192 + 4096, pattern(4096, i));
+  fs.sync();
+  for (let i = 0; i < pages; i += 3) fallocate(file, 3, i * 8192 + 1024, 5000);
+  fs.sync();
+  fallocate(file, 8, 1000 * 8192, 500 * 8192);
+  assert.deepEqual(read(file, 1000 * 8192, 1000), pattern(1000, 1500));
+  fallocate(file, 0x20, 1000 * 8192, 500 * 8192);
+  assert.deepEqual(read(file, 1501 * 8192, 1000), pattern(1000, 1501));
+  assert.ok(read(file, 1200 * 8192, 8192).every((b) => b === 0));
+  truncate(file, 20 * 8192);
+  assert.ok(depth(file) <= 1);
+  file.unpin();
+  fs.shutdown();
+  check(disk);
+});
+
+test('preallocated space reads as zeros and survives', { skip: noTools }, () => {
+  const disk = makeImage(64 * MB);
+  const fs = mount(disk);
+  // Leave rubbish on the disk first.
+  const old = open(fs, 'old');
+  write(old, 0, new Uint8Array(20 * MB).fill(0xaa));
+  fs.sync();
+  fs.root.unlink('old', old);
+  old.unpin();
+  fs.sync();
+  const file = open(fs);
+  fallocate(file, 0, 0, 30 * MB);
+  assert.equal(file.size, 30 * MB);
+  assert.equal(file.blocks * 512, 30 * MB);
+  assert.ok(read(file, 0, 5 * MB).every((b) => b === 0));
+  assert.equal(file.seekHole(0, false), -1);
+  write(file, 10 * MB, pattern(4096, 1));
+  fallocate(file, 1, 30 * MB, MB);
+  assert.equal(file.size, 30 * MB);
+  assert.equal(file.blocks * 512, 31 * MB);
+  file.unpin();
+  fs.shutdown();
+  check(disk);
+  const again = mount(disk);
+  const same = get(again, 'file');
+  assert.deepEqual(read(same, 10 * MB, 4096), pattern(4096, 1));
+  assert.equal(same.seekHole(0, false), 10 * MB);
+  assert.equal(same.seekHole(10 * MB, true), 10 * MB + 4096);
+  assert.ok(read(same, 15 * MB, 5 * MB).every((b) => b === 0));
+});
+
+test('growing a file never shows what was behind its end', { skip: noTools }, () => {
+  for (const args of [['-t', 'ext4'], ['-t', 'ext2', '-b', '1024']]) {
+    const disk = makeImage(16 * MB, args);
+    const fs = mount(disk);
+    const file = open(fs);
+    write(file, 0, new Uint8Array(4096).fill(0xaa));
+    fs.sync();
+    truncate(file, 100);
+    truncate(file, 4096);
+    assert.ok(read(file, 100).every((b) => b === 0));
+    // Rubbish from a mapping, or from another system.
+    file.pages!.phys.page(file.pages!.load(0)).fill(0xbb, 100);
+    truncate(file, 100);
+    file.pages!.phys.page(file.pages!.load(0)).fill(0xbb, 100);
+    write(file, 5000, new Uint8Array(10).fill(1));
+    assert.ok(read(file, 100, 4900).every((b) => b === 0));
+    fs.shutdown();
+    check(disk);
+  }
+});
+
+test('large files of ext3 with a full disk', { skip: noTools }, () => {
+  const disk = makeImage(16 * MB, ['-t', 'ext3', '-b', '1024']);
+  const fs = mount(disk);
+  const file = open(fs);
+  assert.throws(() => {
+    for (let at = 0; ; at += 65536) if (write(file, at, new Uint8Array(65536).fill(1)) < 65536) throw new Error('ENOSPC');
+  }, /ENOSPC/);
+  const { free, available } = fs.statfs();
+  assert.equal(available, 0);
+  assert.ok(free > 0, 'some space is kept back');
+  fs.sync();
+  truncate(file, 0);
+  // The space is there again, right away.
+  assert.equal(write(file, 0, new Uint8Array(5 * MB).fill(2)), 5 * MB);
+  file.unpin();
+  fs.shutdown();
+  check(disk);
+});
+
+test('writing into preallocated space works on a full disk', { skip: noTools }, () => {
+  const disk = makeImage(8 * MB, ['-t', 'ext4', '-b', '1024', '-O', '^has_journal', '-N', '64']);
+  const fs = mount(disk);
+  const file = open(fs);
+  fallocate(file, 0, 0, 6 * MB);
+  const rest = open(fs, 'rest');
+  try {
+    for (let at = 0; ; at += 65536) if (write(rest, at, new Uint8Array(65536)) < 65536) break;
+  } catch (e) {
+    assert.match(String(e), /ENOSPC/);
+  }
+  // Use up what is kept for emergencies as well.
+  const { groups } = fs;
+  fs.atomic(() => {
+    while (groups.available(true, true) > 0) groups.allocate(0, 1000, { urgent: true });
+  });
+  // Every write into the middle would need two more entries in the tree. There is no room for the tree to grow.
+  for (let i = 0; i < 700; i++) write(file, i * 8192, pattern(4096, i));
+  fs.sync();
+  assert.deepEqual(messages(fs).filter((m) => m.includes('commit failed')), []);
+  file.pages!.drop();
+  for (let i = 0; i < 700; i++) {
+    assert.deepEqual(read(file, i * 8192, 4096), pattern(4096, i));
+    assert.ok(read(file, i * 8192 + 4096, 4096).every((b) => b === 0));
+  }
+});
+
+test('fdatasync does not commit when only data changed', { skip: noTools }, () => {
+  const disk = makeImage(32 * MB);
+  const fs = mount(disk);
+  const file = open(fs);
+  write(file, 0, pattern(8192, 1));
+  fsync(file);
+  const before = fs.transaction;
+  write(file, 0, pattern(8192, 2));
+  fsync(file, true);
+  assert.equal(fs.transaction, before);
+  write(file, 8192, pattern(100, 2));
+  fsync(file, true);
+  assert.equal(fs.transaction, before + 1);
+});

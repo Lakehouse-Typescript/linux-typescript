@@ -55,6 +55,13 @@ export function loadDisk(path: string): MemoryDisk {
 export function saveDisk(disk: BlockDevice, path: string): void {
   const fd = openSync(path, 'w');
   ftruncateSync(fd, disk.size);
+  if (disk instanceof MemoryDisk) {
+    // Looking only at what was ever written makes large disks bearable.
+    const { chunks } = disk as unknown as { chunks: Map<number, Uint8Array> };
+    for (const [i, c] of chunks) writeSync(fd, c, 0, Math.min(c.length, disk.size - i * c.length), i * c.length);
+    closeSync(fd);
+    return;
+  }
   const buffer = new Uint8Array(65536);
   const words = new BigUint64Array(buffer.buffer);
   for (let at = 0; at < disk.size; at += buffer.length) {

@@ -26,6 +26,8 @@ const PUNCH_HOLE = 2;
 const COLLAPSE_RANGE = 8;
 const ZERO_RANGE = 0x10;
 const INSERT_RANGE = 0x20;
+/** The combinations of flags that mean something, see fallocate(2). */
+const FALLOCATE_MODES = [0, KEEP_SIZE, PUNCH_HOLE | KEEP_SIZE, ZERO_RANGE, ZERO_RANGE | KEEP_SIZE, COLLAPSE_RANGE, INSERT_RANGE];
 
 /** Most blocks that one operation allocates. */
 const CHUNK = 32768;
@@ -67,8 +69,9 @@ export class Ext4Inode extends Inode implements WindowOwner {
   pending = new Ranges();
   /** What the last lookup found. */
   private last: MapRun | null = null;
-  /** Operation that last saved this inode. */
+  /** Operation that last saved this inode, and the record before it. */
   private savedBy = 0;
+  private rawBefore: Uint8Array | null = null;
   /** Commit that has to be over before the content is safe, see fdatasync(2). */
   layoutChangedIn = 0;
   /** In the list of inodes to finish after a crash. */
@@ -220,7 +223,9 @@ export class Ext4Inode extends Inode implements WindowOwner {
   touch(): void {
     const { store } = this.fs;
     if (this.savedBy === store.operation) return;
-    const raw = this.raw.slice();
+    // An operation saves an inode once, so the copy can use the same memory every time.
+    const raw = (this.rawBefore ??= new Uint8Array(this.raw.length));
+    raw.set(this.raw);
     const { mode, uid, gid, nlink, size, blocks, atime, mtime, ctime, flags, xattrBlock, storedSize, orphan } = this;
     const pending = this.pending.empty ? null : this.pending.copy();
     store.onUndo(() => {
@@ -703,11 +708,10 @@ export class Ext4Inode extends Inode implements WindowOwner {
     const { fs } = this;
     fs.mustBeWritable();
     if (!isReg(this.mode) || !this.pages) fail(EOPNOTSUPP);
-    if (mode & ~(KEEP_SIZE | PUNCH_HOLE | COLLAPSE_RANGE | ZERO_RANGE | INSERT_RANGE)) fail(EOPNOTSUPP);
+    if (!FALLOCATE_MODES.includes(mode)) fail(EOPNOTSUPP);
     if (length <= 0 || offset < 0) fail(EINVAL);
     if (this.flags & FL.INLINE_DATA) fs.atomicRetry(() => this.leaveInline());
     if (mode & PUNCH_HOLE) {
-      if (!(mode & KEEP_SIZE)) fail(EOPNOTSUPP);
       this.punch(offset, Math.min(offset + length, Math.max(offset, this.size)));
       // What is behind the end has no content to keep.
       if (offset + length > this.size) this.clearRange(Math.max(offset, this.size), offset + length);
