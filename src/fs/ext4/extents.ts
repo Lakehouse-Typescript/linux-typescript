@@ -138,7 +138,7 @@ export class ExtentTree implements BlockMap {
   private check(n: Node, depth: number, from: number, to: number): void {
     const fs = this.inode.fs;
     const v = n.view;
-    const bad = (what: string): never => fs.corrupt(`inode ${this.inode.ino}: extent tree has ${what}`);
+    const bad = (what: string): never => fs.corrupt(`inode ${this.inode.ino}: extent tree has ${what}`, this.inode);
     if (v.getUint16(n.base, true) !== EXTENT_MAGIC) bad('no magic number');
     const max = v.getUint16(n.base + 4, true);
     if (max === 0 || max > n.max) bad('an impossible node size');
@@ -188,7 +188,7 @@ export class ExtentTree implements BlockMap {
       // The block may be known as something else, when a damaged disk uses it twice.
       const fits = child.view.getUint16(0, true) === EXTENT_MAGIC && depthOf(child) === depthOf(n) - 1 && child.max <= this.nodeMax;
       if (!fits || entries(child) === 0 || entries(child) > child.max)
-        this.inode.fs.corrupt(`inode ${this.inode.ino}: extent tree shares block ${block.nr}`);
+        this.inode.fs.corrupt(`inode ${this.inode.ino}: extent tree shares block ${block.nr}`, this.inode);
     } else {
       this.check(child, depthOf(n) - 1, keyOf(n, i), end);
       block.checked = true;
@@ -251,7 +251,7 @@ export class ExtentTree implements BlockMap {
   /** The complete run around `logical`, which must not be in a hole. */
   whole(logical: number): MapRun {
     const { node, at } = this.descend(logical).pop()!;
-    return at >= 0 ? extentOf(node, at) : this.inode.fs.corrupt(`inode ${this.inode.ino} has a hole at block ${logical}`);
+    return at >= 0 ? extentOf(node, at) : this.inode.fs.corrupt(`inode ${this.inode.ino} has a hole at block ${logical}`, this.inode);
   }
 
   /** Blocks the tree itself uses. */

@@ -1,4 +1,4 @@
-import { EROFS, fail } from '../../kernel/errno.ts';
+import { EROFS, Errno, fail } from '../../kernel/errno.ts';
 import type { Disk } from './device.ts';
 
 /** A metadata block in memory. */
@@ -59,6 +59,8 @@ export class Store {
   readonly revoked = new Set<number>();
   /** Keep track of revocations at all? */
   journaled = false;
+  /** Told when metadata cannot be read, before that fails. */
+  onBadRead: ((nr: number, error: Errno) => void) | null = null;
   /** Set when changes are no longer allowed. */
   frozen = false;
 
@@ -96,7 +98,12 @@ export class Store {
     }
     if (this.cache.size >= this.evictAt && this.depth === 0) this.evict();
     block = new Block(nr, this.disk.blockSize);
-    this.disk.read(nr, block.data);
+    try {
+      this.disk.read(nr, block.data);
+    } catch (e) {
+      if (e instanceof Errno) this.onBadRead?.(nr, e);
+      throw e;
+    }
     this.cache.set(nr, block);
     return block;
   }

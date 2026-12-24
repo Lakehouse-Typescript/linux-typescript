@@ -75,7 +75,7 @@ const noop = (): void => {};
  * added, so a reader sees every entry that stays exactly once.
  */
 export class Directory {
-  private readonly inode: Ext4Inode;
+  readonly inode: Ext4Inode;
   private readonly size: number;
   /** End of the entries in a block. */
   private readonly end: number;
@@ -105,7 +105,7 @@ export class Directory {
   }
 
   private bad(what: string): never {
-    return this.inode.fs.corrupt(`directory ${this.inode.ino}: ${what}`);
+    return this.inode.fs.corrupt(`directory ${this.inode.ino}: ${what}`, this.inode);
   }
 
   private get blocks(): number {
@@ -532,8 +532,7 @@ export class Directory {
     root.view.setUint8(0x1d, 8);
     this.startIndex(root, ROOT_BASE, [[0, leaf.logical]]);
     inode.touch();
-    inode.flags |= FL.INDEX;
-    inode.attributes = inode.flags;
+    inode.setFlagBits(inode.flags | FL.INDEX);
   }
 
   /** Write the pairs of hash and block into an index block. The first hash is not stored. */
@@ -558,8 +557,7 @@ export class Directory {
     const inner: number[] = [];
     for (let i = 1; i < this.blocks; i++) if (this.indexBase(this.block(i), i) > 0) inner.push(i);
     inode.touch();
-    inode.flags &= ~FL.INDEX;
-    inode.attributes = inode.flags;
+    inode.setFlagBits(inode.flags & ~FL.INDEX);
     for (const i of [0, ...inner]) {
       const block = this.block(i);
       inode.fs.store.change(block);

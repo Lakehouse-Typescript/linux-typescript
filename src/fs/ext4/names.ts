@@ -30,7 +30,7 @@ export class Names {
   /** The entry of `inode` in the directory. */
   private entry(names: Directory, name: ByteString, inode: Ext4Inode): Slot {
     const slot = names.find(name) ?? fail(ENOENT);
-    if (slot.ino !== inode.ino) this.fs.corrupt(`entry leads to inode ${slot.ino}, not to ${inode.ino}`);
+    if (slot.ino !== inode.ino) this.fs.corrupt(`entry leads to inode ${slot.ino}, not to ${inode.ino}`, names.inode);
     return slot;
   }
 

@@ -5,6 +5,7 @@ import type { BlockDevice } from '../../src/fs/block.ts';
 import type { Ext4Super } from '../../src/fs/ext4/filesystem.ts';
 import type { Ext4Inode } from '../../src/fs/ext4/inode.ts';
 import { formatExt4 } from '../../src/fs/ext4/index.ts';
+import { FL, VISIBLE_FLAGS } from '../../src/fs/ext4/layout.ts';
 import { isDir } from '../../src/fs/vfs.ts';
 import type { Inode } from '../../src/fs/vfs.ts';
 import { EFBIG, EINVAL, EMLINK, ENOSPC, EOPNOTSUPP, Errno, isErrno } from '../../src/kernel/errno.ts';
@@ -147,14 +148,14 @@ export class Fuzzer {
     return this.random.pick(this.dirs());
   }
   /** A directory and one of its entries. */
-  private anyEntry(want: (n: Node) => boolean): { dir: Node; name: string; node: Node } | null {
+  private anyEntry(want: (n: Node, dir: Node, name: string) => boolean): { dir: Node; name: string; node: Node } | null {
     for (let i = 0; i < 20; i++) {
       const dir = this.anyDir();
       const names = [...dir.children.keys()];
       if (names.length === 0) continue;
       const name = this.random.pick(names);
       const n = dir.children.get(name)!;
-      if (name !== 'lost+found' && want(n)) return { dir, name, node: n };
+      if (name !== 'lost+found' && want(n, dir, name)) return { dir, name, node: n };
     }
     return null;
   }
@@ -200,6 +201,7 @@ export class Fuzzer {
     [1, 'commit', () => this.fs.commit()],
     [1, 'evict', () => this.evict()],
     [1, 'attributes', () => this.attributes()],
+    [4, 'chattr', () => this.chattr()],
     [0.3, 'burst', () => this.burst()],
     [0.3, 'purge', () => this.purge()],
   ];
@@ -571,6 +573,27 @@ export class Fuzzer {
     const mode = this.random.below(0o1000);
     this.child(e.dir, e.name).setAttributes({ mode });
     e.node.mode = (e.node.mode & ~0o777) | mode;
+  }
+
+  /** Extents instead of a block map, or the other way round. */
+  private chattr(): void {
+    // Those that were converted before and have grown since are the interesting ones.
+    const back = this.random.chance(0.5);
+    const e = this.anyEntry(
+      (n, dir, name) => (n.kind === 'file' || n.kind === 'dir') && (!back || ((this.child(dir, name) as Ext4Inode).flags & FL.EXTENTS) === 0),
+    );
+    if (!e) return;
+    const inode = this.child(e.dir, e.name) as Ext4Inode;
+    const wanted = inode.flags ^ FL.EXTENTS;
+    this.note(`${this.pathOf(e.dir)}/${e.name} ${wanted & FL.EXTENTS ? '+e' : '-e'}`);
+    try {
+      inode.setFlags(wanted & VISIBLE_FLAGS);
+    } catch (error) {
+      if (expected(error, EINVAL, EOPNOTSUPP)) return;
+      throw error;
+    }
+    this.note('done');
+    assert.equal(inode.flags & FL.EXTENTS, wanted & FL.EXTENTS);
   }
 
   private burst(): void {

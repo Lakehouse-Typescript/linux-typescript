@@ -29,6 +29,7 @@ This table names the document behind each part.
 | ext4: name hashes | RFC 1320 for MD4, Wheeler and Needham: TEA, a Tiny Encryption Algorithm (1994), compared with the dx_hash command of debugfs |
 | ext4: details the documents leave open | loop mounts on a real system: sizes in statfs, limits of links and times, device numbers, error numbers, sharing of attributes, what fsync(2) and fdatasync(2) keep after a crash. Allocation, caching and the undo of failed operations are designed here |
 | ext4: extents for FIEMAP | answers of the ioctl and of filefrag(8) on loop mounts of a real system |
+| ext4: reported errors, the option `abort`, flags and chattr +e | the kernel document on ext4 mount options, fanotify(7), chattr(1), events and answers of ioctls on loop mounts of a real system, some of them damaged with debugfs. The conversion between kinds of maps is designed here |
 | Pipes, FIFOs, splice | pipe(7), fifo(7), splice(2), tee(2), vmsplice(2) |
 | File locks and leases | fcntl(2), flock(2) |
 | inotify, directory notices | inotify(7), fcntl(2) |

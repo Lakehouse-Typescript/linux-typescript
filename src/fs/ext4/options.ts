@@ -19,12 +19,14 @@ export interface Options {
   /** Who may use reserved blocks. Null: as the superblock says. */
   resuid: number | null;
   resgid: number | null;
+  /** Give up, as after an error of the disk. Takes effect when the options change. */
+  abort: boolean;
   /** Shown in /proc/mounts. All modes work like "ordered". */
   data: 'ordered' | 'journal' | 'writeback' | null;
 }
 
 export const defaultOptions = (): Options => ({
-  errors: null, superBlock: null, noload: false, barrier: true, commit: 5, discard: false, acl: true, userXattr: true, resuid: null, resgid: null, data: null,
+  errors: null, superBlock: null, noload: false, barrier: true, commit: 5, discard: false, acl: true, userXattr: true, resuid: null, resgid: null, abort: false, data: null,
 });
 
 /** Options that change nothing here, but are known to be used. */
@@ -68,6 +70,7 @@ export function parseOptions(text: ByteString, into: Options): Options {
       case 'noacl': o.acl = false; break;
       case 'user_xattr': o.userXattr = true; break;
       case 'nouser_xattr': o.userXattr = false; break;
+      case 'abort': o.abort = true; break;
       case 'resuid': o.resuid = number(value); break;
       case 'resgid': o.resgid = number(value); break;
       default:
@@ -90,6 +93,7 @@ export function showOptions(o: Options): ByteString {
   if (o.commit !== 5) list.push(`commit=${o.commit}`);
   if (o.discard) list.push('discard');
   if (o.noload) list.push('norecovery');
+  if (o.abort) list.push('abort');
   if (o.data !== null) list.push(`data=${o.data}`);
   return list.map((s) => `,${s}`).join('');
 }

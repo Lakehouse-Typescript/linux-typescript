@@ -1,4 +1,4 @@
-import { EBUSY, EINVAL, EIO, ENOSPC, EROFS, EUCLEAN, Errno, fail, isErrno } from '../../kernel/errno.ts';
+import { EBUSY, EINVAL, EIO, ENOSPC, EROFS, ESHUTDOWN, EUCLEAN, Errno, fail, isErrno } from '../../kernel/errno.ts';
 import { CAP_SYS_RESOURCE } from '../../kernel/cred.ts';
 import type { KernelServices } from '../../kernel/services.ts';
 import { LOG_ERR, LOG_INFO, LOG_WARNING } from '../../kernel/services.ts';
@@ -40,6 +40,9 @@ const TYPE_LIMITS: Record<string, { incompat: number; roCompat: number; compat: 
   ext2: { incompat: INCOMPAT.FILETYPE | INCOMPAT.META_BG, roCompat: OLD_RO_COMPAT, compat: 0 },
   ext3: { incompat: INCOMPAT.FILETYPE | INCOMPAT.META_BG | INCOMPAT.RECOVER, roCompat: OLD_RO_COMPAT, compat: COMPAT.HAS_JOURNAL },
 };
+
+/** STATX_ATTR_*: compressed, immutable, append, nodump, encrypted and verity. */
+const STATX_ATTRIBUTES = 0x100874;
 
 const seconds = (time: bigint): number => Number(time / 1_000_000_000n);
 
@@ -93,6 +96,10 @@ export class Ext4Super extends SuperBlock {
   private lastCommit: number;
   private countedBytes = 0;
   private recovered = false;
+  /** Error for those who wait for the disk, after the filesystem gave up. 0 as long as it works. */
+  private stopped = 0;
+  /** Errors that were passed on, to notice whether a failure is known already. */
+  private told = 0;
   /** The last user of the disk noted an error in the journal. */
   private knownError = false;
   private readonly journalRuns: { from: number; start: number; count: number }[] = [];
@@ -120,6 +127,7 @@ export class Ext4Super extends SuperBlock {
     this.disk = new Disk(kernel, this.device, this.geo.blockSize, this.geo.blocks);
     this.disk.barrier = this.options.barrier;
     this.store = new Store(this.disk, CACHE_BYTES);
+    this.store.onBadRead = (nr, e) => this.report(`cannot read block ${nr} (${e.name})`, EIO);
     if (this.geo.incompat & INCOMPAT.RECOVER) {
       if (this.options.noload && !readOnly) this.refuse(EINVAL, 'the journal must be recovered before writing');
       if (!this.options.noload) {
@@ -137,6 +145,8 @@ export class Ext4Super extends SuperBlock {
     this.clusterSize = this.blocksPerCluster * geo.blockSize;
     this.useExtents = (geo.incompat & INCOMPAT.EXTENTS) !== 0;
     const sectors = geo.roCompat & RO_COMPAT.HUGE_FILE ? 2 ** 48 : 2 ** 32;
+    this.birthTimes = geo.inodeSize > OLD_INODE_SIZE;
+    this.statxAttributes = STATX_ATTRIBUTES;
     this.maxFileSize = Math.min((2 ** 32 - 1) * geo.blockSize, sectors * 512 - geo.blockSize);
 
     const at = this.options.superBlock === null ? SUPER_OFFSET : this.options.superBlock * SUPER_SIZE;
@@ -177,28 +187,46 @@ export class Ext4Super extends SuperBlock {
     this.message(LOG_INFO, text);
   }
 
-  /** The disk is damaged. Remember it, and stop writing if that is wanted. */
-  report(text: string): void {
+  /** Let programs know that watch for errors, see FAN_FS_ERROR in fanotify_mark(2). After giving up there is no more news. */
+  private tell(errno: number, inode: Inode | null): void {
+    if (this.stopped !== 0) return;
+    this.told++;
+    this.keeper?.damaged(this, errno, inode);
+  }
+
+  /** The disk is damaged. Remember it, and stop writing if that is wanted. `inode` is the file it was found with. */
+  report(text: string, errno = EUCLEAN, inode: Inode | null = null): void {
     if (this.errors === null || this.errors.count < 100) this.message(LOG_ERR, `error: ${text}`);
     const time = this.kernel.realtime();
     if (this.errors) Object.assign(this.errors, { count: this.errors.count + 1, last: text, time });
     else this.errors = { count: 1, first: text, last: text, time };
+    this.tell(errno, inode);
+    // An error while mounting ends that anyway.
+    if (!(this.superBlock as Block | undefined)) return;
     const policy = this.options.errors ?? { 2: 'remount-ro', 3: 'panic' }[this.superBlock.view.getUint16(this.superAt + SB.errors, true)] ?? 'continue';
     if (policy !== 'continue' && !this.readOnly) this.freeze('remounted read-only after an error');
   }
 
-  corrupt(text: string): never {
-    this.report(text);
+  corrupt(text: string, inode: Inode | null = null): never {
+    this.report(text, EUCLEAN, inode);
     return fail(EUCLEAN);
   }
 
   /** Nothing is written any more, not even what is waiting. The journal brings back the last good state. */
-  private freeze(why: string): void {
+  private freeze(why: string, errno = EIO): void {
     if (this.store.frozen) return;
     this.message(LOG_ERR, why);
     this.store.frozen = true;
+    this.stopped = errno;
+    if (!this.readOnly) this.quietly(() => this.journal?.abort());
     this.readOnly = true;
-    this.quietly(() => this.journal?.abort());
+  }
+
+  /** Writing failed with `e` in a way that cannot be repaired. `told` is from before the attempt. */
+  private giveUp(what: string, e: unknown, told: number): void {
+    if (!(e instanceof Errno)) return;
+    if (this.told === told) this.tell(EIO, null);
+    this.freeze(`${what} (${e.name}), nothing is written any more`);
   }
 
   /** Run something whose failure must not stop the caller. The reason was logged already. */
@@ -358,6 +386,7 @@ export class Ext4Super extends SuperBlock {
     }
     this.commit();
     if (this.store.frozen) return;
+    const { told } = this;
     try {
       this.checkpoint(false);
       this.journal?.close();
@@ -372,7 +401,7 @@ export class Ext4Super extends SuperBlock {
       this.guard?.release(this.kernel.realtime());
     } catch (e) {
       // There is no way back to a journal that is half closed.
-      if (e instanceof Errno) this.freeze(`could not finish writing (${e.name}), nothing is written any more`);
+      this.giveUp('could not finish writing', e, told);
       throw e;
     }
     this.guard = null;
@@ -382,6 +411,13 @@ export class Ext4Super extends SuperBlock {
   override remount(readOnly: boolean, options: ByteString): void {
     const next = parseOptions(options, this.options);
     if (next.superBlock !== this.options.superBlock || next.noload !== this.options.noload) fail(EINVAL);
+    if (next.abort && this.stopped === 0) {
+      // For tests of how programs cope with it.
+      this.options = next;
+      this.tell(ESHUTDOWN, null);
+      this.freeze('gives up, because the option "abort" asks for it', EROFS);
+      return;
+    }
     if (readOnly) {
       this.stopWriting();
       this.readOnly = true;
@@ -397,6 +433,9 @@ export class Ext4Super extends SuperBlock {
   override shutdown(): void {
     // Nobody is left who could do something about an error.
     this.quietly(() => this.stopWriting());
+    // Still there when writing had to stop. Others may repair the disk now.
+    this.quietly(() => this.guard?.release(this.kernel.realtime()));
+    this.guard = null;
     for (const inode of this.inodes.values()) inode.pages?.drop();
     this.inodes.clear();
     this.dirty.clear();
@@ -522,6 +561,7 @@ export class Ext4Super extends SuperBlock {
     if (this.committing || this.store.frozen || this.readOnly) return;
     if (this.store.busy) throw new Error('ext4 commit inside of an operation');
     this.committing = true;
+    const { told } = this;
     try {
       // First all content, then the metadata that shows it.
       for (const inode of [...this.dirty.values()]) {
@@ -534,7 +574,7 @@ export class Ext4Super extends SuperBlock {
       this.lastCommit = this.kernel.now();
     } catch (e) {
       if (!(e instanceof Errno)) throw e;
-      this.freeze(`commit failed with ${e.name}, nothing is written any more`);
+      this.giveUp('commit failed', e, told);
       throw e;
     } finally {
       this.committing = this.covered = false;
@@ -604,18 +644,22 @@ export class Ext4Super extends SuperBlock {
   }
 
   syncInode(inode: Ext4Inode, dataOnly: boolean): void {
-    if (this.store.frozen) fail(EIO);
+    if (this.stopped !== 0) fail(this.stopped);
     if (this.readOnly) return;
     inode.pages?.writeOut();
     if (dataOnly && inode.pages && inode.layoutChangedIn < this.transaction && inode.pending.empty && inode.shownSize === inode.size) this.disk.flush();
     else this.commit();
-    if (this.store.frozen) fail(EIO);
+    if (this.stopped !== 0) fail(this.stopped);
   }
 
   override writeback(): void {
     if (this.readOnly || this.kernel.now() - this.lastCommit < this.options.commit * 1e9) return;
     this.sync();
-    if (this.guard && !this.guard.renew(this.kernel.realtime())) this.freeze('is used by another system at the same time');
+    if (this.guard && !this.guard.renew(this.kernel.realtime())) {
+      this.guard = null;
+      this.tell(EIO, null);
+      this.freeze('is used by another system at the same time');
+    }
   }
 
   // ---- inodes
@@ -671,8 +715,12 @@ export class Ext4Super extends SuperBlock {
   /** Make sense of an inode record, or find it damaged. */
   openRecord(ino: number, raw: Uint8Array): Ext4Inode {
     const { geo } = this;
-    const bad = (what: string): never => this.corrupt(`inode ${ino} has ${what}`);
     const inode = new Ext4Inode(this, ino, raw);
+    const bad = (what: string): never => {
+      // Only good for naming the culprit. Its storage must not be touched.
+      inode.erased = true;
+      return this.corrupt(`inode ${ino} has ${what}`, inode);
+    };
     if (geo.inodeSize > OLD_INODE_SIZE) {
       const extra = inode.extraSize;
       if (extra % 4 !== 0 || OLD_INODE_SIZE + extra > geo.inodeSize) bad('an impossible size of its extra fields');
@@ -693,10 +741,10 @@ export class Ext4Super extends SuperBlock {
 
   /** What a directory entry leads to. */
   inodeFromEntry(ino: number, dir: Ext4Inode): Ext4Inode {
-    if (ino > this.geo.inodes || (ino < this.geo.firstInode && ino !== ROOT_INODE)) this.corrupt(`directory ${dir.ino} has an entry for inode ${ino}`);
+    if (ino > this.geo.inodes || (ino < this.geo.firstInode && ino !== ROOT_INODE)) this.corrupt(`directory ${dir.ino} has an entry for inode ${ino}`, dir);
     const inode = this.getInode(ino);
-    if (inode.nlink === 0 && !inode.orphan) this.corrupt(`directory ${dir.ino} has an entry for the deleted inode ${ino}`);
-    if (inode.flags & FL.EA_INODE) this.corrupt(`directory ${dir.ino} has an entry for the attribute value ${ino}`);
+    if (inode.nlink === 0 && !inode.orphan) this.corrupt(`directory ${dir.ino} has an entry for the deleted inode ${ino}`, dir);
+    if (inode.flags & FL.EA_INODE) this.corrupt(`directory ${dir.ino} has an entry for the attribute value ${ino}`, dir);
     return inode;
   }
 
@@ -843,6 +891,11 @@ export class Ext4Super extends SuperBlock {
     const uid = this.options.resuid ?? this.superBlock.view.getUint16(this.superAt + SB.reservedUid, true);
     const gid = this.options.resgid ?? this.superBlock.view.getUint16(this.superAt + SB.reservedGid, true);
     return task.cred.fsuid === uid || (gid !== 0 && task.cred.inGroup(gid)) || task.capable(CAP_SYS_RESOURCE);
+  }
+
+  /** May the current thread use up shared resources? */
+  isAdministrator(): boolean {
+    return this.kernel.currentTask?.()?.capable(CAP_SYS_RESOURCE) ?? true;
   }
 
   /** Blocks that never hold files. */

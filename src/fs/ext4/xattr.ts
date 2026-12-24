@@ -127,7 +127,7 @@ export class Xattrs {
 
   private decode(area: Uint8Array, start: number, base: number): Attribute[] {
     const fs = this.inode.fs;
-    const bad = (what: string): never => fs.corrupt(`inode ${this.inode.ino}: ${what} in extended attributes`);
+    const bad = (what: string): never => fs.corrupt(`inode ${this.inode.ino}: ${what} in extended attributes`, this.inode);
     const v = new DataView(area.buffer, area.byteOffset, area.length);
     const list: Attribute[] = [];
     for (let at = start; ; ) {
@@ -170,11 +170,11 @@ export class Xattrs {
 
   private readBlock(nr: number): Block {
     const fs = this.inode.fs;
-    if (!fs.canOwn(nr, 1)) fs.corrupt(`inode ${this.inode.ino}: attribute block ${nr} is in an impossible place`);
+    if (!fs.canOwn(nr, 1)) fs.corrupt(`inode ${this.inode.ino}: attribute block ${nr} is in an impossible place`, this.inode);
     const b = fs.store.read(nr);
-    if (b.view.getUint32(0, true) !== XATTR_MAGIC || b.view.getUint32(8, true) !== 1) fs.corrupt(`block ${nr} is no attribute block`);
+    if (b.view.getUint32(0, true) !== XATTR_MAGIC || b.view.getUint32(8, true) !== 1) fs.corrupt(`block ${nr} is no attribute block`, this.inode);
     if (!b.checked) {
-      if (fs.geo.checksums && b.view.getInt32(16, true) !== blockChecksum(b, fs.geo.seed)) fs.corrupt(`checksum of attribute block ${nr} is wrong`);
+      if (fs.geo.checksums && b.view.getInt32(16, true) !== blockChecksum(b, fs.geo.seed)) fs.corrupt(`checksum of attribute block ${nr} is wrong`, this.inode);
       b.checked = true;
       b.seal = (x) => sealBlock(x, fs);
       this.remember(b.view.getUint32(12, true), nr);

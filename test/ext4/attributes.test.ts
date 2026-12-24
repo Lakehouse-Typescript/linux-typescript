@@ -3,9 +3,10 @@ import { writeFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { entryHash } from '../../src/fs/ext4/xattr.ts';
 import { decodeTime, encodeTime } from '../../src/fs/ext4/times.ts';
+import { EINVAL, EOPNOTSUPP } from '../../src/kernel/errno.ts';
 import { toBytes } from '../../src/lib/bytes.ts';
 import { StructWriter } from '../../src/lib/struct.ts';
-import { MB, ROOT, check, debugfs, get, list, loadDisk, makeImage, mount, noTools, pattern, read, run, saveDisk, tempFile, truncate, write } from './support.ts';
+import { MB, ROOT, check, debugfs, fallocate, get, list, loadDisk, makeImage, mount, noTools, pattern, read, run, saveDisk, tempFile, truncate, write } from './support.ts';
 
 const text = (s: string): Uint8Array => toBytes(s);
 
@@ -194,15 +195,112 @@ test('flags, and which of them new files take over', { skip: noTools }, () => {
   const fs = mount(disk);
   const [SYNC, IMMUTABLE, NODUMP, NOATIME, DIRSYNC, TOPDIR, EXTENTS] = [0x8, 0x10, 0x40, 0x80, 0x10000, 0x20000, 0x80000];
   const dir = fs.root.mkdir('dir', 0o755, ROOT);
+  assert.equal(fs.statxAttributes, 0x100874);
+  assert.equal(fs.birthTimes, true);
   dir.setFlags(dir.attributes | SYNC | IMMUTABLE | NODUMP | NOATIME | DIRSYNC | TOPDIR);
   const file = dir.create('file', 0o100644, ROOT, 0);
   assert.equal(file.attributes, SYNC | NODUMP | NOATIME | EXTENTS);
   assert.equal(dir.mkdir('sub', 0o755, ROOT).attributes, SYNC | NODUMP | NOATIME | DIRSYNC | EXTENTS);
-  file.setFlags(EXTENTS | DIRSYNC);
-  assert.equal(file.attributes, EXTENTS);
-  assert.throws(() => file.setFlags(0), /EOPNOTSUPP/);
   fs.shutdown();
   check(disk);
+});
+
+test('what FS_IOC_SETFLAGS says to every flag', { skip: noTools }, () => {
+  // As on a real system. Flags for directories only are an error for files, those of the filesystem itself are ignored.
+  const always = 0x2000 | 0x40000 | 0x200000 | 0x800000 | 0x1000000 | 0x4000000 | 0x8000000 | 0x40000000 | 0x80000000;
+  const ignored = [0x100, 0x200, 0x400, 0x800, 0x1000, 0x100000, 0x10000000];
+  for (const type of ['ext4', 'ext2']) {
+    const disk = makeImage(16 * MB, ['-t', type]);
+    const fs = mount(disk);
+    const plain = type === 'ext4' ? 0x80000 : 0;
+    for (const inode of [fs.root.create('file', 0o100644, ROOT, 0), fs.root.mkdir('dir', 0o755, ROOT)]) {
+      const refused = always | (inode.pages ? 0x10000 | 0x20000 | 0x20000000 : 0);
+      for (let bit = 0; bit < 32; bit++) {
+        const flag = (1 << bit) >>> 0;
+        const set = (): void => inode.setFlags((plain | flag) >>> 0);
+        const what = `${type} 0x${flag.toString(16)}`;
+        if (flag === 0x80000 && !plain) assert.throws(set, { errno: EINVAL }, what);
+        else if (flag & refused) assert.throws(set, { errno: EOPNOTSUPP }, what);
+        else set();
+        assert.equal(inode.attributes, flag & refused || ignored.includes(flag) || flag === 0x80000 ? plain : plain | flag, what);
+        inode.setFlags(plain);
+      }
+    }
+    fs.shutdown();
+    check(disk);
+  }
+});
+
+test('flags about the storage are hidden, and stay', { skip: noTools }, () => {
+  const disk = makeImage(16 * MB);
+  let fs = mount(disk);
+  fs.root.create('file', 0o100644, ROOT, 0);
+  fs.shutdown();
+  const path = tempFile();
+  saveDisk(disk, path);
+  run('debugfs', ['-w', '-R', 'sif file flags 0x82100', path]);
+  const changed = loadDisk(path);
+  fs = mount(changed);
+  const file = get(fs, 'file');
+  assert.equal(file.attributes, 0x80100);
+  file.setFlags(0x80040);
+  assert.equal(file.attributes, 0x80140);
+  fs.shutdown();
+  assert.match(debugfs(changed, 'stat file'), /Flags: 0x82140/);
+});
+
+test('chattr +e and -e change the kind of map', { skip: noTools }, () => {
+  const EXTENTS = 0x80000;
+  const path = tempFile();
+  saveDisk(makeImage(64 * MB, ['-t', 'ext4', '-O', '^extent,^64bit', '-b', '1024']), path);
+  let fs = mount(loadDisk(path));
+  const content: Record<string, Uint8Array> = { empty: new Uint8Array(0), short: pattern(5000, 1), long: pattern(9 * MB, 2), sparse: pattern(20 * MB, 3) };
+  content.sparse!.fill(0, 7000, 19 * MB);
+  for (const [name, data] of Object.entries(content)) {
+    const file = fs.root.create(name, 0o100644, ROOT, 0);
+    if (name !== 'sparse') write(file, 0, data);
+    else for (const [from, to] of [[0, 7000], [19 * MB, 20 * MB]] as const) write(file, from, data.subarray(from, to));
+    assert.throws(() => file.setFlags(EXTENTS), { errno: EINVAL });
+  }
+  const dir = fs.root.mkdir('dir', 0o755, ROOT);
+  for (let i = 0; i < 1000; i++) dir.create(`name${i}`, 0o100644, ROOT, 0);
+  fs.shutdown();
+  saveDisk(fs.device, path);
+  run('tune2fs', ['-O', 'extent', path]);
+
+  const disk = loadDisk(path);
+  fs = mount(disk);
+  for (const name of [...Object.keys(content), 'dir']) {
+    const inode = get(fs, name);
+    // Also with content that is still on its way.
+    if (name === 'long') write(inode, 100, (content[name]!.fill(7, 100, 90_000)).subarray(100, 90_000));
+    const { blocks } = inode;
+    inode.setFlags(inode.attributes | EXTENTS);
+    assert.ok(inode.attributes & EXTENTS && inode.blocks <= blocks, name);
+  }
+  const verify = (): void => {
+    for (const [name, data] of Object.entries(content)) assert.deepEqual(read(get(fs, name)), data, name);
+    assert.equal(list(get(fs, 'dir')).length, 1000);
+  };
+  verify();
+  fs.shutdown();
+  check(disk);
+  fs = mount(disk);
+  verify();
+  // Only a single run within the first twelve blocks can go back.
+  for (const name of ['empty', 'short']) get(fs, name).setFlags(0);
+  for (const name of ['long', 'sparse', 'dir']) assert.throws(() => get(fs, name).setFlags(0), { errno: EOPNOTSUPP }, name);
+  const reserved = fs.root.create('reserved', 0o100644, ROOT, 0);
+  fallocate(reserved, 0, 0, 3000);
+  assert.throws(() => reserved.setFlags(0), { errno: EOPNOTSUPP });
+  verify();
+  content.short = pattern(300_000, 4);
+  write(get(fs, 'short'), 0, content.short);
+  fs.shutdown();
+  check(disk);
+  fs = mount(disk);
+  verify();
+  assert.equal(get(fs, 'short').attributes & EXTENTS, 0);
 });
 
 test('small files and directories inside of their inodes', { skip: noTools }, () => {

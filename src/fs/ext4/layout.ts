@@ -227,6 +227,8 @@ export const FL = {
   APPEND: 0x20,
   NODUMP: 0x40,
   NOATIME: 0x80,
+  DIRTY: 0x100,
+  COMPRBLK: 0x200,
   NOCOMPR: 0x400,
   ENCRYPT: 0x800,
   INDEX: 0x1000,
@@ -238,16 +240,24 @@ export const FL = {
   EXTENTS: 0x80000,
   VERITY: 0x100000,
   EA_INODE: 0x200000,
+  EOFBLOCKS: 0x400000,
   DAX: 0x2000000,
   INLINE_DATA: 0x10000000,
   PROJINHERIT: 0x20000000,
   CASEFOLD: 0x40000000,
 } as const;
 
-/** What chattr may change. The rest describes how the file is stored. */
+// What FS_IOC_SETFLAGS does with each flag was observed on a real system.
+/** What chattr may change in any file. */
 export const USER_FLAGS =
-  FL.SECRM | FL.UNRM | FL.COMPR | FL.SYNC | FL.IMMUTABLE | FL.APPEND | FL.NODUMP | FL.NOATIME | FL.NOCOMPR | FL.JOURNAL_DATA |
-  FL.NOTAIL | FL.DIRSYNC | FL.TOPDIR | FL.DAX | FL.PROJINHERIT;
+  FL.SECRM | FL.UNRM | FL.COMPR | FL.SYNC | FL.IMMUTABLE | FL.APPEND | FL.NODUMP | FL.NOATIME | FL.JOURNAL_DATA | FL.NOTAIL |
+  FL.EOFBLOCKS | FL.DAX;
+/** What it may change in directories only. */
+export const USER_DIRECTORY_FLAGS = FL.DIRSYNC | FL.TOPDIR | FL.PROJINHERIT;
+/** Shown to programs, which may hand them back. That changes nothing. */
+export const FIXED_FLAGS = FL.DIRTY | FL.COMPRBLK | FL.NOCOMPR | FL.ENCRYPT | FL.INDEX | FL.VERITY | FL.INLINE_DATA;
+/** The others tell how a file is stored, and are nobody's business. */
+export const VISIBLE_FLAGS = USER_FLAGS | USER_DIRECTORY_FLAGS | FIXED_FLAGS | FL.EXTENTS | FL.CASEFOLD;
 /** Flags that new files take over from their directory. Observed with chattr and lsattr. */
 export const INHERITED_FLAGS =
   FL.SECRM | FL.UNRM | FL.COMPR | FL.SYNC | FL.NODUMP | FL.NOATIME | FL.NOCOMPR | FL.JOURNAL_DATA | FL.NOTAIL | FL.DIRSYNC |

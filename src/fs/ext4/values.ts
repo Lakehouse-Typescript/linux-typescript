@@ -18,9 +18,9 @@ export class ValueInodes {
     this.fs = fs;
   }
 
-  private open(ino: number, size: number): Ext4Inode {
+  private open(ino: number, size: number, owner: Ext4Inode | null = null): Ext4Inode {
     const inode = this.fs.getInode(ino);
-    if (!(inode.flags & FL.EA_INODE) || inode.size !== size) this.fs.corrupt(`inode ${ino} does not hold an attribute value`);
+    if (!(inode.flags & FL.EA_INODE) || inode.size !== size) this.fs.corrupt(`inode ${ino} does not hold an attribute value`, owner);
     return inode;
   }
 
@@ -34,13 +34,13 @@ export class ValueInodes {
   }
 
   read(ino: number, size: number, owner: Ext4Inode): Uint8Array {
-    const inode = this.open(ino, size);
+    const inode = this.open(ino, size, owner);
     const value = inode.readMeta(size);
     const hash = crc32c(this.fs.geo.seed, value);
     const good = inode.view.getInt32(INO.atime, true) === hash;
     // An older form names the owner instead of keeping a hash.
     const old = inode.view.getUint32(INO.mtime, true) === owner.ino && inode.generation === owner.generation;
-    if (!good && !old) this.fs.corrupt(`attribute value in inode ${ino} is damaged`);
+    if (!good && !old) this.fs.corrupt(`attribute value in inode ${ino} is damaged`, owner);
     if (good) this.remember(hash, ino);
     return value;
   }

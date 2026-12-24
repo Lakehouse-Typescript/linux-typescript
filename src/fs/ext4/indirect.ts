@@ -31,7 +31,7 @@ export class IndirectMap implements BlockMap {
       if (rest < this.fan ** levels) return { slot: DIRECT + levels - 1, levels, rest };
       rest -= this.fan ** levels;
     }
-    return this.inode.fs.corrupt(`inode ${this.inode.ino}: block ${logical} is out of reach`);
+    return this.inode.fs.corrupt(`inode ${this.inode.ino}: block ${logical} is out of reach`, this.inode);
   }
 
   private rootAt(slot: number): number {
@@ -41,7 +41,7 @@ export class IndirectMap implements BlockMap {
   /** Read a pointer and make sure that it can be one. */
   private pointer(view: DataView, at: number): number {
     const nr = view.getUint32(at, true);
-    if (nr !== 0 && !this.inode.fs.canOwn(nr, 1)) this.inode.fs.corrupt(`inode ${this.inode.ino}: block map points to ${nr}`);
+    if (nr !== 0 && !this.inode.fs.canOwn(nr, 1)) this.inode.fs.corrupt(`inode ${this.inode.ino}: block map points to ${nr}`, this.inode);
     return nr;
   }
 

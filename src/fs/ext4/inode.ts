@@ -8,6 +8,7 @@ import { Inode, S_IFMT, isDir, isLink, isReg } from '../vfs.ts';
 import type { AttrChange, DirEmit, Owner, StoredExtent } from '../vfs.ts';
 import { aclFromDisk, aclFromUser, aclToDisk, aclToUser } from './acl.ts';
 import { crc32c, crc32cU32, crc32cZeros } from './crc.ts';
+import { convertMap } from './convert.ts';
 import type { Directory } from './directory.ts';
 import { ExtentTree, LOGICAL_LIMIT } from './extents.ts';
 import type { BlockMap, MapRun } from './extents.ts';
@@ -15,7 +16,7 @@ import { extentsOf } from './fiemap.ts';
 import type { Ext4Super } from './filesystem.ts';
 import type { Window, WindowOwner } from './groups.ts';
 import { IndirectMap } from './indirect.ts';
-import { DIRECTORY_FLAGS, FL, INO, MAP_BYTES, OLD_INODE_SIZE, RO_COMPAT, USER_FLAGS } from './layout.ts';
+import { FIXED_FLAGS, FL, INO, MAP_BYTES, OLD_INODE_SIZE, RO_COMPAT, USER_DIRECTORY_FLAGS, USER_FLAGS, VISIBLE_FLAGS } from './layout.ts';
 import { Ranges } from './ranges.ts';
 import type { Block } from './store.ts';
 import { clampTime, decodeTime, encodeTime } from './times.ts';
@@ -130,8 +131,7 @@ export class Ext4Inode extends Inode implements WindowOwner {
     this.uid = v.getUint16(INO.uidLo, true) + v.getUint16(INO.uidHi, true) * 65536;
     this.gid = v.getUint16(INO.gidLo, true) + v.getUint16(INO.gidHi, true) * 65536;
     this.nlink = v.getUint16(INO.links, true);
-    this.flags = v.getUint32(INO.flags, true);
-    this.attributes = this.flags;
+    this.setFlagBits(v.getUint32(INO.flags, true));
     this.size = v.getUint32(INO.sizeLo, true);
     if (isReg(this.mode) || isDir(this.mode)) this.size += v.getUint32(INO.sizeHi, true) * 2 ** 32;
     this.storedSize = this.shownSize = this.size;
@@ -231,7 +231,7 @@ export class Ext4Inode extends Inode implements WindowOwner {
     const pending = this.pending.empty ? null : this.pending.copy();
     store.onUndo(() => {
       this.raw.set(raw);
-      Object.assign(this, { mode, uid, gid, nlink, size, blocks, atime, mtime, ctime, flags, attributes: flags, xattrBlock, storedSize, orphan });
+      Object.assign(this, { mode, uid, gid, nlink, size, blocks, atime, mtime, ctime, flags, attributes: flags & VISIBLE_FLAGS, xattrBlock, storedSize, orphan });
       this.pending = pending ?? new Ranges();
       this.xattrs.forget();
       this.dir?.forget();
@@ -250,15 +250,16 @@ export class Ext4Inode extends Inode implements WindowOwner {
     this.blocks += (n * this.fs.clusterSize) / 512;
   }
 
-  private setFlagBits(flags: number): void {
-    this.flags = this.attributes = flags >>> 0;
+  setFlagBits(flags: number): void {
+    this.flags = flags >>> 0;
+    this.attributes = this.flags & VISIBLE_FLAGS;
   }
 
-  /** Extents where possible, so that new blocks can be marked as unwritten. */
-  startMap(): void {
+  /** An empty map. Extents where possible, so that new blocks can be marked as unwritten. */
+  startMap(extents = this.fs.useExtents): void {
     this.touch();
-    this.setFlagBits(this.flags & ~(FL.INLINE_DATA | FL.EXTENTS) | (this.fs.useExtents ? FL.EXTENTS : 0));
-    if (this.fs.useExtents) this.fs.emptyTree(this.view);
+    this.setFlagBits(this.flags & ~(FL.INLINE_DATA | FL.EXTENTS) | (extents ? FL.EXTENTS : 0));
+    if (extents) this.fs.emptyTree(this.view);
     else this.raw.fill(0, INO.map, INO.map + MAP_BYTES);
     this.last = null;
     this.map = this.newMap();
@@ -473,7 +474,7 @@ export class Ext4Inode extends Inode implements WindowOwner {
   /** Block `logical` of a directory, from the metadata cache. */
   metaBlock(logical: number): Block {
     const run = this.at(logical);
-    if (run.physical === 0) this.fs.corrupt(`inode ${this.ino} has a hole at block ${logical}`);
+    if (run.physical === 0) this.fs.corrupt(`inode ${this.ino} has a hole at block ${logical}`, this);
     return this.fs.store.read(run.physical + logical - run.logical);
   }
 
@@ -573,6 +574,8 @@ export class Ext4Inode extends Inode implements WindowOwner {
     const length = Math.min(PAGE, this.size - offset);
     if (length <= 0) return;
     const { fs } = this;
+    // The filesystem gave up. Whoever wants to know what became of the content hears it from fsync(2).
+    if (fs.store.frozen) return;
     if (this.flags & FL.INLINE_DATA) fs.atomic(() => this.leaveInline());
     let data = src;
     if (length < PAGE) {
@@ -948,8 +951,10 @@ export class Ext4Inode extends Inode implements WindowOwner {
 
   override setFlags(flags: number): void {
     this.fs.mustBeWritable();
-    if ((flags ^ this.flags) & FL.EXTENTS) fail(EOPNOTSUPP);
-    const allowed = isDir(this.mode) ? USER_FLAGS : USER_FLAGS & ~(DIRECTORY_FLAGS | FL.TOPDIR);
+    const allowed = isDir(this.mode) ? USER_FLAGS | USER_DIRECTORY_FLAGS : USER_FLAGS;
+    if (flags & ~(allowed | FIXED_FLAGS | FL.EXTENTS)) fail(EOPNOTSUPP);
+    if ((flags ^ this.flags) & FL.JOURNAL_DATA && !this.fs.isAdministrator()) fail(EPERM);
+    if ((flags ^ this.flags) & FL.EXTENTS) convertMap(this, (flags & FL.EXTENTS) !== 0);
     this.fs.atomic(() => {
       this.touch();
       this.setFlagBits((flags & allowed) | (this.flags & ~allowed));
@@ -969,7 +974,7 @@ export class Ext4Inode extends Inode implements WindowOwner {
     else if (this.isShortLink) target = cString(this.raw, INO.map, this.size);
     else if (this.size > PAGE) return fail(EIO);
     else target = cString(this.readMeta(this.size));
-    if (target.length === 0) this.fs.corrupt(`symbolic link ${this.ino} is empty`);
+    if (target.length === 0) this.fs.corrupt(`symbolic link ${this.ino} is empty`, this);
     return target;
   }
 
