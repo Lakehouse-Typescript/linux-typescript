@@ -1,5 +1,6 @@
 /** A TCP socket as programs see it, see tcp(7). */
 import type { TaskContext } from '../../kernel/context.ts';
+import { NET_BIND_TCP, NET_CONNECT_TCP } from '../../kernel/landlock.ts';
 import {
   EADDRNOTAVAIL, EAGAIN, EALREADY, ECONNABORTED, ECONNRESET, EINPROGRESS, EINVAL, EISCONN, ENETUNREACH, ENOTCONN, fail,
 } from '../../kernel/errno.ts';
@@ -48,6 +49,8 @@ export type Gatekeeper = (c: Conn, syn: Packet) => boolean;
 export class TcpSocket extends InetSocket {
   conn: Conn | null = null;
   private progress = IDLE;
+  /** connect(2) says no: the socket has listened before, or was shut down while it connected. */
+  private spent = false;
   // Bound by the program, so it stays when a connection ends.
   portByUser = false;
   private ipByUser = false;
@@ -56,6 +59,8 @@ export class TcpSocket extends InetSocket {
   private portGone = false;
   /** A socket that ever had a connection cannot become a listener. */
   private wasConnected = false;
+  /** What was shut down when it began to listen. The connections come to the world like that. */
+  private bequest = 0;
   private readShut = false;
   private writeShut = false;
 
@@ -120,32 +125,39 @@ export class TcpSocket extends InetSocket {
   // ---- names
 
   override bind(task: TaskContext, address: Uint8Array): void {
+    task.cred.domain?.demandPort(this.family, address, NET_BIND_TCP);
     const e = this.readBind(task, address);
     if (isMulticast(e.ip) || (typeof e.ip === 'number' && e.ip !== 0 && this.ns.routes.addressType(e.ip) === RTN_BROADCAST)) fail(EADDRNOTAVAIL);
-    if (this.state !== CLOSE || (this.localPort !== 0 && !this.portGone) || this.conn !== null) fail(EINVAL);
-    this.forgetPort();
+    if (this.state !== CLOSE || (this.localPort !== 0 && !this.portGone)) fail(EINVAL);
+    if (this.conn?.state === TIME_WAIT) this.conn.finish();
     if (e.port === 0 && this.bindWithoutPort) {
+      this.forgetPort();
       this.localIp = e.ip;
       this.ipByUser = true;
       return;
     }
+    if (!this.ipByUser) this.localIp = this.family === C.AF_INET6 ? ANY6 : 0;
     this.ns.tcp.claim(this, e.ip, e.port);
+    this.portGone = false;
     this.localIp = e.ip;
     this.bound = true;
     this.portByUser = true;
     this.portAsked = e.port !== 0;
-    this.ipByUser = !isAny(e.ip);
+    // Once chosen, the address stays when a connection ends, even if it was chosen before the latest bind.
+    this.ipByUser ||= !isAny(e.ip);
     if (typeof e.ip === 'string') this.scope = e.scope;
     if (e.scope && this.boundDevice === 0) this.boundDevice = e.scope;
   }
 
   override connect(task: TaskContext, address: Uint8Array, nonBlocking: boolean): Maybe<number> {
     if (address.length < 2) fail(EINVAL);
+    task.cred.domain?.demandPort(this.family, address, NET_CONNECT_TCP);
     if (addressFamily(address) === C.AF_UNSPEC) {
       this.disconnect();
       return 0;
     }
     if (this.progress === CONNECTED || this.accepting) return -EISCONN;
+    if (this.spent) fail(EINVAL);
     if (this.progress === CONNECTING) {
       const known = this.outcome();
       if (known !== null) return known;
@@ -175,13 +187,9 @@ export class TcpSocket extends InetSocket {
       this.progress = CONNECTED;
       return 0;
     }
-    if (conn !== null && conn.irs !== 0 && !this.pendingError) {
-      // It existed for a while, and is gone already.
-      this.progress = CONNECTED;
-      return 0;
-    }
     this.progress = IDLE;
     this.conn = null;
+    this.readShut = this.writeShut = false;
     if (!this.ipByUser) this.localIp = this.family === C.AF_INET6 ? ANY6 : 0;
     this.remoteIp = null;
     return -(this.takeError() || ECONNABORTED);
@@ -211,7 +219,6 @@ export class TcpSocket extends InetSocket {
     this.remoteIp = path.dst;
     this.remotePort = e.port;
     this.scope = e.scope;
-    this.readShut = this.writeShut = false;
     this.pendingError = 0;
     this.progress = CONNECTING;
     this.conn = new Conn(this, path.src, this.localPort, path.dst, e.port, path, choice.oif);
@@ -223,6 +230,7 @@ export class TcpSocket extends InetSocket {
   private disconnect(): void {
     if (this.accepting) this.stopListening();
     const { conn } = this;
+    if (this.progress !== IDLE) this.spent = false;
     if (conn) {
       const alive = conn.state !== CLOSE && conn.state !== TIME_WAIT && conn.state !== SYN_SENT;
       if (alive) sendReset(conn);
@@ -233,15 +241,18 @@ export class TcpSocket extends InetSocket {
     this.progress = IDLE;
     this.remoteIp = null;
     this.remotePort = 0;
-    if (!this.portAsked && this.localPort !== 0) {
-      this.ns.tcp.release(this);
-      this.portByUser = false;
-      this.portGone = true;
-    }
+    this.givePortBack();
     this.readShut = this.writeShut = false;
     if (!this.ipByUser) this.localIp = this.family === C.AF_INET6 ? ANY6 : 0;
   }
 
+  /** Only a port that the program asked for outlives the connection. The old number can still be seen. */
+  private givePortBack(): void {
+    if (this.portAsked || this.localPort === 0 || this.portGone) return;
+    this.portByUser = false;
+    this.portGone = true;
+    if (this.conn?.state !== TIME_WAIT) this.ns.tcp.release(this);
+  }
   private forgetPort(): void {
     if (this.portGone) this.localPort = 0;
     this.portGone = false;
@@ -251,22 +262,32 @@ export class TcpSocket extends InetSocket {
     if (peer && (this.conn === null || this.state === CLOSE || this.state === SYN_SENT)) return fail(ENOTCONN);
     return super.address(peer);
   }
+  /** Also when the other end is gone already. */
+  override acceptedFrom(): Uint8Array {
+    return super.address(true);
+  }
 
   // ---- listening
 
   override listen(_task: TaskContext | null, backlog: number): void {
     if (!this.accepting) {
-      if (this.conn !== null || this.progress !== IDLE || this.wasConnected) fail(EINVAL);
+      if (this.progress !== IDLE) fail(EINVAL);
+      this.forgetPort();
+      this.ns.tcp.demandListen(this);
+      if (this.conn !== null || this.wasConnected) fail(EINVAL);
       this.ns.tcp.listen(this);
       this.accepting = true;
+      this.bequest = this.shutdownMask;
       this.readShut = this.writeShut = false;
     }
     this.backlog = Math.min(backlog >>> 0, this.ns.sysctl.somaxconn);
   }
   stopListening(errno = 0): void {
     this.accepting = false;
+    this.spent = true;
     if (errno !== 0) this.setError(errno);
     this.ns.tcp.unlisten(this);
+    if (!this.closed) this.givePortBack();
     for (const c of [...this.opening]) c.finish();
     this.opening.clear();
     for (const c of this.ready.splice(0)) c.abort();
@@ -350,6 +371,7 @@ export class TcpSocket extends InetSocket {
   completed(c: Conn): void {
     this.opening.delete(c);
     this.ready.push(c);
+    if (this.bequest & 2) c.finishSending();
     this.ns.mib.tcp.PassiveOpens++;
     this.incoming.wake(READABLE);
   }
@@ -384,6 +406,8 @@ export class TcpSocket extends InetSocket {
     s.boundDevice = this.boundDevice;
     s.ipByUser = this.ipByUser;
     s.wasConnected = true;
+    s.readShut = (this.bequest & 1) !== 0;
+    s.writeShut = (this.bequest & 2) !== 0;
     s.progress = CONNECTED;
     s.conn = c;
     c.sock = s;
@@ -392,6 +416,7 @@ export class TcpSocket extends InetSocket {
     c.optionsChanged();
     c.ack.tuneSendBuffer();
     if (c.state === CLOSE) this.ns.tcp.release(s);
+    s.pendingError = c.failure;
     return s;
   }
   private inherit(from: TcpSocket): void {
@@ -422,7 +447,8 @@ export class TcpSocket extends InetSocket {
       this.opening.delete(c);
       return;
     }
-    if (c.state === CLOSE && (this.closed || !this.portByUser)) this.ns.tcp.release(this);
+    if (c.state === CLOSE && (this.closed || this.portGone)) this.ns.tcp.release(this);
+    if (!this.closed) this.givePortBack();
     if (!this.closed) this.wakeAll();
   }
 
@@ -440,8 +466,10 @@ export class TcpSocket extends InetSocket {
 
   override send(task: TaskContext, m: Message): Maybe<number> {
     if (m.control !== null && m.control.length > 0) this.checkControl(m.control);
-    if (m.flags & C.MSG_FASTOPEN && m.name !== null && this.progress === IDLE) {
-      this.open(m.name);
+    if (m.flags & C.MSG_FASTOPEN && (m.name !== null || this.progress === IDLE)) {
+      if (m.name === null) return -EINVAL;
+      task.cred.domain?.demandPort(this.family, m.name, NET_CONNECT_TCP);
+      if (this.progress === IDLE) this.open(m.name);
       if (m.nonBlocking) return -EINPROGRESS;
     }
     const { conn } = this;
@@ -463,6 +491,7 @@ export class TcpSocket extends InetSocket {
     if (this.pendingError) return done || -this.takeError();
     const { conn } = this;
     if (conn === null || this.writeShut || !maySend(conn.state)) return done || this.brokenPipe(task, m);
+    if (m.data.left === 0) return done;
     const room = this.room;
     if (room > 0 && (!this.unsentLowWater || conn.out.unsentBytes < this.unsentLowWater)) {
       try {
@@ -528,7 +557,8 @@ export class TcpSocket extends InetSocket {
     const want = m.data.left;
     const enough = m.flags & C.MSG_WAITALL ? want : Math.min(want, this.receiveLowWater);
     const done = this.take(m, 0);
-    if (want === 0 && this.state !== CLOSE) return 0;
+    // Even a read of nothing waits for something to read.
+    if (want === 0 && this.conn && this.conn.in.unread > 0) return 0;
     const result = done >= enough && done > 0 ? done : this.stop(m, done);
     if (result !== null) return this.finishReceive(m, result);
     return this.receiveLater(task, m, done, enough);
@@ -538,7 +568,7 @@ export class TcpSocket extends InetSocket {
     let e = 0;
     for (;;) {
       done += this.take(m, done);
-      if (done >= enough) return this.finishReceive(m, done);
+      if (enough === 0 ? this.conn !== null && this.conn.in.unread > 0 : done >= enough) return this.finishReceive(m, done);
       const result = this.stop(m, done);
       if (result !== null) return this.finishReceive(m, result);
       if (e < 0) return done > 0 ? this.finishReceive(m, done) : e;
@@ -569,7 +599,7 @@ export class TcpSocket extends InetSocket {
     }
     if (this.pendingError) return -this.takeError();
     if (this.readShut) return 0;
-    if (over) return this.progress === CONNECTED ? 0 : -ENOTCONN;
+    if (over) return this.progress === IDLE ? -ENOTCONN : 0;
     return m.nonBlocking ? -EAGAIN : null;
   }
 
@@ -642,6 +672,7 @@ export class TcpSocket extends InetSocket {
 
   override shutdown(how: number): void {
     const { conn } = this;
+    if (this.progress === CONNECTING && (this.state === SYN_SENT || this.state === CLOSE)) this.spent = true;
     if (this.accepting) {
       if (how === C.SHUT_WR) return;
       this.stopListening();
@@ -665,16 +696,22 @@ export class TcpSocket extends InetSocket {
       this.wakeAll();
       return;
     }
+    // Whoever shuts it down knows that the connection was made.
+    this.progress = CONNECTED;
     if (how !== C.SHUT_WR) this.readShut = true;
-    if (how !== C.SHUT_RD && !this.writeShut) {
+    if (how !== C.SHUT_RD) {
       this.writeShut = true;
       conn.finishSending();
     }
     this.wakeAll();
   }
+  /** Nothing will be sent any more. */
+  get mute(): boolean {
+    return this.writeShut;
+  }
   /** Data arrives although the program said that it will not read any more. */
   get deaf(): boolean {
-    return this.readShut;
+    return this.readShut || (this.accepting && (this.bequest & 1) !== 0);
   }
 
   protected override shut(): void {

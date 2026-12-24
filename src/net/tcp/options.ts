@@ -43,7 +43,10 @@ export function setTcpOption(task: TaskContext, s: TcpSocket, level: number, nam
   switch (name) {
     case C.TCP_NODELAY:
       s.noDelay = v !== 0;
-      if (s.noDelay && conn) pushOut(conn);
+      if (s.noDelay && conn) {
+        conn.more = false;
+        pushOut(conn);
+      }
       break;
     case C.TCP_CORK:
       s.cork = v !== 0;

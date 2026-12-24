@@ -183,6 +183,10 @@ export abstract class Socket extends OpenFile {
   accept(task: TaskContext, nonBlocking: boolean): Maybe<Socket | number> {
     return fail(EOPNOTSUPP);
   }
+  /** The address that accept(2) reports. */
+  acceptedFrom(): Uint8Array {
+    return this.address(true);
+  }
   /** Address of this end, or of the other end. Fails with ENOTCONN. */
   address(peer: boolean): Uint8Array {
     return fail(EOPNOTSUPP);

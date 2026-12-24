@@ -7,6 +7,8 @@ import {
   EADDRINUSE, EAGAIN, ECONNREFUSED, ECONNRESET, EINTR, EINVAL, EISCONN, EMSGSIZE, ENOSPC, ENOTCONN, EOPNOTSUPP, EPERM, EPIPE, EPROTOTYPE, ESRCH,
   ETOOMANYREFS, fail, RESTART_IF_ALLOWED,
 } from '../kernel/errno.ts';
+import { SCOPE_ABSTRACT_UNIX_SOCKET } from '../kernel/landlock.ts';
+import type { Domain } from '../kernel/landlock.ts';
 import type { Blocking, Maybe, WakeReason } from '../kernel/wait.ts';
 import { POLLERR, POLLHUP, POLLIN, POLLOUT, POLLPRI, POLLRDBAND, POLLRDHUP, POLLRDNORM, POLLWRBAND, POLLWRNORM } from '../kernel/wait.ts';
 import { fromBytes, toBytes } from '../lib/bytes.ts';
@@ -46,7 +48,6 @@ interface Parcel {
   files: OpenFile[] | null;
   /** Who sent it, for the name and to give back buffer space. */
   sender: UnixSocket;
-  name: Uint8Array;
   charge: number;
   stamp: bigint;
 }
@@ -95,12 +96,15 @@ export class UnixSocket extends Socket {
 
   constructor(task: TaskContext | null, ns: NetNamespace, type: number) {
     super(task, ns, AF_UNIX, type, 0);
+    this.home = task?.cred.domain ?? null;
     ns.unixSockets.add(this);
   }
 
   get connected(): boolean {
     return this.everConnected;
   }
+  /** Where the program that made the socket is confined. Decides who may reach its abstract name. */
+  private readonly home: Domain | null;
   /** In the queue of a listener. */
   awaited = false;
 
@@ -186,6 +190,11 @@ export class UnixSocket extends Socket {
     return found;
   }
 
+  /** landlock(7) can keep a program away from abstract names that others made. */
+  private demandReach(task: TaskContext): void {
+    if (this.name?.startsWith('\0') && task.cred.domain?.reaches(this.home, SCOPE_ABSTRACT_UNIX_SOCKET) === false) fail(EPERM);
+  }
+
   override address(peer: boolean): Uint8Array {
     if (!peer) return UnixSocket.encode(this.name);
     if (this.peer === null) return fail(ENOTCONN);
@@ -244,6 +253,7 @@ export class UnixSocket extends Socket {
     if (server.pending.length > server.backlog) return null;
     if (this.accepting) return -EINVAL;
     if (this.everConnected) return -EISCONN;
+    server.demandReach(task);
     const far = new UnixSocket(null, server.ns, this.type);
     far.name = server.name;
     far.sendBuffer = this.sendBuffer;
@@ -272,6 +282,7 @@ export class UnixSocket extends Socket {
   }
   private connectDatagram(task: TaskContext, address: Uint8Array): number {
     if (addressFamily(address) === AF_UNSPEC) {
+      this.discard();
       this.leave();
       this.everConnected = false;
       this.outgoing.wakeAll();
@@ -279,11 +290,20 @@ export class UnixSocket extends Socket {
     }
     const other = this.find(task, address);
     if (!other.takesFrom(this)) return -EPERM;
+    other.demandReach(task);
     if (this.passCredentials && this.name === null) this.autobind();
+    if (this.peer !== other) this.discard();
     this.leave();
     this.join(other);
     this.outgoing.wakeAll();
     return 0;
+  }
+  /** What the old peer sent is lost when a socket turns away from it. */
+  private discard(): void {
+    const { peer } = this;
+    if (peer === null || this.queue.length === 0) return;
+    this.empty();
+    if (peer !== this && peer.peer === this && !peer.closed) peer.setError(ECONNRESET);
   }
   /** A connected datagram socket only hears its peer. */
   private takesFrom(sender: UnixSocket): boolean {
@@ -295,7 +315,6 @@ export class UnixSocket extends Socket {
     if (!this.accepting) return -EINVAL;
     const s = this.takePending(task);
     if (s) return s;
-    if (this.readShut) return -EINVAL;
     if (nonBlocking) return -EAGAIN;
     return this.acceptLater(task);
   }
@@ -372,7 +391,7 @@ export class UnixSocket extends Socket {
       cred = { ...credOf(task.identity, task.cred), uid: task.cred.uid, gid: task.cred.gid };
     }
     const stamp = to.timestamps || to.timestamping ? this.ns.kernel.realtime() : 0n;
-    return { data, used: 0, cred, files, sender: this, name: UnixSocket.encode(this.name), charge, stamp };
+    return { data, used: 0, cred, files, sender: this, charge, stamp };
   }
   private post(to: UnixSocket, p: Parcel): void {
     this.sent += p.charge;
@@ -391,6 +410,7 @@ export class UnixSocket extends Socket {
   }
 
   private sendStream(task: TaskContext, m: Message): Maybe<number> {
+    if (m.flags & MSG_OOB && m.data.left === 0) return -EOPNOTSUPP;
     const { files, cred } = this.pack(task, m.control);
     const give = (e: number): number => {
       files?.forEach((f) => f.drop());
@@ -407,13 +427,14 @@ export class UnixSocket extends Socket {
   /** Queue pieces until the data or the space runs out. Null: wait for space. */
   private push(task: TaskContext, m: Message, state: { files: OpenFile[] | null; cred: PeerCred | null; done: number }): number | null {
     const urgent = (m.flags & MSG_OOB) !== 0;
-    while (m.data.left > 0) {
+    do {
       const { peer } = this;
       if (this.writeShut || peer === null || peer.closed || peer.readShut) {
         if (state.done > 0) return state.done;
         state.files?.forEach((f) => f.drop());
         return this.brokenPipe(task, m);
       }
+      if (m.data.left === 0) break;
       if (this.sent >= this.sendBuffer) return null;
       let n = Math.min(m.data.left, PIECE, Math.max(2048, (this.sendBuffer >> 1) - 64));
       if (urgent && m.data.left > 1) n = Math.min(n, m.data.left - 1);
@@ -436,7 +457,7 @@ export class UnixSocket extends Socket {
       this.post(peer, p);
       if (peer.oobMark === p) peer.incoming.wakeAll(POLLPRI | POLLRDBAND);
       state.done += n;
-    }
+    } while (m.data.left > 0);
     state.files?.forEach((f) => f.drop());
     return state.done;
   }
@@ -456,17 +477,17 @@ export class UnixSocket extends Socket {
   }
 
   private sendMessage(task: TaskContext, m: Message): Maybe<number> {
-    if (m.flags & MSG_OOB) return -EOPNOTSUPP;
     if (!this.datagram) {
       if (this.pendingError) return -this.takeError();
       if (!this.everConnected) return -ENOTCONN;
       m.name = null;
     }
+    if (m.flags & MSG_OOB) return -EOPNOTSUPP;
     const { files, cred } = this.pack(task, m.control);
     try {
       const size = m.data.left;
       if (m.name !== null && m.name.length === 0) m.name = null;
-      if (m.name === null && this.peer === null) return giveUp(files, -ENOTCONN);
+      if (m.name === null && this.peer === null) return giveUp(files, this.writeShut ? this.brokenPipe(task, m) : -ENOTCONN);
       if (size > this.sendBuffer - 32) return giveUp(files, -EMSGSIZE);
       if (this.passCredentials && this.name === null) this.autobind();
       const data = m.data.takeAll();
@@ -482,11 +503,13 @@ export class UnixSocket extends Socket {
   /** Null: wait for space, on this end or at the receiver. */
   private deliver(task: TaskContext, m: Message, data: Uint8Array, files: OpenFile[] | null, cred: PeerCred | null): number | null {
     if (this.pendingError) return -this.takeError();
+    if (m.name !== null && UnixSocket.decode(m.name) === null) return -EINVAL;
     if (this.writeShut) return this.brokenPipe(task, m);
     const to = m.name === null ? this.peer : this.find(task, m.name);
     if (to === null || to.closed) {
       if (!this.datagram) return this.brokenPipe(task, m);
       if (this.peer === to) {
+        this.discard();
         this.leave();
         this.everConnected = false;
       }
@@ -494,6 +517,7 @@ export class UnixSocket extends Socket {
     }
     if (this.datagram && !to.takesFrom(this)) return -EPERM;
     if (to.readShut) return this.datagram ? -EPIPE : this.brokenPipe(task, m);
+    if (to !== this.peer) to.demandReach(task);
     if (this.sent >= this.sendBuffer) return null;
     // Two sockets that only talk to each other are limited by their buffers alone.
     if (to !== this && to.peer !== this && to.crowded) return null;
@@ -558,20 +582,20 @@ export class UnixSocket extends Socket {
   override receive(task: TaskContext, m: Message): Maybe<number> {
     if (m.flags & MSG_ERRQUEUE) return -EAGAIN;
     if (this.stream) return this.receiveStream(task, m);
-    if (m.flags & MSG_OOB) return -EOPNOTSUPP;
     if (!this.datagram && !this.everConnected) return -ENOTCONN;
+    if (m.flags & MSG_OOB) return -EOPNOTSUPP;
     const now = this.receiveMessage(m);
     if (now !== null) return now;
     if (m.nonBlocking) return -EAGAIN;
     return this.receiveMessageLater(task, m);
   }
   private receiveMessage(m: Message): number | null {
+    if (this.pendingError) return -this.takeError();
     let index = 0;
     let skip = m.flags & MSG_PEEK ? Math.max(this.peekOffset, 0) : 0;
     while (skip > 0 && index < this.queue.length && skip >= this.queue[index]!.data.length) skip -= this.queue[index++]!.data.length;
     const p = this.queue[index];
     if (!p) {
-      if (this.pendingError) return -this.takeError();
       // The end of a connection is reported again and again.
       if (this.readShut || this.peerGone) return this.datagram && m.nonBlocking ? null : 0;
       return null;
@@ -581,7 +605,7 @@ export class UnixSocket extends Socket {
     const n = Math.min(data.length, m.data.left);
     if (n > 0) m.data.put(n < data.length ? data.subarray(0, n) : data);
     if (n < data.length) m.result |= MSG_TRUNC;
-    if (p.name.length > 2) m.name = p.name;
+    if (p.sender.name !== null) m.name = UnixSocket.encode(p.sender.name);
     addTimestamp(this, m, p.stamp);
     this.describe(p, m, peek);
     if (peek) {
@@ -610,7 +634,11 @@ export class UnixSocket extends Socket {
     if (!this.everConnected) return -EINVAL;
     if (m.flags & MSG_OOB) return this.receiveUrgent(m);
     const want = m.data.left;
-    if (want === 0 && this.queue.length > 0) return 0;
+    if (want === 0 && this.somethingToRead((m.flags & MSG_PEEK) !== 0)) {
+      const { name } = this.queue[0]!.sender;
+      if (name !== null) m.name = UnixSocket.encode(name);
+      return 0;
+    }
     const enough = m.flags & MSG_WAITALL ? want : Math.min(want, this.receiveLowWater);
     const got = { done: 0, last: null as Parcel | null, over: false };
     this.gather(m, got);
@@ -626,6 +654,17 @@ export class UnixSocket extends Socket {
       return m.nonBlocking ? -EAGAIN : null;
     }
     return m.nonBlocking || this.pendingError || this.readShut || this.peerGone ? got.done : null;
+  }
+  /** Before a read of nothing. It passes the mark like any other. */
+  private somethingToRead(peek: boolean): boolean {
+    const p = this.queue[0];
+    if (!p || p !== this.oobMark) return p !== undefined;
+    if (this.oobInline && p.used === 0) {
+      if (!peek) this.oobMark = null;
+      return true;
+    }
+    if (!peek) this.take(p);
+    return this.queue.length > (peek ? 1 : 0);
   }
   /** Copy from as many pieces as belong together: same sender, and none after one that brought files. */
   private gather(m: Message, got: { done: number; last: Parcel | null; over: boolean }): void {
@@ -656,10 +695,9 @@ export class UnixSocket extends Socket {
         got.over = true;
         return;
       }
-      if (got.last === null && p.name.length > 2) m.name = p.name;
+      if (got.last === null && p.sender.name !== null) m.name = UnixSocket.encode(p.sender.name);
       const from = p.data.subarray(p.used + skip);
-      const n = m.flags & MSG_TRUNC ? Math.min(from.length, m.data.left) : m.data.put(from);
-      if (m.flags & MSG_TRUNC) m.data.skip(n);
+      const n = m.data.put(from);
       skip = 0;
       const files = p.files !== null;
       if (got.last === null || files) this.describeStream(p, m, peek, got.last === null);
@@ -727,10 +765,10 @@ export class UnixSocket extends Socket {
 
   override poll(): number {
     let events = 0;
-    if (this.accepting) return this.pending.length > 0 ? READABLE : 0;
     if (this.pendingError) events |= POLLERR;
     if (this.readShut && this.writeShut) events |= POLLHUP;
     if (this.readShut) events |= POLLRDHUP | READABLE;
+    if (this.accepting) return this.pending.length > 0 ? events | READABLE : events;
     if (this.oobMark?.used === 0) events |= POLLPRI;
     if (this.queue.length > 0) events |= READABLE;
     if (!this.datagram && !this.everConnected) events |= POLLHUP;
@@ -743,7 +781,8 @@ export class UnixSocket extends Socket {
 
   protected override shut(): void {
     this.ns.unixSockets.delete(this);
-    if (this.name !== null && this.name.startsWith('\0')) this.ns.abstractNames.delete(this.keyOf(this.name));
+    // Accepted connections have the name of the listener, but do not own it.
+    if (this.name?.startsWith('\0') && this.ns.abstractNames.get(this.keyOf(this.name)) === this) this.ns.abstractNames.delete(this.keyOf(this.name));
     if (this.file) {
       this.file.attached.delete(BOUND);
       this.file.unpin();
@@ -753,7 +792,7 @@ export class UnixSocket extends Socket {
     const { peer } = this;
     if (peer && !this.datagram) {
       peer.readShut = peer.writeShut = true;
-      if (this.queue.length > 0) peer.pendingError = ECONNRESET;
+      if (this.awaited || this.queue.some((p) => p.data.length > p.used)) peer.pendingError = ECONNRESET;
       peer.wakeAll();
     }
     this.empty();
@@ -788,9 +827,13 @@ export class UnixSocket extends Socket {
       else for (const p of this.queue) n += p.data.length - p.used;
       task.mem.writeU32(arg, n);
     } else if (request === SIOCOUTQ) task.mem.writeU32(arg, this.sent);
-    else if (request === SIOCATMARK) task.mem.writeU32(arg, this.stream ? (this.queue[0] !== undefined && this.queue[0] === this.oobMark ? 1 : 0) : fail(EOPNOTSUPP));
+    else if (request === SIOCATMARK) task.mem.writeU32(arg, this.stream ? (this.atMark ? 1 : 0) : fail(EOPNOTSUPP));
     else return super.socketIoctl(task, request, arg);
     return 0;
+  }
+  private get atMark(): boolean {
+    if (this.accepting) return this.pending.length > 0;
+    return this.queue.length > 0 && this.queue[0] === this.oobMark;
   }
   override get queued(): [number, number] {
     if (this.accepting) return [this.pending.length, this.backlog];

@@ -154,14 +154,15 @@ export class TcpTable {
 
   // ---- listeners
 
+  /** SO_REUSEADDR allowed the bind, but only one of the sockets may listen. */
+  demandListen(s: TcpSocket): void {
+    if (s.localPort === 0 || !this.conflict(s, s.localIp, s.localPort)) return;
+    for (const o of this.ports.get(s.localPort)!) {
+      if (o !== s && o.listening && overlap(s, s.localIp, o, o.localIp) && !(s.reusePort && o.reusePort)) fail(EADDRINUSE);
+    }
+  }
   listen(s: TcpSocket): void {
     if (s.localPort === 0) this.claim(s, s.localIp, 0);
-    else if (this.conflict(s, s.localIp, s.localPort)) {
-      // SO_REUSEADDR allowed the bind, but only one of the sockets may listen.
-      for (const o of this.ports.get(s.localPort)!) {
-        if (o !== s && o.listening && overlap(s, s.localIp, o, o.localIp) && !(s.reusePort && o.reusePort)) fail(EADDRINUSE);
-      }
-    }
     const list = this.listeners.get(s.localPort);
     if (list) list.push(s);
     else this.listeners.set(s.localPort, [s]);

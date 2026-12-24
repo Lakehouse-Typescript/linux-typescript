@@ -110,6 +110,8 @@ export class UdpSocket extends InetSocket {
     this.scope = e.scope;
     this.table.rehash();
     this.setPath(path);
+    // Pieces that wait for more go to the new address too.
+    if (this.corked) Object.assign(this.corked, { path, port: e.port });
     return 0;
   }
   private disconnect(): void {
@@ -117,7 +119,7 @@ export class UdpSocket extends InetSocket {
     this.remotePort = 0;
     this.setPath(null);
     if (!this.ipByUser) this.localIp = this.family === C.AF_INET6 ? ANY6 : 0;
-    if (!this.portByUser && !this.bound) this.table.release(this);
+    if (!this.portByUser) this.table.release(this);
     this.table.rehash();
   }
   override deviceBindingChanged(): void {
@@ -135,7 +137,7 @@ export class UdpSocket extends InetSocket {
     if (size > 65535) return -EMSGSIZE;
     if (this.corked) {
       // The destination was chosen by the first piece.
-      if (m.name && addressFamily(m.name) !== C.AF_INET && addressFamily(m.name) !== C.AF_INET6) return -EINVAL;
+      if (m.name && addressFamily(m.name) !== C.AF_UNSPEC && addressFamily(m.name) !== C.AF_INET && addressFamily(m.name) !== C.AF_INET6) return -EINVAL;
       return this.addPiece(m, size);
     }
     let dst: Ip;
@@ -153,7 +155,6 @@ export class UdpSocket extends InetSocket {
       dst = this.remoteIp;
       port = this.remotePort;
       scope = this.scope;
-      if (port === 0) return -EINVAL;
     }
     if (this.pendingError) return -this.takeError();
     if (this.writeShut) return this.brokenPipe(task, m);
@@ -250,7 +251,6 @@ export class UdpSocket extends InetSocket {
 
   override receive(task: TaskContext, m: Message): Maybe<number> {
     if (m.flags & C.MSG_ERRQUEUE) return this.takeErrorReport(m, this.describeError);
-    if (m.flags & C.MSG_OOB) return -EOPNOTSUPP;
     return this.inbox.receive(task, m);
   }
 
@@ -453,8 +453,8 @@ export class UdpTable {
       score += 4;
     }
     if (s.remoteIp !== null) {
-      if (s.remoteIp !== src || s.remotePort !== sport) return -1;
-      score += 8;
+      if (s.remoteIp !== src || (s.remotePort !== 0 && s.remotePort !== sport)) return -1;
+      score += s.remotePort === 0 ? 4 : 8;
     }
     if (s.boundDevice !== 0) {
       if (s.boundDevice !== dev.index) return -1;
@@ -510,7 +510,7 @@ export class UdpTable {
     let any = false;
     for (const s of (this.ports.get(dport) ?? []).slice()) {
       if (!s.accepts(p.dst)) continue;
-      if (s.remoteIp !== null && (s.remoteIp !== p.src || s.remotePort !== sport)) continue;
+      if (s.remoteIp !== null && (s.remoteIp !== p.src || (s.remotePort !== 0 && s.remotePort !== sport))) continue;
       if (!isAny(s.localIp) && s.localIp !== p.dst) continue;
       if (s.boundDevice !== 0 && s.boundDevice !== dev.index) continue;
       if (isMulticast(p.dst) && !s.listensTo(p.dst, p.src, dev)) continue;

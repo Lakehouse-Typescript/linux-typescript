@@ -2,7 +2,7 @@
  * One end of a TCP connection, RFC 9293. What goes out is in send.ts, what
  * comes in is in receive.ts, and what acknowledgements mean is in ack.ts.
  */
-import { ECONNRESET, ETIMEDOUT } from '../../kernel/errno.ts';
+import { ECONNRESET, EPIPE, ETIMEDOUT } from '../../kernel/errno.ts';
 import type { Ip } from '../addr.ts';
 import type { SendOptions } from '../ipv4.ts';
 import { IPPROTO_TCP } from '../constants.ts';
@@ -50,6 +50,8 @@ export class Conn {
   path: Path;
   /** Error that explains a timeout, from ICMP. */
   softError = 0;
+  /** Why it ended, for a program that has not accepted it yet. */
+  failure = 0;
   /** No program holds this end any more. */
   orphan = false;
 
@@ -354,10 +356,12 @@ export class Conn {
     if (state === SYN_SENT || state === SYN_RECV) this.ns.mib.tcp.AttemptFails++;
     else if (state === ESTABLISHED || state === CLOSE_WAIT) this.ns.mib.tcp.EstabResets++;
     this.finish();
+    this.failure = errno;
     if (errno !== 0) this.sock.failed(this, errno);
   }
   reset(): void {
-    this.fail(ECONNRESET);
+    // The other end had said goodbye, so only writing is an error.
+    this.fail(this.state === CLOSE_WAIT ? EPIPE : ECONNRESET);
   }
   timedOut(): void {
     this.ns.mib.tcpExt.TCPAbortOnTimeout++;

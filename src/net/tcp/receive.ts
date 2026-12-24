@@ -88,6 +88,8 @@ export function segmentArrived(c: Conn, p: Packet, h: Header): void {
   }
   c.lastReceived = now;
   c.keepProbes = 0;
+  // Whoever hears from the other end stops waiting for the rest of a piece.
+  if (c.more && (c.out.una === c.next || flags & FIN)) c.more = false;
   if (!acknowledgement(c, h, seq, length)) return;
   if (c.state === TIME_WAIT) return;
   if (flags & URG) urgentNews(c, seq, h.urgent);
@@ -158,6 +160,7 @@ function openingAck(c: Conn, p: Packet, h: Header, length: number): boolean {
   c.maxWindow = Math.max(c.maxWindow, c.window);
   c.established();
   if (listener !== null) listener.completed(c);
+  else if (c.sock.mute) c.finish();
   else c.sock.connected(c);
   return c.state === ESTABLISHED;
 }
@@ -212,6 +215,8 @@ function urgentNews(c: Conn, seq: number, pointer: number): void {
   // By tradition the pointer names the byte after the urgent one.
   const at = seq + pointer - (c.ns.sysctl.tcp_stdurg ? 0 : 1);
   if (pointer === 0 || at < q.copied || at < q.next || at <= c.urgentAt) return;
+  // A reader that stands right in front of the old urgent byte will not get it any more.
+  if (c.urgentAt === q.copied && q.unread > 0 && !c.sock.oobInline) c.consumed(1);
   c.urgentAt = at;
   c.urgentByte = -1;
   c.sock.incoming.wakeAll(POLLPRI | POLLRDBAND);

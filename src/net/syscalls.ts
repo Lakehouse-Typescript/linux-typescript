@@ -217,16 +217,7 @@ function* acceptLater(task: TaskContext, result: Blocking<Socket | number>, addr
 }
 function adopt(task: TaskContext, s: Socket, addr: number, lengthAt: number, flags: number): number {
   try {
-    if (addr !== 0) {
-      let name: Uint8Array | null = null;
-      try {
-        name = s.address(true);
-      } catch {
-        // Closed by the other end already.
-        fail(103);
-      }
-      writeName(task, addr, lengthAt, name);
-    }
+    if (addr !== 0) writeName(task, addr, lengthAt, s.acceptedFrom());
   } catch (e) {
     s.drop();
     throw e;

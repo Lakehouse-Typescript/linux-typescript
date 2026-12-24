@@ -120,7 +120,7 @@ export abstract class InetSocket extends Socket {
   }
   override address(peer: boolean): Uint8Array {
     if (!peer) return this.endpoint(this.localIp, this.localPort, this.boundDevice || this.scope);
-    if (this.remoteIp === null) return fail(ENOTCONN);
+    if (this.remoteIp === null || (this.remotePort === 0 && this.type !== C.SOCK_RAW)) return fail(ENOTCONN);
     return this.endpoint(this.remoteIp, this.remotePort, this.scope);
   }
 
