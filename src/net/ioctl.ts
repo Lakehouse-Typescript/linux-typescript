@@ -4,6 +4,8 @@ import { CAP_NET_ADMIN } from '../kernel/cred.ts';
 import {
   EADDRNOTAVAIL, EBUSY, EEXIST, EINVAL, ENODEV, ENOENT, ENOPKG, ENXIO, EOPNOTSUPP, EPERM, ESRCH, fail,
 } from '../kernel/errno.ts';
+import type { Task } from '../kernel/task.ts';
+import { openNamespace } from '../fs/nsfs.ts';
 import { fromBytes, toBytes } from '../lib/bytes.ts';
 import type { ByteString } from '../lib/bytes.ts';
 import { StructWriter } from '../lib/struct.ts';
@@ -61,6 +63,7 @@ const SIOCSIFBR = 0x8941;
 const SIOCGIFTXQLEN = 0x8942;
 const SIOCSIFTXQLEN = 0x8943;
 const SIOCETHTOOL = 0x8946;
+const SIOCGSKNS = 0x894c;
 const SIOCDARP = 0x8953;
 const SIOCGARP = 0x8954;
 const SIOCSARP = 0x8955;
@@ -90,6 +93,12 @@ export function deviceIoctl(task: TaskContext, s: Socket, request: number, arg: 
   }
 }
 
+/** A descriptor for a network namespace, for its administrators only. */
+export function namespaceFile(task: TaskContext, ns: NetNamespace): number {
+  admin(task, ns);
+  return openNamespace(task as Task, { kind: 'net', ns });
+}
+
 function readName(task: TaskContext, at: number): ByteString {
   const b = task.mem.read(at, IFNAMSIZ);
   const end = b.indexOf(0);
@@ -107,6 +116,7 @@ function general(task: TaskContext, ns: NetNamespace, request: number, arg: numb
   const { mem } = task;
   if (request === SIOCSIFPFLAGS || request === SIOCGIFPFLAGS) return fail(EINVAL);
   if (request >= SIOCDEVPRIVATE && request < SIOCDEVPRIVATE + 16) return fail(EOPNOTSUPP);
+  if (request === SIOCGSKNS) return namespaceFile(task, ns);
   if (request === SIOCGIFCONF) return interfaces(task, ns, arg);
   if (request === SIOCGIFNAME) {
     putName(task, arg, (ns.devices.get(mem.readI32(arg + IFNAMSIZ)) ?? fail(ENODEV)).name);

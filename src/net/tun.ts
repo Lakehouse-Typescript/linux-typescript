@@ -12,6 +12,7 @@ import { StructReader, StructWriter } from '../lib/struct.ts';
 import { get16 } from './checksum.ts';
 import { ARPHRD_ETHER, ARPHRD_NONE, ETH_P_IP, ETH_P_IPV6, IFF_BROADCAST, IFF_MULTICAST, IFF_NOARP, IFF_POINTOPOINT } from './constants.ts';
 import { ETH_HEADER, leaveHost, NetDevice, OPER_DOWN, OPER_UNKNOWN, OPER_UP, randomMac } from './device.ts';
+import { namespaceFile } from './ioctl.ts';
 import type { NetNamespace } from './namespace.ts';
 import { Packet } from './packet.ts';
 
@@ -376,6 +377,7 @@ export class TunFile extends OpenFile {
         return 0;
       }
       case TUNGETDEVNETNS:
+        return namespaceFile(task, dev.ns);
       default: return fail(ENOTTY);
     }
   }
