@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 /** The command `linux-ts`. */
 import { readFileSync } from 'node:fs';
+import { setFlagsFromString } from 'node:v8';
 import { LinuxError } from './error.ts';
 import { EXPORT_OPTIONS, exportFiles, images, pull, PULL_OPTIONS, remove } from './cli/images.ts';
 import { describe, UsageError } from './cli/options.ts';
@@ -89,6 +90,9 @@ async function main(args: string[]): Promise<number> {
   }
   return command.main(rest);
 }
+
+// Tells the compiler of V8 which branches are rare. That makes long commands up to a fifth faster. Later versions do it by themselves.
+if (/^1[2-3]\./.test(process.versions.v8)) setFlagsFromString('--experimental-wasm-branch-hinting');
 
 try {
   process.exitCode = await main(process.argv.slice(2));

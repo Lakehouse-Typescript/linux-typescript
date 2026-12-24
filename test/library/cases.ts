@@ -46,6 +46,7 @@ test('input of any kind and size', async ({ linux }) => {
 test('what goes wrong says why', async ({ linux }) => {
   await assert.rejects(linux.exec(['nosuch']), { name: 'LinuxError', code: 'ENOENT', message: 'nosuch: no such file or directory' });
   await assert.rejects(linux.exec(['/etc/passwd']), { code: 'EACCES' });
+  await assert.rejects(linux.exec(['id'], { user: 'nosuch' }), { code: 'EINVAL', message: 'there is no user nosuch in the machine' });
   await assert.rejects(linux.exec(['sleep', '9'], { timeout: 50 }), { code: 'ETIMEDOUT' });
   await assert.rejects(linux.exec(['yes'], { maxOutput: 1000 }), { code: 'OUTPUT_LIMIT' });
   await assert.rejects(linux.exec(['sleep', '9'], { signal: AbortSignal.timeout(50) }), { name: 'TimeoutError' });

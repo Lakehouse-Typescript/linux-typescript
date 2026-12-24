@@ -253,6 +253,7 @@ export class Outside {
         what = spec.argv[0]!;
       }
       const env = new Map(spec.env.map((e) => [e.split('=', 1)[0]!, e]));
+      what = `user ${spec.user}`;
       const home = yield* this.become(t, spec.user);
       if (!env.has('PATH')) env.set('PATH', `PATH=${DEFAULT_PATH}`);
       if (!env.has('HOME')) env.set('HOME', `HOME=${home}`);

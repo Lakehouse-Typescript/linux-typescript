@@ -1,0 +1,14 @@
+linux-typescript
+Copyright 2026 the authors of linux-typescript
+
+This is an independent implementation, written from public documentation and
+from the behaviour of running systems. docs/provenance.md in the source archive
+names the documents behind each part.
+
+The page of `linux-ts web` (dist/web/page.js) contains xterm.js and its fit
+addon, Copyright (c) 2017-2025 The xterm.js authors, Copyright (c) 2014-2016
+SourceLair Private Company, Copyright (c) 2012-2013 Christopher Jeffrey, under
+the MIT license. See dist/web/LICENSE-xterm.txt.
+
+Linux is the registered trademark of Linus Torvalds in the U.S. and other
+countries.

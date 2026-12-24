@@ -17,6 +17,11 @@ function exitStatus(status: number): ExitStatus {
   return signal ? { exitCode: 128 + signal, signal: signalName(signal) } : { exitCode: (status >> 8) & 0xff, signal: null };
 }
 
+function startError(errno: number, what: string): LinuxError {
+  const e = kernelError(errno, what);
+  return e.code === 'EINVAL' && what.startsWith('user ') ? new LinuxError('EINVAL', `there is no ${what} in the machine`) : e;
+}
+
 /** Nobody has to listen to these, so a failure must not count as one that was missed. */
 function quiet<T>(): PromiseWithResolvers<T> {
   const p = Promise.withResolvers<T>();
@@ -122,7 +127,7 @@ export class RunningProcess implements LinuxProcess, Dependent {
     const events: StartEvents = {
       started: (pid, errno, what) => {
         if (errno === 0) this.started.resolve(pid);
-        else this.fail(kernelError(errno, what));
+        else this.fail(startError(errno, what));
       },
       output: (n, bytes) => this.outputs[n - 1]!.push(bytes),
       closed: (n) => {
@@ -232,7 +237,7 @@ export function collect(backend: Backend, spec: StartSpec, options: ExecOptions 
     started: (_pid, errno, what) => {
       if (errno === 0) return;
       done();
-      reject(kernelError(errno, what));
+      reject(startError(errno, what));
     },
     output: (n, bytes) => {
       program.more(n, bytes.length);
