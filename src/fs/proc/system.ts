@@ -158,6 +158,8 @@ export function fillRoot(fs: ProcFs, root: VirtualDir): void {
   empty('ioports', 0o400);
   empty('kallsyms');
   root.add('kmsg', new KmsgInode(fs, 0o100400));
+  file('keys', (t) => kernel.keys.list(t));
+  file('key-users', (t) => kernel.keys.listUsers(t));
   file('loadavg', (t) => {
     const { load, scheduler, processes } = kernel;
     return `${load.map((n) => n.toFixed(2)).join(' ')} ${Math.max(1, scheduler.runnable)}/${processes.threads} ${t.pidRef.ns.last}\n`;

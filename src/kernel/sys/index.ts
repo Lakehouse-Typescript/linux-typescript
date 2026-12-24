@@ -1,5 +1,7 @@
 /** Puts all system calls into the kernel's table. */
 import { socketSyscalls } from '../../net/syscalls.ts';
+import { aioCalls } from '../aio.ts';
+import { keyCalls } from '../keys.ts';
 import { mqCalls } from '../ipc/mqueue.ts';
 import type { Kernel } from '../kernel.ts';
 import { NR } from '../nr.ts';
@@ -21,7 +23,7 @@ import { timeCalls } from './time.ts';
 
 export function installSyscalls(kernel: Kernel): void {
   const tables: Table[] = [
-    rwCalls, fdCalls, pathCalls, memoryCalls, processCalls, idCalls, signalCalls, timeCalls, schedCalls, systemCalls, futexCalls, mountCalls, ipcCalls, mqCalls,
+    rwCalls, fdCalls, pathCalls, memoryCalls, processCalls, idCalls, signalCalls, timeCalls, schedCalls, systemCalls, futexCalls, mountCalls, ipcCalls, mqCalls, aioCalls, keyCalls,
     socketSyscalls as Table,
   ];
   for (const table of tables) {

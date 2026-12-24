@@ -93,6 +93,7 @@ export class AddressSpace implements UserMemory {
   readonly root: number;
   private tables = 1;
   users = 1;
+  readonly onDestroy: (() => void)[] = [];
 
   // Set by exec, shown in /proc and changed by prctl(PR_SET_MM).
   codeStart = 0;
@@ -811,6 +812,7 @@ export class AddressSpace implements UserMemory {
   }
 
   private destroy(): void {
+    for (const fn of this.onDestroy) fn();
     const { u32 } = this.phys;
     if (this.machine.activeSpace === this) {
       this.machine.activeSpace = null;
@@ -957,7 +959,7 @@ export class AddressSpace implements UserMemory {
     setU64(new DataView(b.buffer), 0, v);
     this.write(a, b);
   }
-  readString(addr: number, max = 4096): string {
+  readString(addr: number, max = 4096, tooLong = ENAMETOOLONG): string {
     const { u8 } = this.phys;
     let out = '';
     for (let done = 0; done < max; ) {
@@ -970,7 +972,7 @@ export class AddressSpace implements UserMemory {
       out += fromBytes(u8, p, p + n);
       done += n;
     }
-    return fail(ENAMETOOLONG);
+    return fail(tooLong);
   }
 
   /** Access for a debugger: ignores the protection of private mappings, a write makes a private copy. */

@@ -36,5 +36,11 @@ export class Settings {
   kptrRestrict = 0;
   perfEventParanoid = 2;
   aioMaxNr = 65536;
+  keysGcDelay = 300;
+  keysMaxBytes = 20000;
+  keysMax = 200;
+  keysPersistentExpiry = 259200;
+  keysRootMaxBytes = 25000000;
+  keysRootMax = 1000000;
   ptraceScope = 0;
 }

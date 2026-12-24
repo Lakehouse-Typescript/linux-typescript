@@ -22,7 +22,7 @@ export interface UserMemory {
   writeU32(addr: number, v: number): void;
   writeU64(addr: number, v: number | bigint): void;
   /** A NUL-terminated byte string. Throws ENAMETOOLONG when there is no NUL within `max` bytes. */
-  readString(addr: number, max?: number): string;
+  readString(addr: number, max?: number, tooLong?: number): string;
 }
 
 /**

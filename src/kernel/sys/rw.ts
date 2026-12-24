@@ -99,10 +99,13 @@ const position = (at: number): number => (at < 0 ? fail(EINVAL) : at);
 
 function vectored(t: Task, fd: number, vecs: number, count: number, at: number | null, flags: number, write: boolean): Maybe<number> {
   const f = t.files.get(fd);
-  if (flags & ~RWF_ALL) fail(EOPNOTSUPP);
   if (write ? !f.writable : !f.readable) fail(EBADF);
-  const list = readVecs(t.mem, vecs, count);
-  const buf = new UserBuf(t.mem, list);
+  return transfer(t, f, new UserBuf(t.mem, readVecs(t.mem, vecs, count)), at, flags, write);
+}
+
+/** Read or write with RWF_* flags. */
+export function transfer(t: Task, f: OpenFile, buf: UserBuf, at: number | null, flags: number, write: boolean): Maybe<number> {
+  if (flags & ~RWF_ALL) fail(EOPNOTSUPP);
   const noWait = (flags & RWF_NOWAIT) !== 0;
   if (!write) {
     if (flags & (RWF_APPEND | RWF_NOAPPEND)) fail(EOPNOTSUPP);

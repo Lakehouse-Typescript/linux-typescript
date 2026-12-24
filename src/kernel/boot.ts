@@ -82,7 +82,9 @@ export function createKernel(options: BootOptions): Kernel {
   kernel.filesystems.onAsyncClosed = stopAsync;
   notifier.onNotice = (file, fd) => sendIo(file, fd, POLLIN);
   kernel.processes.onExec.push((t) => ProcessTimers.of(t.process).onExec());
-  kernel.processes.onThreadExit.push(applyUndo);
+  kernel.processes.onThreadExit.push(applyUndo, (t) => kernel.keys.threadEnded(t));
+  kernel.processes.onProcessExit.push((p) => kernel.keys.processEnded(p));
+  kernel.processes.onExec.push((t) => kernel.keys.executed(t));
   kernel.processes.onLeaveIpc = applyUndo;
   installSyscalls(kernel);
   if (options.console) kernel.devices.console = makeConsole(kernel, options.console);

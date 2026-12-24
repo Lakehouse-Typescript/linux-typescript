@@ -263,6 +263,7 @@ export class Processes {
       if (!want(CLONE_VM)) child.rseq = { ...t.rseq };
       this.inheritScheduling(t, child);
       t.cgroup.add(child);
+      this.kernel.keys.forked(t, child);
       if (want(CLONE_SYSVSEM)) {
         child.semUndo = t.semUndo ??= new UndoList();
         child.semUndo.users++;

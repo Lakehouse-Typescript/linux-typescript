@@ -40,3 +40,5 @@ This table names the document behind each part.
 | Archives | POSIX.1-2017 pax interchange format, the GNU tar manual |
 | The proc filesystem | proc(5), user_namespaces(7) on id maps, the kernel documents on proc and the sysctl directories; layouts compared with the output of a real 6.18 system |
 | System V IPC, POSIX message queues | sysvipc(7), shmget(2), shmop(2), shmctl(2), semget(2), semop(2), semctl(2), msgget(2), msgop(2), msgctl(2), mq_overview(7), mq_open(3), mq_notify(3), getrlimit(2); id numbers and error order observed on a real 6.18 system |
+| Asynchronous I/O contexts | io_setup(2), io_submit(2), io_getevents(2), io_cancel(2), io_destroy(2) |
+| Keys and keyrings | keyrings(7), add_key(2), request_key(2), keyctl(2), session-keyring(7), user-keyring(7), user-session-keyring(7), persistent-keyring(7); permissions, errors and /proc/keys compared with a real 6.18 system |
