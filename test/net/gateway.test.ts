@@ -353,3 +353,50 @@ for (const kind of ['node', 'browser'] as const) {
     }
   });
 }
+
+test('no spelling of an address leads to the host itself', () => {
+  const w = new World();
+  const host = new PaperHost();
+  const g = new Gateway(w.ns, host, { loopback: false });
+  g.configureGuest();
+  w.pass(2);
+  const p = w.program();
+  const fd = p.socket(17, 3, 0);
+  const index = [...w.ns.devices.values()].find((d) => d.name !== 'lo')!.index;
+  /** A UDP datagram or a SYN in a frame made by hand, since no socket would send these. */
+  const send = (from: Uint8Array, to: Uint8Array, tcp: boolean): void => {
+    const v6 = to.length === 16;
+    const body = new StructWriter(tcp ? 20 : 12);
+    body.bytes.set(tcp ? [0x30, 0x39, 0, 80, 0, 0, 0, 1, 0, 0, 0, 0, 0x50, 2, 0xff, 0xff] : [0x30, 0x39, 0, 80, 0, 12]);
+    const proto = tcp ? 6 : 17;
+    let sum = proto + body.bytes.length;
+    const add = (b: Uint8Array): void => b.forEach((x, i) => void (sum += i & 1 ? x : x << 8));
+    [from, to, body.bytes].forEach(add);
+    while (sum > 0xffff) sum = (sum & 0xffff) + (sum >>> 16);
+    body.bytes.set([(~sum >>> 8) & 255, ~sum & 255], tcp ? 16 : 6);
+    const head = v6 ? [0x60, 0, 0, 0, 0, body.bytes.length, proto, 64] : [0x45, 0, 0, 20 + body.bytes.length, 0, 0, 0, 0, 64, proto, 0, 0];
+    if (!v6) {
+      let h = 0;
+      [...head, ...from, ...to].forEach((x, i) => (h += i & 1 ? x : x << 8));
+      while (h > 0xffff) h = (h & 0xffff) + (h >>> 16);
+      head[10] = (~h >>> 8) & 255;
+      head[11] = ~h & 255;
+    }
+    const frame = Uint8Array.from([0x52, 0x55, 10, 0, 2, 2, 2, 0, 0, 0, 0, 1, ...(v6 ? [0x86, 0xdd] : [8, 0]), ...head, ...from, ...to, ...body.bytes]);
+    const sll = new StructWriter(20);
+    sll.bytes.set([17, 0, frame[12]!, frame[13]!, index]);
+    assert.equal(p.send(fd, frame, 0, sll.bytes), frame.length);
+    w.settle();
+  };
+  const me4 = Uint8Array.of(10, 0, 2, 15);
+  const me6 = Uint8Array.from([0xfe, 0xc0, ...new Array<number>(13).fill(0), 0x15]);
+  const six = (...end: number[]): Uint8Array => Uint8Array.from([...new Array<number>(16 - end.length).fill(0), ...end]);
+  // To be sure that these packets do arrive.
+  send(me4, Uint8Array.of(192, 0, 2, 1), false);
+  assert.equal(host.sent.length, 1);
+  for (const tcp of [false, true]) {
+    for (const to of [Uint8Array.of(127, 0, 0, 1), Uint8Array.of(0, 0, 0, 1), Uint8Array.of(10, 0, 2, 2)]) send(me4, to, tcp);
+    for (const to of [six(1), six(0), six(0xff, 0xff, 127, 0, 0, 1), six(127, 0, 0, 1), six(0xff, 0xff, 0, 0, 0, 0)]) send(me6, to, tcp);
+  }
+  assert.deepEqual([host.sent.slice(1), host.streams.map((s) => s.address)], [[], []]);
+});

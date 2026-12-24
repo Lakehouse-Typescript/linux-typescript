@@ -9,7 +9,7 @@
  */
 import { EACCES, ECONNREFUSED, EHOSTUNREACH, ENETUNREACH, EPERM } from '../kernel/errno.ts';
 import type { KernelServices } from '../kernel/services.ts';
-import { formatIp, ip, network, parseIp } from './addr.ts';
+import { formatIp, ip, isLoopback4, network, parseIp } from './addr.ts';
 import type { Ip, Ip4 } from './addr.ts';
 import { makeAddress } from './addresses.ts';
 import { get16 } from './checksum.ts';
@@ -157,7 +157,7 @@ export class Gateway {
   private outside(a: Ip): string | null {
     if (a === HOST4) return this.loopback ? '127.0.0.1' : null;
     if (a === HOST6) return this.loopback ? '::1' : null;
-    return formatIp(a);
+    return isHost(a) ? null : formatIp(a);
   }
   private get address4(): Ip4 {
     return (this.device.addresses4[0]?.ip as Ip4 | undefined) ?? GUEST4;
@@ -342,6 +342,11 @@ export class Gateway {
   }
 }
 
+/**
+ * Other ways to say "this machine". 0.0.0.0 and :: lead there on many systems,
+ * and so does an IPv4 address inside an IPv6 one (::ffff:127.0.0.1).
+ */
+const isHost = (a: Ip): boolean => (typeof a === 'number' ? isLoopback4(a) || a >>> 24 === 0 : a.startsWith('\0'.repeat(10)));
 const isLoopback = (address: string): boolean => address === '::1' || address.startsWith('127.');
 
 /** DNS over TCP, for answers that are too long for a datagram. */

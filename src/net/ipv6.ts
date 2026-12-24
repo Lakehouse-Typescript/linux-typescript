@@ -1,6 +1,6 @@
 /** IPv6: RFC 8200, with the parts of RFC 4443 and RFC 4861 in icmp6.ts and discovery.ts. */
 import { EACCES, EINVAL, EMSGSIZE, EPERM } from '../kernel/errno.ts';
-import { ANY6, isLinkLocal6, isMulticast6, LOOPBACK6, needsScope, readIp6, solicitedNode, writeIp } from './addr.ts';
+import { ANY6, isLinkLocal6, isMapped, isMulticast6, LOOPBACK6, needsScope, readIp6, solicitedNode, writeIp } from './addr.ts';
 import type { Ip6 } from './addr.ts';
 import { get16, put16, put32 } from './checksum.ts';
 import {
@@ -88,7 +88,9 @@ export class Ipv6 {
     countMarks(mib.ip6, p.tos, p.segmentSize > 0 ? Math.ceil(p.length / p.segmentSize) : 1);
     const src = p.src as Ip6;
     const loop = (dev.flags & IFF_LOOPBACK) !== 0 || p.looped;
-    if (isMulticast6(src) || (!loop && (src === LOOPBACK6 || p.dst === LOOPBACK6))) {
+    const dst = p.dst as Ip6;
+    // Mapped addresses belong to sockets. A packet with one tries to get around some check for IPv4 (RFC 4942, 2.2).
+    if (isMulticast6(src) || dst === ANY6 || isMapped(src) || isMapped(dst) || (!loop && (src === LOOPBACK6 || dst === LOOPBACK6))) {
       mib.ip6.InAddrErrors++;
       return;
     }
