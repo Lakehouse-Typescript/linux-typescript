@@ -13,7 +13,7 @@ import {
 } from './layout.ts';
 import { box, BRANCH, canonical32, canonical64, type Context, dynamicRm, exactForm, FAST, fastKey, type HostAddress, jalrTarget, type Library, PLAIN, unbox } from './emit.ts';
 import { OP_INFO, type OpName, RM_DYNAMIC } from './ops.ts';
-import { EXIT_CAREFUL, EXIT_SYNC, JUMP_GEN } from './private.ts';
+import { EXIT_CAREFUL, EXIT_SYNC, HOT_LIMIT, JUMP_GEN } from './private.ts';
 import { FIRST_HANDLER, type Handler, HANDLERS, SLOT_STRADDLE } from './slots.ts';
 import { call, F64, f64, type F32x, type F64x, type Fn, type Func, I32, i32, type I32x, I64, i64, type I64x, type Label, type Local, type ModuleBuilder } from './wasm.ts';
 
@@ -21,10 +21,14 @@ const n32 = i32.const;
 const n64 = i64.const;
 const zero = n32(0);
 
-/** Address of the cache entry for a jump target, relative to JUMP_CACHE. */
-export const jumpIndex = (f: Fn, pc: I64x): I32x => {
+/**
+ * Address of the cache entry for a jump target, relative to JUMP_CACHE. The
+ * generation takes part, so that processes with the same code at the same
+ * address do not throw each other's entries out.
+ */
+export const jumpIndex = (f: Fn, pc: I64x, gen: I32x): I32x => {
   const v = f.keep(i32.wrap(pc));
-  return i32.and(i32.xor(i32.shl(v, n32(3)), i32.shrU(v, n32(11))), n32((JUMP_CACHE_ENTRIES - 1) << 4));
+  return i32.and(i32.xor(i32.xor(i32.shl(v, n32(3)), i32.shrU(v, n32(11))), gen), n32((JUMP_CACHE_ENTRIES - 1) << 4));
 };
 /** Address of the translation cache entry for an address, relative to the start of the cache. */
 export const tlbIndex = (va: I64x): I32x => i32.and(i32.wrap(i64.shrU(va, n64(8))), n32((TLB_ENTRIES - 1) << 4));
@@ -176,18 +180,25 @@ export function buildFastInterpreter(m: ModuleBuilder, lib: Library, fusedMadd: 
     const precise = f.local(I32);
     const entry = f.local(I32);
     const word = f.local(I32);
+    const heat = f.local(I32);
+    const limit = f.local(I32);
     f.set(fuel, i32.load(zero, STATE_FUEL));
+    f.set(limit, i32.load(zero, HOT_LIMIT));
     f.set(gen, i32.load(zero, JUMP_GEN));
     f.set(precise, i32.load(zero, STATE_FP_PRECISE));
 
     /** Lets go of the target if it is compiled, may be, or if the time slice is over. */
     const countJump = (stay: Label): void => {
-      f.set(entry, jumpIndex(f, target));
+      f.set(entry, jumpIndex(f, target, gen));
       f.if(i32.and(i64.eq(i64.load(entry, JUMP_CACHE), target), i32.eq(i32.load(entry, JUMP_CACHE + 12), gen)), () => {
         f.set(word, i32.load(entry, JUMP_CACHE + 8));
-        f.if(i32.and(i32.ltS(word, n32(-1)), i32.gtS(fuel, zero)), () => {
-          f.storeI32(entry, i32.add(word, n32(1)), JUMP_CACHE + 8);
-          f.br(stay);
+        f.if(i32.and(i32.ltS(word, zero), i32.gtS(fuel, zero)), () => {
+          f.set(word, i32.sub(zero, word));
+          f.set(heat, i32.load(word));
+          f.if(i32.ltS(heat, limit), () => {
+            f.storeI32(word, i32.add(heat, n32(1)));
+            f.br(stay);
+          });
         });
       });
       f.storeI32(zero, fuel, STATE_FUEL);

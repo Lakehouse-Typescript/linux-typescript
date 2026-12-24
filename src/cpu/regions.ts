@@ -6,8 +6,8 @@
  */
 import type { CodeFrame, CodePages, Views } from './codepages.ts';
 import { compileRegion, importCore } from './compile.ts';
-import { ACCESS_EXEC, JUMP_CACHE, JUMP_CACHE_ENTRIES, PAGE_SIZE, STATE_FP_PRECISE, STATE_PT_ROOT } from './layout.ts';
-import { ENTRY_BITS, HOT_LIMIT, MAX_REGIONS, REGION_MAP, REGION_MAP_ENTRIES, REGION_MAP_PROBES, REGION_PAGES, REGION_PAGES_BYTES } from './private.ts';
+import { ACCESS_EXEC, JUMP_CACHE, JUMP_CACHE_ENTRIES, PAGE_SIZE, STATE_FP_PRECISE } from './layout.ts';
+import { ENTRY_BITS, HEAT, HEAT_ENTRIES, HOT_LIMIT, JUMP_GEN, MAX_REGIONS, REGION_MAP, REGION_MAP_ENTRIES, REGION_MAP_PROBES, REGION_PAGES, REGION_PAGES_BYTES } from './private.ts';
 import { type Region, RegionFinder } from './region.ts';
 import type { CpuOptions, CpuStats } from './types.ts';
 import { ModuleBuilder } from './wasm.ts';
@@ -16,8 +16,12 @@ import { ModuleBuilder } from './wasm.ts';
 const BATCH = 8;
 /** Compiled code that is kept, in bytes of WebAssembly. The oldest goes first. */
 const MAX_BYTES = 48 << 20;
-/** Count for a jump target that cannot be compiled. */
-const NEVER = -0x7fffffff;
+/** Hot addresses that may wait. */
+const MAX_PENDING = 64;
+/** No counter gets this far. */
+const NEVER = 0x7fffffff;
+/** Count for a jump target that could not be compiled. It gets another chance later. */
+const MUCH_LATER = -(1 << 20);
 /** Marks a removed row of the region map. Larger than no address of code, since those lie above CPU_RESERVED. */
 const REMOVED = 1;
 
@@ -42,6 +46,8 @@ export class Regions {
   private readonly table: WebAssembly.Table;
   private readonly imports: WebAssembly.Imports;
   private readonly walk: (va: number) => number;
+  /** Like walk, but asks the kernel for pages that are not there yet. */
+  private readonly translate: (va: number) => number;
   private readonly finder: RegionFinder;
   private readonly fusedMadd: boolean;
   private readonly stats: CpuStats;
@@ -57,68 +63,61 @@ export class Regions {
   private nextIndex = 1;
   private liveBytes = 0;
   private removedRows = 0;
-  /** Hot addresses that wait for company, in the address space of `pendingRoot`. */
-  private pending = new Set<number>();
-  private pendingRoot = 0;
+  /** Hot addresses that wait for company: physical address and where it was last mapped. */
+  private readonly pending = new Map<number, number>();
   /** Called when jump cache entries may point to a region that is gone. */
   onRemove: () => void = () => {};
 
-  constructor(mem: Views, pages: CodePages, table: WebAssembly.Table, imports: WebAssembly.Imports, walk: (va: bigint, access: number) => number, fusedMadd: boolean, stats: CpuStats, options: CpuOptions) {
+  constructor(mem: Views, pages: CodePages, table: WebAssembly.Table, imports: WebAssembly.Imports, walk: (va: bigint, access: number) => number, translate: (va: bigint, access: number) => number, fusedMadd: boolean, stats: CpuStats, options: CpuOptions) {
     this.mem = mem;
     this.table = table;
     this.imports = imports;
     this.walk = (va) => walk(BigInt(va), ACCESS_EXEC) >>> 0;
+    this.translate = (va) => translate(BigInt(va), ACCESS_EXEC) >>> 0;
     this.fusedMadd = fusedMadd;
     this.stats = stats;
     this.options = options;
     this.finder = new RegionFinder(mem, pages, this.walk, !!options.compileEagerly);
     this.hotLimit = options.compileEagerly ? 0 : 1000;
-    mem.i32[HOT_LIMIT >> 2] = options.interpretOnly ? -NEVER : this.hotLimit;
+    mem.i32[HOT_LIMIT >> 2] = options.interpretOnly ? NEVER : this.hotLimit;
     for (let i = MAX_REGIONS - 1; i >= 0; i--) this.freeDescriptors.push(REGION_PAGES + i * REGION_PAGES_BYTES);
   }
 
-  /** The dispatcher found that `pc` runs often. Afterwards its jump cache entry is either gone or counts anew. */
+  /** The dispatcher found that `pc` runs often. Afterwards it is either compiled or counts anew. */
   hot(pc: number): void {
-    const { i32 } = this.mem;
-    const row = this.jumpRow(pc);
-    if (this.options.interpretOnly) {
-      i32[row + 2] = NEVER;
-      return;
-    }
-    const mode = i32[STATE_FP_PRECISE >> 2] ? 1 : 0;
+    const mode = this.mem.i32[STATE_FP_PRECISE >> 2] ? 1 : 0;
     const known = this.find(pc, mode);
     if (known) {
       this.publish(known, this.keyOf(pc, mode));
-      i32[row + 3] = 0;
+      this.forgetJump(pc);
       return;
     }
-    const root = i32[STATE_PT_ROOT >> 2]!;
-    if (root !== this.pendingRoot) this.pending.clear();
-    this.pendingRoot = root;
-    if (!this.options.compileEagerly && !this.pending.has(pc) && this.pending.size < BATCH - 1) {
+    const phys = this.keyOf(pc, 0);
+    const second = this.pending.has(phys);
+    this.pending.set(phys, pc);
+    // Other processes may have added addresses that mean something else here.
+    const ready = [...this.pending].filter(([at, va]) => this.keyOf(va, 0) === at);
+    if (!this.options.compileEagerly && !second && ready.length < BATCH) {
       // Others may follow soon. If this one stays hot alone it comes back here.
-      this.pending.add(pc);
-      i32[row + 2] = -(this.hotLimit >> 1);
+      this.mem.i32[this.heatAt(phys)] = this.hotLimit >> 1;
+      if (this.pending.size > MAX_PENDING) this.pending.delete(this.pending.keys().next().value!);
       return;
     }
-    this.pending.add(pc);
-    const batch = [...this.pending];
-    this.pending.clear();
+    for (const [at] of ready) this.pending.delete(at);
     const start = performance.now();
-    this.compile(batch, mode);
+    this.compile(ready.map(([, va]) => va), mode);
     this.stats.compileMs += performance.now() - start;
-    i32[row + 2] = NEVER;
-    for (const at of batch) if (this.entries.has(this.keyOf(at, mode))) this.forgetJump(at);
+    for (const [at, va] of ready) {
+      if (this.entries.has(at + mode)) this.forgetJump(va);
+      else this.mem.i32[this.heatAt(at)] = MUCH_LATER;
+    }
   }
 
-  private jumpRow(pc: number): number {
-    // The same function as jumpIndex in interp.ts.
-    const v = pc | 0;
-    return (JUMP_CACHE + (((v << 3) ^ (v >>> 11)) & ((JUMP_CACHE_ENTRIES - 1) << 4))) >> 2;
-  }
   private forgetJump(pc: number): void {
     const { i32 } = this.mem;
-    const row = this.jumpRow(pc);
+    const gen = i32[JUMP_GEN >> 2]!;
+    // The same function as jumpIndex in interp.ts.
+    const row = (JUMP_CACHE + (((pc << 3) ^ ((pc | 0) >>> 11) ^ gen) & ((JUMP_CACHE_ENTRIES - 1) << 4))) >> 2;
     if (i32[row] === (pc | 0)) i32[row + 3] = 0;
   }
   private keyOf(pc: number, mode: number): number {
@@ -126,12 +125,22 @@ export class Regions {
     return phys ? phys + (pc % PAGE_SIZE) + mode : -1;
   }
 
+  /** The same counter that fillJump in core.ts chooses. */
+  private heatAt(phys: number): number {
+    return (HEAT >> 2) + ((phys >>> 1) & (HEAT_ENTRIES - 1));
+  }
+
   /** A compiled entry for pc whose pages are mapped here as they were when it was compiled. */
   private find(pc: number, mode: number): Entry | undefined {
     const entry = this.entries.get(this.keyOf(pc, mode));
     if (!entry) return undefined;
     const base = Math.floor(pc / PAGE_SIZE) - entry.page;
-    return entry.region.pages.every(({ delta, frame }) => this.walk((base + delta) * PAGE_SIZE) === frame * PAGE_SIZE) ? entry : undefined;
+    // Another process may have compiled code that this one is about to touch for the first time.
+    const mapped = ({ delta, frame }: { delta: number; frame: number }): boolean => {
+      const va = (base + delta) * PAGE_SIZE;
+      return (this.walk(va) || this.translate(va)) === frame * PAGE_SIZE;
+    };
+    return entry.region.pages.every(mapped) ? entry : undefined;
   }
 
   private compile(batch: readonly number[], mode: number): void {
@@ -283,11 +292,14 @@ export class Regions {
   private evict(count: number): void {
     for (const region of this.compiled) {
       if (count-- <= 0) break;
+      for (const key of region.keys) this.mem.i32[this.heatAt(key)] = 0;
       this.remove(region);
     }
   }
 
   dropFrame({ frame }: CodeFrame): void {
+    const heat = this.heatAt(frame * PAGE_SIZE);
+    this.mem.i32.fill(0, heat, heat + PAGE_SIZE / 2);
     for (const region of [...(this.byFrame.get(frame) ?? [])]) this.remove(region);
   }
 }

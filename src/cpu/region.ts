@@ -25,8 +25,10 @@ export interface Block {
   readonly at: number[];
   /** Offset behind the last instruction. */
   end: number;
-  /** Blocks that this one continues at. */
+  /** Blocks that this one continues at. Behind a call nothing is left in locals, see `returns`. */
   successors: number[];
+  /** Ends with a call, and its only successor is where that returns to. */
+  returns: boolean;
   /** Registers that may differ from the saved state at the start and at the end. */
   dirtyIn: RegSet;
   dirtyOut: RegSet;
@@ -62,6 +64,11 @@ export function mayChangeMode(insn: Insn): boolean {
 export function mayLeave(insn: Insn, precise: boolean): boolean {
   const { kind, rm } = OP_INFO[insn.op]!;
   return kind === 'load' || kind === 'store' || kind === 'atomic' || (precise && kind === 'farith' && !!rm && insn.rm === 7);
+}
+
+/** Whether a jump is a call, by the registers that the manual reserves for return addresses. */
+export function isCall(insn: Insn): boolean {
+  return OP_INFO[insn.op]!.kind === 'jump' && (insn.rd === 1 || insn.rd === 5);
 }
 
 function endsBlock(insn: Insn): boolean {
@@ -129,7 +136,7 @@ export class RegionFinder {
           leaders.add(at + insn.imm);
           leaders.add(next);
         } else if (name === 'jal' && insn.rd === 0) leaders.add(at + insn.imm);
-        else if (kind === 'jump' ? insn.rd !== 0 : name === 'ecall') {
+        else if (isCall(insn) || name === 'ecall') {
           // The program comes back here after the call.
           leaders.add(next);
           landings.add(next);
@@ -156,7 +163,7 @@ export class RegionFinder {
     const blocks: Block[] = [];
     const blockAt = new Map<number, number>();
     for (const start of [...leaders].filter((at) => insns.has(at)).sort((a, b) => a - b)) {
-      const block: Block = { start: start - base, insns: [], at: [], end: 0, successors: [], dirtyIn: { x: 0, f: 0 }, dirtyOut: { x: 0, f: 0 }, liveIn: { x: 0, f: 0 } };
+      const block: Block = { start: start - base, insns: [], at: [], end: 0, successors: [], returns: false, dirtyIn: { x: 0, f: 0 }, dirtyOut: { x: 0, f: 0 }, liveIn: { x: 0, f: 0 } };
       let at = start;
       for (;;) {
         const insn = insns.get(at)!;
@@ -176,7 +183,9 @@ export class RegionFinder {
         const { kind } = OP_INFO[insn.op]!;
         if (kind === 'farith' || (kind === 'csr' && mayChangeMode(insn))) usesFloat = true;
       }
-      for (const to of exitsOf(block)) {
+      const last = block.insns[block.insns.length - 1]!;
+      block.returns = isCall(last) && blockAt.has(block.end);
+      for (const to of block.returns ? [block.end] : exitsOf(block)) {
         const target = blockAt.get(to);
         if (target === undefined || block.successors.includes(target)) continue;
         block.successors.push(target);
@@ -239,6 +248,7 @@ function analyse({ blocks, hasLoop }: Region, precise: boolean): void {
     queued.delete(i);
     const block = blocks[i]!;
     block.dirtyOut = { x: block.dirtyIn.x | defined[i]!.x, f: block.dirtyIn.f | defined[i]!.f };
+    if (block.returns) continue;
     for (const s of block.successors) {
       const to = blocks[s]!.dirtyIn;
       const x = to.x | block.dirtyOut.x;
@@ -281,7 +291,7 @@ function analyse({ blocks, hasLoop }: Region, precise: boolean): void {
     back.delete(i);
     const block = blocks[i]!;
     const live = { ...needed[i]! };
-    for (const s of block.successors) {
+    for (const s of block.returns ? [] : block.successors) {
       live.x |= blocks[s]!.liveIn.x & ~defined[i]!.x;
       live.f |= blocks[s]!.liveIn.f & ~defined[i]!.f;
     }

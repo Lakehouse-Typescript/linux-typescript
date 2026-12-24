@@ -3,12 +3,13 @@ import { clearTlb, CodePages, Views } from './codepages.ts';
 import { buildCore, type CoreExports, type CoreImports } from './core.ts';
 import { decode } from './decode.ts';
 import {
-  ACCESS_EXEC, EXIT_STEP, type ExitReason, JUMP_CACHE, JUMP_CACHE_END, PAGE_SIZE, STATE, STATE_FP_PRECISE, STATE_FUEL, STATE_INSTRET, STATE_PC, STATE_PT_ROOT, STATE_SAVE_BYTES,
+  ACCESS_EXEC, EXIT_STEP, type ExitReason, PAGE_SIZE, STATE, STATE_FUEL, STATE_INSTRET, STATE_PC, STATE_PT_ROOT, STATE_SAVE_BYTES,
   TASK_SIZE, TLB_ENTRIES, TLB_FETCH, TLB_LOAD, TLB_STORE, type Access,
 } from './layout.ts';
-import { EXEC_SEEN, EXEC_SEEN_ENTRIES, EXIT_HOT, EXIT_SYNC, JUMP_GEN, RUN_FUEL, STRADDLE_SLOT } from './private.ts';
+import { EXIT_HOT, EXIT_SYNC, RUN_FUEL, STRADDLE_SLOT } from './private.ts';
 import { Regions } from './regions.ts';
 import { writeSlot } from './slots.ts';
+import { Spaces } from './spaces.ts';
 import type { Cpu, CpuHost, CpuOptions, CpuStats } from './types.ts';
 import { F32, F64, ModuleBuilder, relaxedMadd32, relaxedMadd64 } from './wasm.ts';
 
@@ -39,7 +40,7 @@ class Processor implements Cpu {
   private readonly pages: CodePages;
   private readonly core: CoreExports;
   private readonly regions: Regions;
-  private generation = 1;
+  private readonly spaces: Spaces;
 
   constructor(memory: WebAssembly.Memory, host: CpuHost, options: CpuOptions) {
     this.host = host;
@@ -58,8 +59,9 @@ class Processor implements Cpu {
     const module = new WebAssembly.Module(buildCore(fused));
     const env = { memory, table };
     this.core = new WebAssembly.Instance(module, { env, host: imports as WebAssembly.ModuleImports }).exports as CoreExports;
-    this.regions = new Regions(this.mem, this.pages, table, { env, core: this.core }, this.core.walk, fused, this.stats, options);
-    this.regions.onRemove = () => this.forgetJumps();
+    this.spaces = new Spaces(this.mem, this.core.unchanged);
+    this.regions = new Regions(this.mem, this.pages, table, { env, core: this.core }, this.core.walk, this.core.translate, fused, this.stats, options);
+    this.regions.onRemove = () => this.spaces.forgetAll();
     this.pages.onDrop = (frame) => this.regions.dropFrame(frame);
     this.flushAll();
   }
@@ -68,7 +70,8 @@ class Processor implements Cpu {
     const { i32, f64 } = this.mem;
     i32[STATE_FUEL >> 2] = fuel;
     i32[RUN_FUEL >> 2] = fuel;
-    this.selectMode();
+    this.spaces.check();
+    this.spaces.select();
     let reason: number;
     for (;;) {
       reason = this.core.run();
@@ -84,7 +87,8 @@ class Processor implements Cpu {
     const { i32, f64 } = this.mem;
     i32[STATE_FUEL >> 2] = 1;
     i32[RUN_FUEL >> 2] = 1;
-    this.selectMode();
+    this.spaces.check();
+    this.spaces.select();
     let reason = this.core.step();
     if (reason === EXIT_SYNC) {
       this.syncInstructionCache();
@@ -94,18 +98,14 @@ class Processor implements Cpu {
     return reason as ExitReason;
   }
 
-  /** The kernel may have loaded a thread that uses the other kind of floating point. */
-  private selectMode(): void {
-    const { i32 } = this.mem;
-    i32[JUMP_GEN >> 2] = (this.generation << 1) | (i32[STATE_FP_PRECISE >> 2] ? 1 : 0);
-  }
-
   // -- called from generated code ---------------------------------------------
 
   private fault(va: number, access: Access, tries: number): number {
     if (va >= TASK_SIZE) return 0;
     if (tries > 100) throw new Error(`the page fault at 0x${va.toString(16)} (access ${access}) was resolved, but the page is still not accessible`);
-    return this.host.pageFault(va, access) ? 1 : 0;
+    if (!this.host.pageFault(va, access)) return 0;
+    this.spaces.check();
+    return 1;
   }
 
   private straddle(pc: bigint): number {
@@ -126,11 +126,12 @@ class Processor implements Cpu {
 
   setPageTable(rootPhys: number): void {
     this.mem.i32[STATE_PT_ROOT >> 2] = rootPhys;
-    this.flushAll();
+    this.clearTlbs();
+    this.spaces.switchTo(rootPhys);
   }
 
   flushPage(va: number): void {
-    const { i32, u8 } = this.mem;
+    const { i32 } = this.mem;
     const page = Math.floor(va / PAGE_SIZE);
     const index = page % TLB_ENTRIES;
     const low = (page * PAGE_SIZE) | 0;
@@ -142,7 +143,7 @@ class Processor implements Cpu {
         i32[at + 1] = 0;
       }
     }
-    if (u8[EXEC_SEEN + (page % EXEC_SEEN_ENTRIES)]) this.forgetJumps();
+    this.spaces.touch(page);
   }
 
   flushRange(start: number, end: number): void {
@@ -153,19 +154,12 @@ class Processor implements Cpu {
   }
 
   flushAll(): void {
-    for (const tlb of [TLB_LOAD, TLB_STORE, TLB_FETCH]) clearTlb(this.mem, tlb);
-    this.forgetJumps();
+    this.clearTlbs();
+    this.spaces.touchAll();
   }
 
-  /** Makes all jump cache entries invalid. They are found again through the region map. */
-  private forgetJumps(): void {
-    const { u8, i32 } = this.mem;
-    if (++this.generation === 1 << 30) {
-      this.generation = 1;
-      u8.fill(0, JUMP_CACHE, JUMP_CACHE_END);
-    }
-    u8.fill(0, EXEC_SEEN, EXEC_SEEN + EXEC_SEEN_ENTRIES);
-    i32[JUMP_GEN >> 2] = (this.generation << 1) | (i32[JUMP_GEN >> 2]! & 1);
+  private clearTlbs(): void {
+    for (const tlb of [TLB_LOAD, TLB_STORE, TLB_FETCH]) clearTlb(this.mem, tlb);
   }
 
   dropCode(frame: number): void {

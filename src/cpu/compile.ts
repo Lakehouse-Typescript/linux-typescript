@@ -7,17 +7,18 @@
  * was entered and works out its base address from that.
  */
 import {
-  ACCESS_READ, ACCESS_WRITE, EXIT_BREAK, EXIT_ECALL, EXIT_FAULT, EXIT_ILLEGAL, STATE_EXIT, STATE_F, STATE_FP_PRECISE, STATE_FRM, STATE_FUEL, STATE_PC, STATE_X, TLB_LOAD, TLB_STORE,
+  ACCESS_READ, ACCESS_WRITE, JUMP_CACHE, EXIT_BREAK, EXIT_ECALL, EXIT_FAULT, EXIT_ILLEGAL, STATE_EXIT, STATE_F, STATE_FP_PRECISE, STATE_FRM, STATE_FUEL, STATE_PC, STATE_X, TLB_LOAD, TLB_STORE,
 } from './layout.ts';
 import { LIBRARY, REGION_PARAMS } from './core.ts';
 import { box, BRANCH, canonical32, canonical64, type Context, dynamicRm, exactForm, FAST, fastKey, type HostAddress, jalrTarget, type Library, PLAIN, unbox } from './emit.ts';
-import { csrFunction, tlbIndex } from './interp.ts';
+import { csrFunction, jumpIndex, tlbIndex } from './interp.ts';
 import type { Insn } from './decode.ts';
 import { CSR_FRM, OP_INFO, type OpName, RM_DYNAMIC, RM_NEAREST } from './ops.ts';
-import { EXIT_SYNC } from './private.ts';
+import { ENTRY_BITS, EXIT_SYNC, JUMP_GEN } from './private.ts';
 import { type Block, exitsOf, mayChangeMode, mayLeave, type Region, type RegSet, usesOf } from './region.ts';
+import { findPointers, type Group, type Pointers } from './pointers.ts';
 import { type Jumps, structure } from './structure.ts';
-import { call, F32, type F32x, F64, f64, type F64x, Fn, type Func, I32, i32, type I32x, I64, i64, type I64x, type Label, type Local, type ModuleBuilder, type ValType } from './wasm.ts';
+import { call, callIndirect, F32, type F32x, F64, f64, type F64x, Fn, type Func, I32, i32, type I32x, I64, i64, type I64x, type Label, type Local, type ModuleBuilder, type ValType } from './wasm.ts';
 
 const n32 = i32.const;
 const n64 = i64.const;
@@ -28,6 +29,9 @@ export interface Imports extends Library {
   loadSlow: Func<typeof I32>;
   storeSlow: Func<typeof I32>;
   atomicSlow: Func<typeof I32>;
+  proceed: Func<typeof I64>;
+  /** Type of compiled regions. */
+  readonly regionType: number;
 }
 
 const SIGNATURES: Record<(typeof LIBRARY)[number], [readonly ValType[], ValType]> = {
@@ -46,12 +50,14 @@ const SIGNATURES: Record<(typeof LIBRARY)[number], [readonly ValType[], ValType]
   loadSlow: [[I64, I32], I32],
   storeSlow: [[I64, I64, I32], I32],
   atomicSlow: [[I64, I32, I32], I32],
+  proceed: [[I64, I64, I32], I64],
 };
 
 export function importCore(m: ModuleBuilder): Imports {
   m.importMemory('env', 'memory');
   m.importTable('env', 'table');
-  return Object.fromEntries(LIBRARY.map((name) => [name, m.importFunc('core', name, ...SIGNATURES[name])])) as unknown as Imports;
+  const functions = Object.fromEntries(LIBRARY.map((name) => [name, m.importFunc('core', name, ...SIGNATURES[name])]));
+  return { ...functions, regionType: m.type(REGION_PARAMS, I64) } as unknown as Imports;
 }
 
 export interface CompileOptions {
@@ -84,6 +90,14 @@ class RegionCompiler implements Context {
   private readonly leaveAt: Local<typeof I32>;
   private readonly leaveReason: Local<typeof I32>;
   private leaveLabel!: Label;
+  private readonly pointers: Pointers;
+  /** Host address that the base register of a group points to, 0 if it is not known. */
+  private readonly hosts = new Map<Group, Local<typeof I32>>();
+  /** Groups whose translation was looked up, or tried to, in this block. */
+  private readonly tried = new Set<Group>();
+  /** Groups of the block we are in. */
+  private groups: (Group | undefined)[] = [];
+  private index = 0;
   private insn!: Insn;
   private at = 0;
   private sideExit: Label | undefined;
@@ -98,6 +112,8 @@ class RegionCompiler implements Context {
     this.fuel = f.local(I32);
     this.leaveAt = f.local(I32);
     this.leaveReason = f.local(I32);
+    this.pointers = findPointers(region);
+    for (const group of this.pointers.lasting.values()) this.hosts.set(group, f.local(I32));
   }
 
   emit(): void {
@@ -132,8 +148,7 @@ class RegionCompiler implements Context {
     const stub = (entry: number): void => {
       const block = blocks[entries[entry]!]!;
       f.set(this.base, i64.sub(f.param(0, I64), n64(block.start)));
-      eachBit(block.liveIn.x, (r) => f.set(this.x(r), i64.load(zero, STATE_X + r * 8)));
-      eachBit(block.liveIn.f, (r) => f.set(this.d(r), f64.load(zero, STATE_F + r * 8)));
+      this.fill(block.liveIn);
       jumps.to(entries[entry]!);
     };
     if (entries.length > 1) {
@@ -146,6 +161,11 @@ class RegionCompiler implements Context {
     } else stub(0);
   }
 
+  private fill(live: RegSet): void {
+    const { f } = this;
+    eachBit(live.x, (r) => f.set(this.x(r), i64.load(zero, STATE_X + r * 8)));
+    eachBit(live.f, (r) => f.set(this.d(r), f64.load(zero, STATE_F + r * 8)));
+  }
   private spill(dirty: RegSet): void {
     const { f } = this;
     eachBit(dirty.x, (r) => f.storeI64(zero, this.x(r), STATE_X + r * 8));
@@ -179,17 +199,17 @@ class RegionCompiler implements Context {
     });
     const exits: SideExit[] = sets.reverse().map((set) => ({ dirty: set, label: f.openBlock() })).reverse();
 
-    if (isHead) f.if(i32.leS(this.fuel, zero), () => this.exit(block.dirtyIn, i64.add(this.base, n64(block.start))));
+    if (isHead) f.unlikely(i32.leS(this.fuel, zero), () => this.exit(block.dirtyIn, i64.add(this.base, n64(block.start))));
     f.set(this.fuel, i32.sub(this.fuel, n32(block.insns.length)));
     const last = block.insns.length - 1;
-    block.insns.forEach((insn, i) => {
-      this.insn = insn;
-      this.at = block.at[i]!;
-      this.sideExit = setOf[i] === undefined ? undefined : exits[setOf[i]!]!.label;
-      f.scoped(() => {
-        if (i !== last || !this.terminator(block, jumps)) this.plain();
-      });
+    this.groups = this.pointers.of(block);
+    this.tried.clear();
+    const inBlock = [...new Set(this.groups)].filter((g) => g && !this.hosts.has(g)) as Group[];
+    f.scoped(() => {
+      for (const group of inBlock) this.hosts.set(group, f.temp(I32));
+      this.body(block, exits, setOf, last, jumps);
     });
+    for (const group of inBlock) this.hosts.delete(group);
     if (exitsOf(block)[0] === block.end && exitsOf(block).length === 1) this.goOn(block, block.end, jumps);
 
     for (const { dirty: set } of exits) {
@@ -197,6 +217,53 @@ class RegionCompiler implements Context {
       this.spill(set);
       f.br(this.leaveLabel);
     }
+  }
+
+  private body(block: Block, exits: readonly SideExit[], setOf: readonly number[], last: number, jumps: Jumps): void {
+    const { f } = this;
+    block.insns.forEach((insn, i) => {
+      this.insn = insn;
+      this.index = i;
+      this.at = block.at[i]!;
+      this.sideExit = setOf[i] === undefined ? undefined : exits[setOf[i]!]!.label;
+      f.scoped(() => {
+        if (i !== last || !this.terminator(block, jumps)) this.plain();
+      });
+    });
+  }
+
+  /**
+   * Leaves for `target`. If this is a call, it becomes a call here as well:
+   * the processor below us predicts returns well, and jumps from a dispatcher
+   * badly. When the program comes back to the instruction behind the call, we
+   * go on there. When it turns up anywhere else, we return in turn, and
+   * somebody further out takes care of it.
+   */
+  private call(block: Block, target: I64x, jumps: Jumps): void {
+    const { f, lib } = this;
+    if (!block.returns) return this.exit(block.dirtyOut, target);
+    const pc = f.keep(target);
+    const depth = f.param(2, I32);
+    this.spill(block.dirtyOut);
+    f.storeI32(zero, this.fuel, STATE_FUEL);
+    f.unlikely(i32.or(i32.eqz(depth), i32.leS(this.fuel, zero)), () => f.ret(pc));
+    const back = f.keep(i64.add(this.base, n64(block.end)));
+    const gen = f.keep(i32.load(zero, JUMP_GEN));
+    const entry = f.keep(jumpIndex(f, pc, gen));
+    const word = f.keep(i32.load(entry, JUMP_CACHE + 8));
+    const hit = i32.and(i64.eq(i64.load(entry, JUMP_CACHE), pc), i32.eq(i32.load(entry, JUMP_CACHE + 12), gen));
+    f.if(i32.and(hit, i32.gtS(word, zero)), () => {
+      f.set(pc, callIndirect(lib.regionType, I64, i32.shrU(word, n32(ENTRY_BITS)), pc, i32.and(word, n32((1 << ENTRY_BITS) - 1)), i32.sub(depth, n32(1))));
+    });
+    f.unlikely(i64.ne(pc, back), () => {
+      f.set(pc, call(lib.proceed, pc, back, i32.sub(depth, n32(1))));
+      f.unlikely(i64.ne(pc, back), () => f.ret(pc));
+    });
+    const next = this.region.blockAt.get(block.end)!;
+    f.set(this.fuel, i32.load(zero, STATE_FUEL));
+    this.fill(this.region.blocks[next]!.liveIn);
+    this.forgetHosts();
+    jumps.to(next);
   }
 
   private goOn(block: Block, offset: number, jumps: Jumps): void {
@@ -233,12 +300,12 @@ class RegionCompiler implements Context {
           if (insn.rd === 0) this.goOn(block, target, jumps);
           else {
             link();
-            this.exit(block.dirtyOut, i64.add(this.base, n64(target)));
+            this.call(block, i64.add(this.base, n64(target)), jumps);
           }
         } else {
           const target = f.keep(jalrTarget(this));
           if (insn.rd !== 0) link();
-          this.exit(block.dirtyOut, target);
+          this.call(block, target, jumps);
         }
         return true;
       }
@@ -280,7 +347,7 @@ class RegionCompiler implements Context {
     if (!hasField || insn.rm !== RM_DYNAMIC) return n32(insn.rm);
     if (!this.precise) return n32(RM_NEAREST);
     const rm = f.keep(dynamicRm());
-    f.if(i32.gtU(rm, n32(4)), () => this.leave(n32(EXIT_ILLEGAL), this.sideExit!));
+    f.unlikely(i32.gtU(rm, n32(4)), () => this.leave(n32(EXIT_ILLEGAL), this.sideExit!));
     return rm;
   }
 
@@ -312,8 +379,13 @@ class RegionCompiler implements Context {
     return i64.add(this.base, n64(this.at));
   }
   setX(value: I64x): void {
-    if (this.insn.rd) this.f.set(this.x(this.insn.rd), value);
-    else this.f.drop(value);
+    const { rd } = this.insn;
+    if (!rd) return this.f.drop(value);
+    this.f.set(this.x(rd), value);
+    const group = this.pointers.lasting.get(rd);
+    if (!group) return;
+    this.f.set(this.hosts.get(group)!, zero);
+    this.tried.delete(group);
   }
 
   private source(n: 1 | 2 | 3): number {
@@ -341,41 +413,84 @@ class RegionCompiler implements Context {
   // -- memory ---------------------------------------------------------------------
 
   private orFault(done: I32x): void {
-    this.f.if(i32.eqz(done), () => this.leave(n32(EXIT_FAULT), this.sideExit!));
+    this.f.unlikely(i32.eqz(done), () => this.leave(n32(EXIT_FAULT), this.sideExit!));
+    // The kernel may have moved pages.
+    this.forgetHosts();
+  }
+  private forgetHosts(): void {
+    for (const host of this.hosts.values()) this.f.set(host, zero);
+  }
+
+  /** The group of this access. The first one in a block looks up the page of all. */
+  private group(): Group | undefined {
+    const { f } = this;
+    const group = this.groups[this.index];
+    if (!group || this.tried.has(group)) return group;
+    this.tried.add(group);
+    const host = this.hosts.get(group)!;
+    const lookUp = (): void => {
+      const tlb = group.store ? TLB_STORE : TLB_LOAD;
+      const va = f.keep(i64.add(this.x1, n64(group.lo)));
+      const entry = f.keep(tlbIndex(va));
+      f.unlikely(
+        i64.gtU(i64.xor(va, i64.load(entry, tlb)), n64(4096 - (group.hi - group.lo))),
+        () => f.set(host, zero),
+        () => f.set(host, i32.add(i32.wrap(this.x1), i32.load(entry, tlb + 8))),
+      );
+    };
+    // One that lasts may still be known from another block.
+    if (this.pointers.lasting.has(group.base)) f.if(i32.eqz(host), lookUp);
+    else lookUp();
+    return group;
   }
 
   load(bytes: 1 | 2 | 4 | 8): HostAddress {
     const { f } = this;
-    const va = f.keep(i64.add(this.x1, this.imm));
-    const entry = f.keep(tlbIndex(va));
-    const host = f.temp(I32);
-    f.if(
-      i64.gtU(i64.xor(va, i64.load(entry, TLB_LOAD)), n64(4096 - bytes)),
-      () => {
-        f.set(host, call(this.lib.loadSlow, va, n32(bytes)));
-        this.orFault(host);
-      },
-      () => f.set(host, i32.add(i32.wrap(va), i32.load(entry, TLB_LOAD + 8))),
-    );
-    return { base: host, offset: 0 };
+    const group = this.group();
+    const at = f.temp(I32);
+    const single = (): void => {
+      const va = f.keep(i64.add(this.x1, this.imm));
+      const entry = f.keep(tlbIndex(va));
+      f.unlikely(
+        i64.gtU(i64.xor(va, i64.load(entry, TLB_LOAD)), n64(4096 - bytes)),
+        () => {
+          f.set(at, call(this.lib.loadSlow, va, n32(bytes)));
+          this.orFault(at);
+        },
+        () => f.set(at, i32.add(i32.wrap(va), i32.load(entry, TLB_LOAD + 8))),
+      );
+    };
+    if (!group) {
+      single();
+      return { base: at, offset: 0 };
+    }
+    const host = this.hosts.get(group)!;
+    f.unlikely(i32.eqz(host), single, () => f.set(at, i32.add(host, this.imm32)));
+    return { base: at, offset: 0 };
   }
 
   store(bytes: 1 | 2 | 4 | 8, value: I64x | F64x): void {
     const { f } = this;
-    const va = f.keep(i64.add(this.x1, this.imm));
-    const entry = f.keep(tlbIndex(va));
-    f.if(
-      i64.gtU(i64.xor(va, i64.load(entry, TLB_STORE)), n64(4096 - bytes)),
-      () => {
-        const raw = value.type === F64 ? i64.reinterpret(value as F64x) : (value as I64x);
-        this.orFault(call(this.lib.storeSlow, va, raw, n32(bytes)));
-      },
-      () => {
-        const host = i32.add(i32.wrap(va), i32.load(entry, TLB_STORE + 8));
-        if (value.type === F64) f.storeF64(host, value as F64x);
-        else f.storeLow(host, value as I64x, bytes);
-      },
-    );
+    const group = this.group();
+    const write = (at: I32x): void => {
+      if (value.type === F64) f.storeF64(at, value as F64x);
+      else f.storeLow(at, value as I64x, bytes);
+    };
+    const single = (): void => {
+      const va = f.keep(i64.add(this.x1, this.imm));
+      const entry = f.keep(tlbIndex(va));
+      f.unlikely(
+        i64.gtU(i64.xor(va, i64.load(entry, TLB_STORE)), n64(4096 - bytes)),
+        () => {
+          const raw = value.type === F64 ? i64.reinterpret(value as F64x) : (value as I64x);
+          this.orFault(call(this.lib.storeSlow, va, raw, n32(bytes)));
+        },
+        () => write(i32.add(i32.wrap(va), i32.load(entry, TLB_STORE + 8))),
+      );
+    };
+    if (!group) return single();
+    const host = this.hosts.get(group)!;
+    f.unlikely(i32.eqz(host), single, () => write(i32.add(host, this.imm32)));
   }
 
   atomic(bytes: 4 | 8, write: boolean): I32x {
@@ -384,7 +499,7 @@ class RegionCompiler implements Context {
     const va = this.x1;
     const entry = f.keep(tlbIndex(va));
     const host = f.temp(I32);
-    f.if(
+    f.unlikely(
       i64.ne(i64.and(va, n64(-4096 | (bytes - 1))), i64.load(entry, tlb)),
       () => {
         f.set(host, call(this.lib.atomicSlow, va, n32(bytes), n32(write ? ACCESS_WRITE : ACCESS_READ)));

@@ -1,12 +1,23 @@
 /** The CPU's own part of memory, below CPU_RESERVED. Nothing here is part of the contract with the kernel. */
 import { CPU_RESERVED, SCRATCH, STATE_PRIVATE } from './layout.ts';
 
-/** Generation of the jump cache * 2 + 1 if floating point is precise (i32). Entries of other generations are dead. */
+/**
+ * Generation of the jump cache * 2 + 1 if floating point is precise (i32). Entries of other generations are dead.
+ * Every address space has a generation of its own, so its entries are still there when it runs again.
+ */
 export const JUMP_GEN = STATE_PRIVATE;
 /** Fuel that `run` started with (i32). The difference to STATE_FUEL is what ran since. */
 export const RUN_FUEL = STATE_PRIVATE + 4;
 /** How often a jump target runs before it is compiled (i32). */
 export const HOT_LIMIT = STATE_PRIVATE + 8;
+
+/** Table of the code pages that jump cache entries of the current address space depend on (i32 address). */
+export const DEPENDS = STATE_PRIVATE + 12;
+/** 1 when that table was too small (i32). */
+export const DEPENDS_FULL = STATE_PRIVATE + 16;
+
+/** Counter for jumps to pages that are not mapped. They have to reach the interpreter, which reports the fault. */
+export const NO_HEAT = STATE_PRIVATE + 20;
 
 /** Bytes gathered from two pages for a load that straddles them. */
 export const STRADDLE_DATA = SCRATCH;
@@ -16,17 +27,15 @@ export const STRADDLE_SLOT = SCRATCH + 0x40;
 /**
  * Jump cache entry: i64 pc, i32 word, i32 generation.
  * word > 0: compiled, function << 12 | entry number.
- * word < 0: not compiled, counts up. word = 0: hot, time to compile.
+ * word < 0: not compiled, -word is the address of its counter in HEAT.
  */
 export const ENTRY_BITS = 12;
+/** How many guest calls may be WebAssembly calls inside each other. Deeper ones go through the dispatcher. */
+export const MAX_DEPTH = 128;
 
 /** Frame -> decoded page, direct-mapped by the low bits of the frame number (i32 each). */
 export const DECODED_MAP = 0x10000;
 export const DECODED_MAP_ENTRIES = 4096;
-/** One byte per hashed page address, set when a jump cache entry depends on the mapping of that page. */
-export const EXEC_SEEN = 0x14000;
-export const EXEC_SEEN_ENTRIES = 4096;
-
 /**
  * Compiled entry points by physical address, open addressing.
  * i32 key (physical address | 1 for precise code), i32 descriptor,
@@ -43,10 +52,25 @@ export const REGION_MAX_PAGES = 7;
 export const MAX_REGIONS = 4096;
 
 /**
+ * How often jump targets were interpreted (i32 each), by the low bits of their
+ * physical address. All processes that run the same code add to the same
+ * counters. When two targets share one, they only get hot a little sooner.
+ */
+export const HEAT = 0x100000;
+export const HEAT_ENTRIES = 0x10000;
+
+/** One DEPENDS table per address space: open addressing, i32 page number + 1, i32 physical page. */
+export const SPACES = 0x140000;
+export const SPACE_COUNT = 32;
+export const SPACE_ROWS = 512;
+export const SPACE_BYTES = SPACE_ROWS * 8;
+export const SPACE_PROBES = 8;
+
+/**
  * Decoded pages. Each has 2048 slots of 8 bytes, one end marker, and the frame
  * number it was made from at DECODED_FRAME.
  */
-export const DECODED_POOL = 0x100000;
+export const DECODED_POOL = 0x160000;
 export const DECODED_FRAME = 2049 * 8;
 export const DECODED_STRIDE = 2048 * 8 + 64;
 export const DECODED_PAGES = Math.floor((CPU_RESERVED - DECODED_POOL) / DECODED_STRIDE);

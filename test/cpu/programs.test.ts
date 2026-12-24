@@ -282,7 +282,7 @@ test('a time slice ends between two instructions with everything in place', () =
         assert.equal(compiled.f(i), stepped.f(i), `f${i} in ${where}`);
       }
     };
-    for (let events = 0; events < 300 && compiled.pc !== CODE_AT[0]! + program.end; ) {
+    for (let events = 0; events < 300; ) {
       const before = compiled.view.getFloat64(STATE_INSTRET, true);
       const reason = compiled.cpu.run(r.range(1, 150));
       if (reason === EXIT_FUEL) {
@@ -294,6 +294,7 @@ test('a time slice ends between two instructions with everything in place', () =
       while ((other = stepped.cpu.step()) === EXIT_STEP);
       assert.equal(reason, other);
       check(`exit ${reason}`);
+      if (compiled.pc === CODE_AT[0]! + program.end) break;
       events++;
       const low = compiled.view.getUint16(compiled.phys(compiled.pc), true);
       for (const m of machines) m.pc += (low & 3) === 3 ? 4 : 2;

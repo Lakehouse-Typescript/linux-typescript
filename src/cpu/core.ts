@@ -11,8 +11,8 @@ import type { Library } from './emit.ts';
 import { buildCarefulInterpreter, buildFastInterpreter, jumpIndex, tlbIndex } from './interp.ts';
 import { CSR_CYCLE, CSR_TIME } from './ops.ts';
 import {
-  DECODED_FRAME, DECODED_MAP, DECODED_MAP_ENTRIES, ENTRY_BITS, EXEC_SEEN, EXEC_SEEN_ENTRIES, EXIT_CAREFUL, EXIT_HOT, HOT_LIMIT, JUMP_GEN, REGION_MAP, REGION_MAP_ENTRIES, REGION_MAP_PROBES,
-  RUN_FUEL, STRADDLE_DATA,
+  DECODED_FRAME, DECODED_MAP, DECODED_MAP_ENTRIES, DEPENDS, DEPENDS_FULL, ENTRY_BITS, EXIT_CAREFUL, EXIT_HOT, HEAT, HEAT_ENTRIES, HOT_LIMIT, JUMP_GEN, MAX_DEPTH, NO_HEAT, REGION_MAP, REGION_MAP_ENTRIES,
+  REGION_MAP_PROBES, RUN_FUEL, SPACE_BYTES, SPACE_PROBES, STRADDLE_DATA,
 } from './private.ts';
 import { buildSoftFloat } from './softfloat.ts';
 import { call, callIndirect, F64, f64, type Fn, type Func, I32, i32, type I32x, I64, i64, type I64x, ifElse, type Local, ModuleBuilder, select, tee } from './wasm.ts';
@@ -41,6 +41,8 @@ export interface CoreExports {
   translate(va: bigint, access: number): number;
   /** (va, access) -> physical page or 0. Never calls `fault`. */
   walk(va: bigint, access: number): number;
+  /** Whether all pages in a DEPENDS table are still mapped as they were. */
+  unchanged(table: number): number;
 }
 
 const n32 = i32.const;
@@ -48,9 +50,10 @@ const n64 = i64.const;
 const zero = n32(0);
 
 /** Names of the functions that compiled regions import from the core module. */
-export const LIBRARY = ['mulAdd', 'div', 'sqrt', 'convert', 'toInt', 'fromInt', 'compare', 'minMax', 'fma64', 'fma32', 'classify', 'csr', 'loadSlow', 'storeSlow', 'atomicSlow'] as const;
+export const LIBRARY = ['mulAdd', 'div', 'sqrt', 'convert', 'toInt', 'fromInt', 'compare', 'minMax', 'fma64', 'fma32', 'classify', 'csr', 'loadSlow', 'storeSlow', 'atomicSlow', 'proceed'] as const;
 
-export const REGION_PARAMS = [I64, I32] as const;
+/** Compiled regions: (pc, entry number, how much deeper calls may go) -> next pc. */
+export const REGION_PARAMS = [I64, I32, I32] as const;
 
 export function buildCore(fusedMadd: boolean): Uint8Array<ArrayBuffer> {
   const m = new ModuleBuilder();
@@ -219,14 +222,60 @@ export function buildCore(fusedMadd: boolean): Uint8Array<ArrayBuffer> {
 
   // -- jump cache -----------------------------------------------------------------
 
-  /** Fills the jump cache entry for pc: with compiled code if there is any for this mapping, else with a fresh counter. */
+  /** (va, phys): notes that jump cache entries rely on this page being mapped there. */
+  const depend = m.func([I64, I32], 0, (f) => {
+    const page = f.keep(i32.add(i32.wrap(i64.shrU(f.param(0, I64), n64(12))), n32(1)));
+    const table = f.keep(i32.load(zero, DEPENDS));
+    const slot = f.keep(i32.shl(page, n32(3)));
+    const row = f.temp(I32);
+    const found = f.temp(I32);
+    const left = f.keep(n32(SPACE_PROBES));
+    f.loop((again) => {
+      f.set(row, i32.add(table, i32.and(slot, n32(SPACE_BYTES - 8))));
+      f.set(found, i32.load(row));
+      f.if(i32.eq(found, page), () => f.ret());
+      f.if(i32.eqz(found), () => {
+        f.storeI32(row, page);
+        f.storeI32(row, f.param(1, I32), 4);
+        f.ret();
+      });
+      f.set(slot, i32.add(slot, n32(8)));
+      f.set(left, i32.sub(left, n32(1)));
+      f.brIf(again, left);
+    });
+    f.storeI32(zero, n32(1), DEPENDS_FULL);
+  });
+
+  const unchanged = m.func([I32], I32, (f) => {
+    const row = f.param(0, I32);
+    const end = f.keep(i32.add(row, n32(SPACE_BYTES)));
+    const page = f.temp(I32);
+    f.loop((next) => {
+      f.set(page, i32.load(row));
+      f.if(page, () => {
+        const va = i64.shl(i64.extendU(i32.sub(page, n32(1))), n64(12));
+        f.if(i32.ne(call(walk, va, n32(ACCESS_EXEC)), i32.load(row, 4)), () => f.ret(zero));
+      });
+      f.set(row, i32.add(row, n32(8)));
+      f.brIf(next, i32.ltU(row, end));
+    });
+    f.push(n32(1));
+  });
+
+  /** Fills the jump cache entry for pc: with compiled code if there is any for this mapping, else with a counter. */
   const fillJump = m.func([I64], 0, (f) => {
     const pc = f.param(0, I64);
-    const word = f.keep(i32.sub(zero, i32.load(zero, HOT_LIMIT)));
+    const word = f.keep(n32(-NO_HEAT));
     const gen = f.keep(i32.load(zero, JUMP_GEN));
     const phys = f.keep(call(walk, pc, n32(ACCESS_EXEC)));
     f.block((done) => {
-      f.brIf(done, i32.eqz(phys));
+      f.if(i32.eqz(phys), () => {
+        f.storeI32(zero, n32(-0x80000000), NO_HEAT);
+        // The entry is used once and then looked up again.
+        f.set(gen, zero);
+        f.br(done);
+      });
+      f.set(word, i32.sub(n32(-HEAT), i32.and(i32.shl(i32.or(phys, offsetOf(pc)), n32(1)), n32((HEAT_ENTRIES - 1) << 2))));
       const key = f.keep(i32.or(i32.or(phys, offsetOf(pc)), i32.and(gen, n32(1))));
       const mask = (REGION_MAP_ENTRIES - 1) << 4;
       const slot = f.keep(i32.and(i32.xor(i32.shl(key, n32(3)), i32.shrU(key, n32(9))), n32(mask)));
@@ -250,14 +299,14 @@ export function buildCore(fusedMadd: boolean): Uint8Array<ArrayBuffer> {
       f.loop((again) => {
         f.set(va, i64.add(base, i64.shl(i64.extendU(i32.load(pages, 4)), n64(12))));
         f.brIf(done, i32.ne(call(walk, va, n32(ACCESS_EXEC)), i32.load(pages, 8)));
-        f.storeLow(execSeen(va), n64(1), 1, EXEC_SEEN);
+        f.call(depend, va, i32.load(pages, 8));
         f.set(pages, i32.add(pages, n32(8)));
         f.set(count, i32.sub(count, n32(1)));
         f.brIf(again, count);
       });
       f.set(word, i32.load(slot, REGION_MAP + 8));
     });
-    const entry = f.keep(jumpIndex(f, pc));
+    const entry = f.keep(jumpIndex(f, pc, i32.load(zero, JUMP_GEN)));
     f.storeI64(entry, pc, JUMP_CACHE);
     f.storeI32(entry, word, JUMP_CACHE + 8);
     f.storeI32(entry, gen, JUMP_CACHE + 12);
@@ -344,38 +393,52 @@ export function buildCore(fusedMadd: boolean): Uint8Array<ArrayBuffer> {
   const careful = buildCarefulInterpreter(m, lib, { load: loadSlow, store: storeSlow, atomic: atomicSlow, fetch, decode: hostDecode, straddle: hostStraddle }, fusedMadd);
   const regionType = m.type(REGION_PARAMS, I64);
 
-  const run = m.func([], I32, (f) => {
-    const pc = f.keep(i64.load(zero, STATE_PC));
+  /**
+   * (pc, stop, depth) -> pc. Runs until the program gets to `stop`, or to
+   * anything that needs TypeScript, which makes the result odd.
+   */
+  const proceed = m.func([I64, I64, I32], I64, (f) => {
+    const pc = f.param(0, I64);
+    const stop = f.param(1, I64);
     const entry = f.temp(I32);
     const word = f.temp(I32);
+    const heat = f.temp(I32);
+    const gen = f.temp(I32);
     const odd = i32.and(i32.wrap(pc), n32(1));
+    const stopFor = (reason: number): void => {
+      f.storeI64(zero, pc, STATE_PC);
+      f.storeI32(zero, n32(reason), STATE_EXIT);
+      f.ret(i64.or(pc, n64(1)));
+    };
     f.loop((next) => {
-      f.if(i32.leS(i32.load(zero, STATE_FUEL), zero), () => {
-        f.storeI64(zero, pc, STATE_PC);
-        f.ret(n32(EXIT_FUEL));
-      });
-      f.set(entry, jumpIndex(f, pc));
-      f.if(i32.or(i64.ne(i64.load(entry, JUMP_CACHE), pc), i32.ne(i32.load(entry, JUMP_CACHE + 12), i32.load(zero, JUMP_GEN))), () => f.call(fillJump, pc));
+      f.if(i32.or(odd, i64.eq(pc, stop)), () => f.ret(pc));
+      f.if(i32.leS(i32.load(zero, STATE_FUEL), zero), () => stopFor(EXIT_FUEL));
+      f.set(gen, i32.load(zero, JUMP_GEN));
+      f.set(entry, jumpIndex(f, pc, gen));
+      f.if(i32.or(i64.ne(i64.load(entry, JUMP_CACHE), pc), i32.ne(i32.load(entry, JUMP_CACHE + 12), gen)), () => f.call(fillJump, pc));
       f.set(word, i32.load(entry, JUMP_CACHE + 8));
       f.if(i32.gtS(word, zero), () => {
-        f.set(pc, callIndirect(regionType, I64, i32.shrU(word, n32(ENTRY_BITS)), pc, i32.and(word, n32((1 << ENTRY_BITS) - 1))));
-        f.brIf(next, i32.eqz(odd));
-        f.ret(i32.load(zero, STATE_EXIT));
+        f.set(pc, callIndirect(regionType, I64, i32.shrU(word, n32(ENTRY_BITS)), pc, i32.and(word, n32((1 << ENTRY_BITS) - 1)), f.param(2, I32)));
+        f.br(next);
       });
-      f.if(i32.eqz(word), () => {
-        f.storeI64(zero, pc, STATE_PC);
-        f.ret(n32(EXIT_HOT));
-      });
-      f.storeI32(entry, i32.add(word, n32(1)), JUMP_CACHE + 8);
+      f.set(word, i32.sub(zero, word));
+      f.set(heat, i32.load(word));
+      f.if(i32.geS(heat, i32.load(zero, HOT_LIMIT)), () => stopFor(EXIT_HOT));
+      f.storeI32(word, i32.add(heat, n32(1)));
       f.loop((interpret) => {
         f.set(pc, call(fast, pc));
         f.brIf(next, i32.eqz(odd));
-        f.if(i32.ne(i32.load(zero, STATE_EXIT), n32(EXIT_CAREFUL)), () => f.ret(i32.load(zero, STATE_EXIT)));
+        f.brIf(next, i32.ne(i32.load(zero, STATE_EXIT), n32(EXIT_CAREFUL)));
         f.set(pc, call(careful, i64.and(pc, n64(-2))));
         f.brIf(interpret, i32.and(i32.eqz(odd), i32.gtS(i32.load(zero, STATE_FUEL), zero)));
       });
-      f.brIf(next, i32.eqz(odd));
+      f.br(next);
     });
+    f.unreachable();
+  });
+
+  const run = m.func([], I32, (f) => {
+    f.drop(call(proceed, i64.load(zero, STATE_PC), n64(1), n32(MAX_DEPTH)));
     f.push(i32.load(zero, STATE_EXIT));
   });
 
@@ -390,10 +453,8 @@ export function buildCore(fusedMadd: boolean): Uint8Array<ArrayBuffer> {
   m.export('step', step);
   m.export('walk', walk);
   m.export('translate', translate);
-  const library: Record<(typeof LIBRARY)[number], Func> = { ...lib, loadSlow, storeSlow, atomicSlow };
+  m.export('unchanged', unchanged);
+  const library: Record<(typeof LIBRARY)[number], Func> = { ...lib, loadSlow, storeSlow, atomicSlow, proceed };
   for (const name of LIBRARY) m.export(name, library[name]);
   return m.build();
 }
-
-/** Where EXEC_SEEN keeps the mark for a page. */
-const execSeen = (va: I64x): I32x => i32.and(i32.wrap(i64.shrU(va, n64(12))), n32(EXEC_SEEN_ENTRIES - 1));

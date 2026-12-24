@@ -322,6 +322,8 @@ export class Fn {
   private readonly free = new Map<ValType, Local<ValType>[]>();
   private scopes: Local<ValType>[][] = [];
   private depth = 0;
+  /** Where the code has branches that go the same way nearly always. */
+  private readonly hints: { at: number; taken: boolean }[] = [];
 
   constructor(params: readonly ValType[]) {
     params.forEach((type, i) => this.params.push(node(type, K.get, 0x20, undefined, undefined, undefined, i)));
@@ -492,8 +494,16 @@ export class Fn {
     body(this.openLoop());
     this.close();
   }
-  if(cond: I32x, yes: () => void, no?: () => void): void {
+  /**
+   * An `if` that is hardly ever taken. Engines that understand the hint move
+   * its code out of the way and keep registers free for the other path.
+   */
+  unlikely(cond: I32x, yes: () => void, no?: () => void): void {
+    this.if(cond, yes, no, true);
+  }
+  if(cond: I32x, yes: () => void, no?: () => void, isRare = false): void {
     this.push(cond);
+    if (isRare) this.hints.push({ at: this.out.length, taken: false });
     this.out.u8(0x04);
     this.out.u8(0x40);
     this.depth++;
@@ -528,8 +538,8 @@ export class Fn {
     this.out.u8(0x00);
   }
 
-  /** Local declarations followed by the code. */
-  finish(): Bytes {
+  /** Local declarations followed by the code. Adds the hints of this function to those of the module. */
+  finish(index: number, hints: Bytes): Bytes {
     if (this.depth !== 0) throw new Error('unbalanced blocks');
     const body = new Bytes();
     const runs: [number, ValType][] = [];
@@ -542,6 +552,16 @@ export class Fn {
     for (const [count, type] of runs) {
       body.u32(count);
       body.u8(type);
+    }
+    if (this.hints.length) {
+      hints.u32(index);
+      hints.u32(this.hints.length);
+      for (const { at, taken } of this.hints) {
+        // Offsets count from the declarations.
+        hints.u32(body.length + at);
+        hints.u32(1);
+        hints.u8(taken ? 1 : 0);
+      }
     }
     body.append(this.out);
     body.u8(0x0b);
@@ -560,6 +580,8 @@ export class ModuleBuilder {
   private readonly bodies: (Bytes | undefined)[] = [];
   private readonly exports = new Bytes();
   private exportCount = 0;
+  private readonly hints = new Bytes();
+  private hintedFuncs = 0;
   private readonly elements: { at: number; funcs: number[] }[] = [];
 
   type(params: readonly ValType[], result: ValType | 0): number {
@@ -609,7 +631,9 @@ export class ModuleBuilder {
     return { index: this.importedFuncs + this.funcTypes.length - 1, typeIndex, result };
   }
   define(func: Func, fn: Fn): void {
-    this.bodies[func.index - this.importedFuncs] = fn.finish();
+    const before = this.hints.length;
+    this.bodies[func.index - this.importedFuncs] = fn.finish(func.index, this.hints);
+    if (this.hints.length > before) this.hintedFuncs++;
   }
   /** Declares and defines in one go. The body can call itself through `self`. */
   func<R extends ValType | 0>(params: readonly ValType[], result: R, body: (f: Fn, self: Func<R>) => void): Func<R> {
@@ -658,6 +682,15 @@ export class ModuleBuilder {
       for (const f of list) elements.u32(f);
     }
     section(9, this.elements.length, elements);
+    if (this.hintedFuncs) {
+      const custom = new Bytes();
+      custom.text('metadata.code.branch_hint');
+      custom.u32(this.hintedFuncs);
+      custom.append(this.hints);
+      out.u8(0);
+      out.u32(custom.length);
+      out.append(custom);
+    }
     const code = new Bytes();
     this.bodies.forEach((body, i) => {
       if (!body) throw new Error(`function ${i} has no body`);
