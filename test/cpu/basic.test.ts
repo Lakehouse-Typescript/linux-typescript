@@ -6,7 +6,7 @@ import {
   STATE_FAULT_MISALIGNED, STATE_FUEL, STATE_INSTRET, STATE_SAVE_BYTES, TASK_SIZE,
 } from '../../src/cpu/layout.ts';
 import type { CpuOptions } from '../../src/cpu/types.ts';
-import { A0, A1, A2, A3, asm, li, RA, S0, T0 } from './support/asm.ts';
+import { A0, A1, A2, A3, asm, li, RA, S0, SP, T0 } from './support/asm.ts';
 import { Machine, R, W, X } from './support/machine.ts';
 
 const CODE = 0x10000;
@@ -375,4 +375,61 @@ both('changes to a page table that is not in use are seen when it comes back', (
   m.pc = CODE;
   assert.equal(m.cpu.run(100), EXIT_FAULT);
   assert.equal(m.pc, CODE);
+});
+
+both('calls may go deeper than the host could follow', (options) => {
+  const m = new Machine(options);
+  const stack = 0x1000000;
+  m.mapRange(stack - 0x200000, stack, R | W);
+  m.map(CODE, R | X);
+  // f(n) = n === 0 ? 0 : f(n - 1) + 1
+  m.code(CODE, [
+    asm.jal(RA, 8), asm.ecall(),
+    asm.bne(A0, 0, 8), asm.jalr(0, RA, 0),
+    asm.addi(SP, SP, -16), asm.sd(RA, SP, 8), asm.addi(A0, A0, -1), asm.jal(RA, -20), asm.addi(A0, A0, 1), asm.ld(RA, SP, 8), asm.addi(SP, SP, 16), asm.jalr(0, RA, 0),
+  ]);
+  for (let round = 0; round < 3; round++) {
+    m.pc = CODE;
+    m.setX(SP, stack);
+    m.setX(A0, 100_000);
+    assert.equal(m.cpu.run(10_000_000), EXIT_ECALL);
+    assert.equal(m.pc, CODE + 4);
+    assert.equal(m.x(A0), 100_000n);
+    assert.equal(m.x(SP), BigInt(stack));
+  }
+});
+
+both('code that is unmapped or replaced does not run any more', (options) => {
+  const m = new Machine(options);
+  const other = 0x30000;
+  m.map(CODE, R | X);
+  m.map(other, R | X);
+  // Calls a function on another page, which touches a page that is not there.
+  m.code(CODE, [asm.lui(T0, other), asm.jalr(RA, T0, 0), asm.lui(T0, other), asm.jalr(RA, T0, 0x100), asm.ecall()]);
+  m.code(other, [asm.ld(A1, A2, 0), asm.jalr(0, RA, 0)]);
+  m.code(other + 0x100, [asm.addi(A0, 0, 1), asm.jalr(0, RA, 0)]);
+  m.map(0x40000, R | W);
+  const run = (): number => {
+    m.pc = CODE;
+    m.setX(A2, 0x40000);
+    return m.cpu.run(1000);
+  };
+  for (let i = 0; i < 3; i++) assert.equal(run(), EXIT_ECALL);
+  assert.equal(m.x(A0), 1n);
+  // The kernel puts another page in place of the function while the program waits for a fault.
+  m.unmap(0x40000);
+  m.map(0x90000, R | W);
+  m.code(0x90000, [asm.ld(A1, A2, 0), asm.jalr(0, RA, 0)]);
+  m.code(0x90100, [asm.addi(A0, 0, 2), asm.jalr(0, RA, 0)]);
+  m.onFault = (va) => {
+    if (va !== 0x40000) return false;
+    m.map(va, R | W);
+    m.map(other, R | X, m.phys(0x90000) / 4096);
+    return true;
+  };
+  assert.equal(run(), EXIT_ECALL);
+  assert.equal(m.x(A0), 2n);
+  m.unmap(other);
+  assert.equal(run(), EXIT_FAULT);
+  assert.equal(m.pc, other);
 });

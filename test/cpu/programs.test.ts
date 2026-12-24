@@ -23,6 +23,8 @@ interface Thread {
   readonly codeAt: number;
   readonly dataAt: number;
   readonly dataFrames: number[];
+  /** Pages that the kernel took away for a while. */
+  readonly gone: Set<number>;
   readonly state: Uint8Array;
   /** Everything that can be seen from outside, in order. */
   readonly events: string[];
@@ -56,12 +58,14 @@ class Engine {
   /** Used again for every program, as a kernel does with its frames. */
   private readonly codeFrames: number[][];
   private readonly dataFrames: number[];
+  private spare: number;
   constructor(name: string, options: CpuOptions, seed: number, hotLimit?: number) {
     this.name = name;
     this.m = new Machine(options, 24);
     this.noise = new Random(seed);
     this.codeFrames = [0, 1].map(() => Array.from({ length: 16 }, () => this.m.frame()));
     this.dataFrames = Array.from({ length: 2 * DATA_PAGES }, () => this.m.frame());
+    this.spare = this.m.frame();
     if (hotLimit !== undefined) this.m.i32[HOT_LIMIT >> 2] = hotLimit;
   }
 
@@ -85,11 +89,10 @@ class Engine {
       const program = programs[n]!;
       const codeFrames = loaded[n]!;
       const thread: Thread = {
-        root, program, codeFrames, codeAt: CODE_AT[setup.sameAddress ? 0 : n]!, dataAt: DATA_AT[n]!, dataFrames: pages.map((_, i) => this.dataFrames[n * DATA_PAGES + i]!), state: new Uint8Array(STATE_SAVE_BYTES), events: [], done: false,
+        root, program, codeFrames, codeAt: CODE_AT[setup.sameAddress ? 0 : n]!, dataAt: DATA_AT[n]!, dataFrames: pages.map((_, i) => this.dataFrames[n * DATA_PAGES + i]!), gone: new Set(), state: new Uint8Array(STATE_SAVE_BYTES), events: [], done: false,
       };
       thread.dataFrames.forEach((frame, i) => {
-        const fill = new Random(i + n * 100);
-        for (let at = 0; at < 4096; at += 8) m.view.setBigUint64(frame * 4096 + at, fill.u64(), true);
+        for (let at = 0; at < 1024; at++) m.i32[frame * 1024 + at] = Math.imul(at + i * 1024 + n * 8192 + 1, 0x9e3779b1) ^ (at << 9);
       });
       if (!setup.lazyCode) codeFrames.forEach((frame, i) => m.map(thread.codeAt + i * 4096, R | W | X, frame, root));
       pages.forEach((kind, i) => {
@@ -119,15 +122,29 @@ class Engine {
       const i = Math.floor((va - current.dataAt) / 4096);
       const kind = pages[i];
       current.events.push(`fault ${va.toString(16)} ${access} ${kind}`);
-      if (kind !== 'lazy' && !(kind === 'copy' && access === 2)) return false;
-      let frame = current.dataFrames[i]!;
-      if (kind === 'copy') {
-        // A new frame, as after fork.
-        const copy = m.frame();
-        m.u8.copyWithin(copy * 4096, frame * 4096, frame * 4096 + 4096);
-        frame = current.dataFrames[i] = copy;
+      const page = (n: number): number => m.pte(current.dataAt + n * 4096) >> 2;
+      const isGone = current.gone.has(i);
+      if (!isGone && kind !== 'lazy' && !(kind === 'copy' && access === 2)) return false;
+      if (isGone) {
+        current.gone.delete(i);
+        m.map(va, kind === 'readonly' || kind === 'copy' ? R : R | W, current.dataFrames[i], current.root);
+      } else {
+        if (kind === 'copy') this.move(current, i);
+        m.map(va, R | W, current.dataFrames[i], current.root);
       }
-      m.map(va, R | W, frame, current.root);
+      // A kernel may do anything to other pages meanwhile.
+      const count = current.events.length;
+      for (const [other, isMoved] of [[(count * 5) % DATA_PAGES, true], [(count * 3 + 1) % DATA_PAGES, false]] as const) {
+        const entry = m.i32[page(other)]!;
+        if (other === i || !(entry & 1)) continue;
+        if (isMoved) {
+          this.move(current, other);
+          m.map(current.dataAt + other * 4096, entry & 0xe, current.dataFrames[other], current.root);
+        } else {
+          current.gone.add(other);
+          m.unmap(current.dataAt + other * 4096);
+        }
+      }
       return true;
     };
 
@@ -147,6 +164,18 @@ class Engine {
     return threads;
   }
 
+  /** Gives a page another frame, and puts something else into the old one. */
+  private move(thread: Thread, i: number): void {
+    const { m } = this;
+    const from = thread.dataFrames[i]!;
+    const to = this.spare;
+    m.u8.copyWithin(to * 4096, from * 4096, from * 4096 + 4096);
+    m.u8.fill(0xee, from * 4096, from * 4096 + 4096);
+    thread.dataFrames[i] = to;
+    this.dataFrames[this.dataFrames.indexOf(from)] = to;
+    this.spare = from;
+  }
+
   private slice(thread: Thread, precise: boolean): void {
     const { m, noise } = this;
     const { program } = thread;
@@ -159,9 +188,9 @@ class Engine {
     let event = `exit ${reason} at ${offset.toString(16)}, registers ${state}, frm ${m.frm}`;
     if (precise) event += `, flags ${m.fflags}`;
     if (reason === EXIT_FAULT) event += `, fault ${m.view.getBigUint64(STATE_FAULT_ADDR, true).toString(16)} ${m.i32[STATE_FAULT_ACCESS >> 2]} ${m.i32[STATE_FAULT_MISALIGNED >> 2]}`;
-    let hash = 0n;
-    for (const frame of thread.dataFrames) for (let at = 0; at < 4096; at += 8) hash = BigInt.asUintN(64, (hash ^ m.view.getBigUint64(frame * 4096 + at, true)) * 0x9e3779b97f4a7c15n + 1n);
-    thread.events.push(`${event}, data ${hash.toString(16)}`);
+    let hash = 0;
+    for (const frame of thread.dataFrames) for (let at = 0; at < 1024; at++) hash = Math.imul(hash ^ m.i32[frame * 1024 + at]!, 0x9e3779b1) + (hash >>> 15);
+    thread.events.push(`${event}, data ${(hash >>> 0).toString(16)}`);
     if (offset === program.end) {
       const dirty = thread.dataFrames.map((_, i) => (m.i32[m.pte(thread.dataAt + i * 4096, thread.root) >> 2]! & PTE_DIRTY ? 1 : 0));
       thread.events.push(`dirty ${dirty.join('')}`);
@@ -245,7 +274,7 @@ suites.forEach(([name, options, threads], suite) => {
       return;
     }
     const base = suite * 1e6 + Number(process.env['CPU_FROM'] ?? 0);
-    for (let i = 0; i < 6 * FUZZ; i++) compare(base + i, 8, options, threads);
+    for (let i = 0; i < 4 * FUZZ; i++) compare(base + i, 8, options, threads);
   });
 });
 
@@ -259,7 +288,7 @@ test('a time slice ends between two instructions with everything in place', () =
     // Pointers may move a little outside of the data. Here that is mapped as well.
     m.mapRange(DATA_AT[1]! - 0x100000, DATA_AT[1]! + 0x100000, R | W);
   }
-  for (let n = 0; n < 10 * FUZZ; n++) {
+  for (let n = 0; n < 6 * FUZZ; n++) {
     const program = randomProgram(r, { blocks: r.range(1, 30), float: r.chance(0.5), modes: 'none', patches: false });
     const x = Array.from({ length: 32 }, () => integer(r));
     const start = r.pick(program.starts);

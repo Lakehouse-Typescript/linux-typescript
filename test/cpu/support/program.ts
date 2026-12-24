@@ -14,8 +14,11 @@ export const DATA_PAGES = 8;
 export const POINTERS = [2, 3, 4];
 /** Start of the data, never changed. */
 export const DATA = 28;
-/** Counts down in inner loops. */
+/** Counts down in inner loops. Functions have one of their own for each level. */
 const LOOP = 29;
+/** Where functions of each level keep their return address, and their loop counters. */
+const SAVED = [16, 17, 18, 19];
+const LEVEL_LOOP = [20, 21, 22, 23];
 const SCRATCH = 30;
 /** Addresses within the code. */
 const PLACE = 27;
@@ -104,9 +107,12 @@ export function randomProgram(r: Random, options: ProgramOptions): Program {
   };
   const offset = (): number => (r.chance(0.7) ? r.range(-8, 16) * 8 : r.chance(0.8) ? r.range(-64, 64) : r.range(-2048, 2048));
   const memory = (): void => {
-    const p = r.pick(POINTERS);
-    // Several accesses from one register in a row are what real code does.
-    for (let n = r.chance(0.5) ? 1 : r.range(2, 7); n > 0; n--) {
+    const first = r.pick(POINTERS);
+    const second = r.pick(POINTERS);
+    let p = first;
+    // Several accesses from one or two registers in a row are what real code does.
+    for (let n = r.chance(0.5) ? 1 : r.range(2, 9); n > 0; n--) {
+      p = r.chance(0.6) ? first : second;
       const isLoad = r.chance(0.55);
       const { name, regs } = r.pick(isLoad ? LOADS : STORES);
       const isFloat = regs.includes('f');
@@ -158,7 +164,21 @@ export function randomProgram(r: Random, options: ProgramOptions): Program {
     add(4, () => asm.sw(SCRATCH, PLACE, ((target.at - auipc.at) << 20) >> 20));
     put(asm.fence_i());
   };
+  /** Functions by level. Each calls only those of higher levels, and always returns. */
+  const functions = SAVED.map(() => Array.from({ length: r.range(1, 4) }, () => ({ size: 0, emit: () => 0, at: 0 }) as Item));
+  let level = -1;
+  const branches: { branch: Item; to: Item; far: Item }[] = [];
+  const callSome = (): void => {
+    if (level + 1 >= SAVED.length) return put(alu());
+    const to = r.pick(functions[r.range(level + 1, SAVED.length)]!);
+    if (r.chance(0.7)) add(4, (at) => asm.jal(RA, to.at - at));
+    else {
+      const auipc = add(4, (at) => asm.auipc(PLACE, (to.at - at + 0x800) & ~0xfff));
+      add(4, () => asm.jalr(RA, PLACE, ((to.at - auipc.at) << 20) >> 20));
+    }
+  };
   const something = (): void => {
+    if (r.chance(0.07)) return callSome();
     if (options.patches && r.chance(0.15)) {
       if (r.chance(0.3)) patch();
       else patchable.push(add(4, () => asm.addi(5, 5, 1)));
@@ -178,13 +198,22 @@ export function randomProgram(r: Random, options: ProgramOptions): Program {
     else put(asm.fence());
   };
 
+  const innerLoop = (counter: number, rounds: number): void => {
+    put(asm.addi(counter, 0, rounds));
+    const head = label();
+    for (let n = r.range(1, 6); n > 0; n--) something();
+    put(asm.addi(counter, counter, -1));
+    const branch = add(4, (at) => (far.size ? asm.bge(0, counter, 8) : asm.blt(0, counter, head.at - at)));
+    const far = add(0, (at) => asm.jal(0, head.at - at));
+    branches.push({ branch, to: head, far });
+  };
+
   const jump = (to: Item): void => void add(4, (at) => asm.jal(0, to.at - at));
   /** Stops programs that go round in circles. */
   const check = (): void => {
     put(asm.addi(BUDGET, BUDGET, -1), asm.bge(BUDGET, 0, 8));
     jump(end);
   };
-  const branches: { branch: Item; to: Item; far: Item }[] = [];
   const blocks = Array.from({ length: options.blocks }, () => ({ size: 0, emit: () => 0, at: 0 }) as Item);
   const target = (i: number): Item => {
     const near = Math.max(0, Math.min(blocks.length - 1, i + r.range(-4, 5)));
@@ -194,13 +223,7 @@ export function randomProgram(r: Random, options: ProgramOptions): Program {
     items.push(block);
     labels.push(block);
     for (let n = r.range(0, 9); n > 0; n--) something();
-    if (r.chance(0.25)) {
-      put(asm.addi(LOOP, 0, r.range(1, 40)));
-      const head = label();
-      for (let n = r.range(1, 6); n > 0; n--) something();
-      put(asm.addi(LOOP, LOOP, -1));
-      add(4, (at) => asm.blt(0, LOOP, head.at - at));
-    }
+    if (r.chance(0.25)) innerLoop(LOOP, r.range(1, 40));
     const pick = r.range(0, 100);
     if (pick < 60) {
       check();
@@ -241,6 +264,23 @@ export function randomProgram(r: Random, options: ProgramOptions): Program {
   });
   items.push(end);
   put(asm.ecall());
+  for (level = 0; level < SAVED.length; level++) {
+    for (const start of functions[level]!) {
+      items.push(start);
+      put(asm.addi(SAVED[level]!, RA, 0));
+      for (let n = r.range(0, 5); n > 0; n--) something();
+      // Around some of it.
+      const skip = label();
+      items.pop();
+      const [name, a, b] = [r.pick(BRANCHES), value(), value()];
+      add(4, (at) => encode[name](a, b, skip.at - at));
+      put(alu(), alu());
+      if (r.chance(0.5)) put(asm.addi(POINTERS[0]!, POINTERS[0]!, -48), asm.sd(value(), POINTERS[0]!, 8), asm.sd(value(), POINTERS[0]!, 40), asm.addi(POINTERS[0]!, POINTERS[0]!, 48));
+      items.push(skip);
+      if (r.chance(0.4)) innerLoop(LEVEL_LOOP[level]!, r.range(1, 5));
+      put(asm.addi(RA, SAVED[level]!, 0), asm.jalr(0, RA, 0));
+    }
+  }
 
   const start = r.range(0, 3) * 2;
   let size: number;
