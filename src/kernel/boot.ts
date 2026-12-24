@@ -156,7 +156,7 @@ export function startInit(kernel: Kernel, root: SuperBlock, options: InitOptions
   const { filesystems, initUserns } = kernel;
   // A mount below the visible root, so that pivot_root(2) has something to hang the new root on.
   const base = filesystems.mountOf(memoryRoot(kernel), MS_RELATIME);
-  const mounts = new MountNamespace(kernel.newInum(), initUserns);
+  const mounts = new MountNamespace(kernel.newInum(), initUserns).register(kernel.mountNamespaces);
   mounts.setRoot(base);
   const top: MountNode = filesystems.mountOf(root, MS_RELATIME);
   attachMount(top, base, base.root);

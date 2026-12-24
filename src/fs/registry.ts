@@ -158,6 +158,7 @@ export class FileSystems implements Keeper {
     if (this.instances.has(sb)) return sb;
     if (sb.source === 'none') sb.source = source === '' ? 'none' : source;
     sb.userns = userns === this.kernel.initUserns ? null : userns;
+    if (type.nodev && readOnly) sb.readOnly = true;
     if (device) {
       this.byDevice.set(device, sb);
       sb.dev = this.kernel.devices.numberOf(device);

@@ -8,6 +8,7 @@ import {
   STATE_FAULT_ADDR,
   STATE_FUEL,
 } from '../cpu/layout.ts';
+import type { MountNamespace } from '../fs/mount.ts';
 import type { Access } from '../cpu/layout.ts';
 import { createCpu } from '../cpu/cpu.ts';
 import type { Cpu, CpuHost } from '../cpu/types.ts';
@@ -105,6 +106,7 @@ export class Kernel implements KernelServices, Machine, CpuHost {
   vdso!: Vdso;
   initUserns!: UserNamespace;
   initPidns!: PidNamespace;
+  readonly mountNamespaces = new Map<number, MountNamespace>();
 
   activeSpace: AddressSpace | null = null;
   readonly zeroFrame: number;

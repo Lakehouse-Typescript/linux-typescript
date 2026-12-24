@@ -860,11 +860,15 @@ export class FileOps {
     return place.dentry.inode.listXattr().filter((n) => !n.startsWith('trusted.') || t.capable(CAP_SYS_ADMIN));
   }
 
+  mayChangeFlags(t: Task, place: Place): void {
+    const { inode } = place.dentry;
+    if (place.mount.readOnly) fail(EROFS);
+    if (t.cred.fsuid !== inode.uid && !t.capableOver(CAP_FOWNER, inode)) fail(EPERM);
+  }
   /** chattr(1) */
   setFlags(t: Task, place: Place, flags: number): void {
     const { inode } = place.dentry;
-    if (place.mount.readOnly) fail(EROFS);
-    if (t.cred.fsuid !== inode.uid && !t.capableOver(CAP_FOWNER, inode)) fail(EACCES);
+    this.mayChangeFlags(t, place);
     const special = FS_IMMUTABLE_FL | FS_APPEND_FL;
     if ((flags ^ inode.attributes) & special && !t.capable(CAP_LINUX_IMMUTABLE)) fail(EPERM);
     inode.setFlags(flags);

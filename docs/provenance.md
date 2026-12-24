@@ -59,6 +59,9 @@ This table names the document behind each part.
 | /proc/config.gz | proc(5), RFC 1951 and RFC 1952 for the compression |
 | Process descriptors: PIDFD_GET_INFO | pidfd_open(2), ioctl_pidfd(2), programs run on a real 6.18 system |
 | Landlock | landlock(7), landlock_create_ruleset(2), landlock_add_rule(2), landlock_restrict_self(2), `Documentation/userspace-api/landlock.rst`, `Documentation/security/landlock.rst`, programs run on a real 6.18 system |
+| statmount and listmount, open_tree_attr, ioctls of mount namespaces | statmount(2), listmount(2), open_tree(2), mount_setattr(2) of man-pages 6.17, programs run on a real 6.18 system |
+| file_getattr and file_setattr | ioctl_xfs_fsgetxattr(2), programs run on a real 6.18 system with tmpfs and ext4 |
+| Mounts stacked on a root directory | programs run on a real 6.18 system |
 | Security module list and securityfs | `Documentation/userspace-api/lsm.rst`, programs run on a real 6.18 system |
 | Partition tables | UEFI specification for GPT, the public MBR layout, sfdisk(8), BLKPG and BLKRRPART as seen on a real system |
 | Block device ioctls, loop devices, FIEMAP | loop(4), ioctl(2) pages, `Documentation/filesystems/fiemap.rst`, programs run on a real system |

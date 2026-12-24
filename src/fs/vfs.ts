@@ -67,6 +67,8 @@ export const FS_APPEND_FL = 0x20;
 export const FS_NODUMP_FL = 0x40;
 export const FS_COMPR_FL = 0x4;
 export const FS_NOATIME_FL = 0x80;
+export const FS_DAX_FL = 0x2000000;
+export const FS_PROJINHERIT_FL = 0x20000000;
 
 export interface Owner {
   uid: number;
@@ -236,6 +238,10 @@ export abstract class Inode {
   listXattr(): ByteString[] {
     return [];
   }
+  /** For quotas by project, see file_getattr(2). */
+  get project(): number {
+    return 0;
+  }
   /** chattr(1). */
   setFlags(flags: number): void {
     fail(ENOTTY);
@@ -335,6 +341,8 @@ export abstract class SuperBlock {
   readOnly = false;
   /** Never mounted where users see it: pipes, sockets, memfds. */
   internal = false;
+  /** Accepts attributes of other filesystems in file_setattr(2) and drops them. */
+  ignoresAttributes = false;
   /** For FS_IOC_GETFSUUID, 16 bytes. */
   uuid: Uint8Array | null = null;
   /** Its directory below /sys/fs, for FS_IOC_GETFSSYSFSPATH. */

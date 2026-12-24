@@ -1,5 +1,5 @@
 import type { ByteString } from '../../lib/bytes.ts';
-import type { MountNode } from '../mount.ts';
+import type { MountNode, PeerGroup } from '../mount.ts';
 import {
   MS_DIRSYNC, MS_LAZYTIME, MS_MANDLOCK, MS_NOATIME, MS_NODEV, MS_NODIRATIME, MS_NOEXEC, MS_NOSUID, MS_NOSYMFOLLOW, MS_RDONLY, MS_RELATIME, MS_SYNCHRONOUS,
 } from '../mount.ts';
@@ -34,7 +34,7 @@ function* visible(root: Place): Generator<[MountNode, ByteString]> {
 export function mounts(root: Place): string {
   let out = '';
   for (const [m, at] of visible(root)) {
-    out += `${escapeName(m.sb.source)} ${escapeName(at)} ${m.sb.type.name} ${m.readOnly ? 'ro' : 'rw'}${syncOptions(m.sb)}${mountOptions(m)}${m.sb.showOptions()} 0 0\n`;
+    out += `${escapeName(m.source)} ${escapeName(at)} ${m.sb.type.name} ${m.readOnly ? 'ro' : 'rw'}${syncOptions(m.sb)}${mountOptions(m)}${m.sb.showOptions()} 0 0\n`;
   }
   return out;
 }
@@ -47,17 +47,33 @@ export function mountRootPath(m: MountNode): ByteString {
   return m.root.name;
 }
 
+/** The closest group above a mount that somebody at `root` can see, see `propagate_from` in proc(5). */
+export function upstream(m: MountNode, root: Place): PeerGroup | null {
+  const seen = new Set<PeerGroup>();
+  for (let group = m.master; group && !seen.has(group); ) {
+    seen.add(group);
+    const members = [...group.members];
+    if (members.some((x) => x.namespace === root.mount.namespace && pathString({ mount: x, dentry: x.root }, root) !== null)) return group;
+    group = members.find((x) => x.master)?.master ?? null;
+  }
+  return null;
+}
+
 export function mountInfo(root: Place): string {
   let out = '';
   for (const [m, at] of visible(root)) {
     const { sb } = m;
     let tags = '';
     if (m.peers) tags += ` shared:${m.peers.id}`;
-    if (m.master) tags += ` master:${m.master.id}`;
+    if (m.master) {
+      const from = upstream(m, root);
+      tags += ` master:${m.master.id}`;
+      if (from && from !== m.master) tags += ` propagate_from:${from.id}`;
+    }
     if (m.unbindable) tags += ' unbindable';
     out +=
       `${m.id} ${m.parent?.id ?? m.id} ${devMajor(sb.dev)}:${devMinor(sb.dev)} ${escapeName(mountRootPath(m))} ${escapeName(at)} ` +
-      `${m.flags & MS_RDONLY ? 'ro' : 'rw'}${mountOptions(m)}${tags} - ${sb.type.name} ${escapeName(sb.source)} ` +
+      `${m.flags & MS_RDONLY ? 'ro' : 'rw'}${mountOptions(m)}${tags} - ${sb.type.name} ${escapeName(m.source)} ` +
       `${sb.readOnly ? 'ro' : 'rw'}${syncOptions(sb)}${sb.showOptions()}\n`;
   }
   return out;
@@ -65,7 +81,7 @@ export function mountInfo(root: Place): string {
 
 export function mountStats(root: Place): string {
   let out = '';
-  for (const [m, at] of visible(root)) out += `device ${escapeName(m.sb.source)} mounted on ${escapeName(at)} with fstype ${m.sb.type.name}\n`;
+  for (const [m, at] of visible(root)) out += `device ${escapeName(m.source)} mounted on ${escapeName(at)} with fstype ${m.sb.type.name}\n`;
   return out;
 }
 

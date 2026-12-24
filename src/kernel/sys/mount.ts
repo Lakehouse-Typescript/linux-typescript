@@ -11,18 +11,17 @@ import { PathFile } from '../../fs/regular.ts';
 import { isDir, O_CLOEXEC, O_PATH } from '../../fs/vfs.ts';
 import { LinkInode } from '../../fs/virtual.ts';
 import type { OpenFile, SuperBlock } from '../../fs/vfs.ts';
-import { samePlace, walk } from '../../fs/walk.ts';
+import { descend, samePlace, walk } from '../../fs/walk.ts';
 import type { Place } from '../../fs/walk.ts';
 import { toBytes } from '../../lib/bytes.ts';
 import type { ByteString } from '../../lib/bytes.ts';
-import { StructReader } from '../../lib/struct.ts';
-import { UserNamespace } from '../cred.ts';
+import type { UserNamespace } from '../cred.ts';
 import {
   E2BIG, EACCES, EAGAIN, EBUSY, EFAULT, EINVAL, ENODATA, ENOENT, ENOTDIR, EOPNOTSUPP, EPERM, Errno, fail,
 } from '../errno.ts';
 import type { IoBuf } from '../iobuf.ts';
 import type { Task } from '../task.ts';
-import { AT_EMPTY_PATH, AT_FDCWD, AT_NO_AUTOMOUNT, AT_SYMLINK_NOFOLLOW, pathArg, placeAt } from './common.ts';
+import { AT_EMPTY_PATH, AT_FDCWD, AT_NO_AUTOMOUNT, AT_SYMLINK_NOFOLLOW, pathArg, placeAt, readGrowing } from './common.ts';
 import type { Table } from './common.ts';
 
 const PROPAGATION = MS_SHARED | MS_SLAVE | MS_PRIVATE | MS_UNBINDABLE;
@@ -174,6 +173,7 @@ function newMount(t: Task, type: string, source: ByteString | null, on: Place, f
   const sb = filesystems.open(t, type, source, options, (flags & MS_RDONLY) !== 0);
   if (sb.mounts === 0) sb.syncFlags = flags & SYNC_FLAGS;
   const tree = filesystems.mountOf(sb, mountFlags(flags), t);
+  tree.source = source ?? 'none';
   if (isMountPoint(on) && on.mount.sb === sb && on.mount.root === tree.root) {
     removeTree(tree);
     fail(EBUSY);
@@ -195,10 +195,10 @@ function mount(t: Task, sourceAt: number, targetAt: number, typeAt: number, flag
   if (on.dentry.inode instanceof LinkInode && on.dentry.inode.magic) fail(ENOENT);
   mayRearrange(t);
   if ((flags & (MS_REMOUNT | MS_BIND)) === (MS_REMOUNT | MS_BIND) || flags & MS_REMOUNT) return remount(t, on, flags, options);
-  if (flags & MS_BIND) return bind(t, source ?? '', on, (flags & MS_REC) !== 0);
+  if (flags & MS_BIND) return bind(t, source ?? '', descend(on), (flags & MS_REC) !== 0);
   if (flags & PROPAGATION) return changePropagation(t, on, flags);
-  if (flags & MS_MOVE) return move(t, walk(t, source ?? ''), on);
-  return newMount(t, type, source, on, flags, options);
+  if (flags & MS_MOVE) return move(t, walk(t, source ?? ''), descend(on));
+  return newMount(t, type, source, descend(on), flags, options);
 }
 
 const MNT_FORCE = 1;
@@ -208,7 +208,7 @@ const UMOUNT_NOFOLLOW = 8;
 
 function umount(t: Task, target: number, flags: number): number {
   if (flags & ~15) fail(EINVAL);
-  const place = walk(t, pathArg(t, target), { follow: !(flags & UMOUNT_NOFOLLOW), unnoticed: true });
+  const place = descend(walk(t, pathArg(t, target), { follow: !(flags & UMOUNT_NOFOLLOW), unnoticed: true }));
   mayMount(t);
   const m = place.mount;
   if (!isMountPoint(place) || !ours(t, m) || m.locked) fail(EINVAL);
@@ -224,7 +224,6 @@ function umount(t: Task, target: number, flags: number): number {
   }
   if (samePlace(place, t.fs.root) && !(flags & MNT_DETACH)) {
     // The root stays. Unmounting it means read-only from now on.
-    if (m.parent) fail(EBUSY);
     if (!m.sb.readOnly) reconfigure(t, m, true, '');
     return 0;
   }
@@ -304,15 +303,28 @@ const install = (t: Task, f: OpenFile, cloexec: boolean): number => {
   }
 };
 
-function openTree(t: Task, dirfd: number, path: number, flags: number): number {
+function openTree(t: Task, dirfd: number, path: number, flags: number, attrAt = 0, attrSize = 0): number {
   const CLONE = 1;
   if (flags & ~(CLONE | O_CLOEXEC | AT_EMPTY_PATH | AT_NO_AUTOMOUNT | AT_SYMLINK_NOFOLLOW | AT_RECURSIVE)) fail(EINVAL);
   if (flags & AT_RECURSIVE && !(flags & CLONE)) fail(EINVAL);
   if (flags & CLONE) mayMount(t);
+  if (attrAt === 0 !== (attrSize === 0)) fail(EINVAL);
+  const change = attrAt === 0 ? null : readAttributeChange(t, attrAt, attrSize);
   const place = placeAt(t, dirfd, path, flags);
   const cloexec = (flags & O_CLOEXEC) !== 0;
-  if (!(flags & CLONE)) return install(t, new PathFile(place.dentry.inode, new PathRef(place.mount, place.dentry), O_PATH), cloexec);
-  return install(t, new DetachedFile(t, copyOf(t, place, (flags & AT_RECURSIVE) !== 0), 0), cloexec);
+  const recursive = (flags & AT_RECURSIVE) !== 0;
+  if (!(flags & CLONE)) {
+    if (change) changeMount(t, place, false, change);
+    return install(t, new PathFile(place.dentry.inode, new PathRef(place.mount, place.dentry), O_PATH), cloexec);
+  }
+  const f = new DetachedFile(t, copyOf(t, place, recursive), 0);
+  try {
+    if (change) changeMount(t, f.path as Place, recursive, change);
+  } catch (e) {
+    f.drop();
+    throw e;
+  }
+  return install(t, f, cloexec);
 }
 
 function moveMountCall(t: Task, fromFd: number, fromPath: number, toFd: number, toPath: number, flags: number): number {
@@ -323,7 +335,8 @@ function moveMountCall(t: Task, fromFd: number, fromPath: number, toFd: number, 
   const look = (fd: number, path: number, bits: number): Place =>
     placeAt(t, fd, path, (bits & 1 ? 0 : AT_SYMLINK_NOFOLLOW) | (bits & 4 ? AT_EMPTY_PATH : 0));
   const from = look(fromFd, fromPath, flags & 7);
-  const to = look(toFd, toPath, (flags >> 4) & 7);
+  const named = look(toFd, toPath, (flags >> 4) & 7);
+  const to = flags & SET_GROUP ? named : descend(named);
   mayRearrange(t);
   const m = from.mount;
   if (!isMountPoint(from)) fail(EINVAL);
@@ -347,6 +360,7 @@ function mountBeneath(t: Task, m: MountNode, to: Place): number {
   if (!isMountPoint(to) || !ours(t, top) || !top.parent || top.locked) fail(EINVAL);
   if (samePlace(to, t.fs.root) || top === m) fail(EINVAL);
   if (!m.namespace?.detached && (!ours(t, m) || !m.parent || m.parent.peers || m.locked)) fail(EINVAL);
+  if ([...m.subtree()].includes(top)) fail(EINVAL);
   if (isDir(m.root.inode.mode) !== isDir(to.dentry.inode.mode)) fail(ENOTDIR);
   const { parent, mountpoint } = top;
   m.unhook();
@@ -493,6 +507,7 @@ function configure(t: Task, fd: number, cmd: number, keyAt: number, value: numbe
     const sb = t.kernel.filesystems.open(t, c.type, c.source, options, c.readOnly);
     if (cmd === 8 && sb.mounts > 0) fail(EBUSY);
     c.made = t.kernel.filesystems.mountOf(sb, 0, t);
+    c.made.source = c.source ?? 'none';
   } catch (e) {
     c.spent = true;
     if (e instanceof Errno) c.complain(`${c.type}: Can't open: error ${e.errno}`);
@@ -501,19 +516,25 @@ function configure(t: Task, fd: number, cmd: number, keyAt: number, value: numbe
   return 0;
 }
 
-function setAttributes(t: Task, dirfd: number, path: number, flags: number, attrAt: number, size: number): number {
-  if (flags & ~(AT_EMPTY_PATH | AT_NO_AUTOMOUNT | AT_SYMLINK_NOFOLLOW | AT_RECURSIVE)) fail(EINVAL);
+/** struct mount_attr */
+interface AttributeChange {
+  set: number;
+  clear: number;
+  propagation: number;
+  idmap: UserNamespace | null;
+}
+
+/** Null if there is nothing to change. */
+function readAttributeChange(t: Task, attrAt: number, size: number): AttributeChange | null {
   if (size > 4096) fail(E2BIG);
   if (size < 32) fail(EINVAL);
-  if (!FileSystems.mayMount(t)) fail(EPERM);
-  const raw = t.mem.read(attrAt, size);
-  if (raw.subarray(32).some((b) => b !== 0)) fail(E2BIG);
-  const r = new StructReader(raw);
+  mayMount(t);
+  const r = readGrowing(t, attrAt, size, 32, 32, E2BIG);
   const set = r.u64();
   const clear = r.u64();
   const propagation = r.u64();
   const usernsFd = r.u64();
-  if (set === 0 && clear === 0 && propagation === 0) return 0;
+  if (set === 0 && clear === 0 && propagation === 0) return null;
   if (propagation !== 0 && (propagation > 0xffffffff || propagation & ~PROPAGATION || propagation & (propagation - 1))) fail(EINVAL);
   if (set > 0x3fffff || clear > 0x3fffff || (set | clear) & ~ATTR_ALL) fail(EINVAL);
   if (clear & ATTR_ATIME && (clear & ATTR_ATIME) !== ATTR_ATIME) fail(EINVAL);
@@ -523,13 +544,17 @@ function setAttributes(t: Task, dirfd: number, path: number, flags: number, attr
   if (set & ATTR.IDMAP) {
     if (usernsFd > 0x7fffffff) fail(EINVAL);
     const f = t.files.get(usernsFd);
-    idmap = f instanceof NsFile && f.target instanceof UserNamespace ? f.target : fail(EINVAL);
+    idmap = f instanceof NsFile && f.target.kind === 'user' ? f.target.ns : fail(EINVAL);
     if (idmap === t.kernel.initUserns) fail(EPERM);
   }
-  const place = placeAt(t, dirfd, path, flags);
+  return { set, clear, propagation, idmap };
+}
+
+function changeMount(t: Task, place: Place, recursive: boolean, change: AttributeChange): void {
+  const { set, clear, propagation, idmap } = change;
   if (!isMountPoint(place)) fail(EINVAL);
   if (!ours(t, place.mount) && !place.mount.namespace?.detached) fail(EINVAL);
-  const targets = flags & AT_RECURSIVE ? [...place.mount.subtree()] : [place.mount];
+  const targets = recursive ? [...place.mount.subtree()] : [place.mount];
   const plain = clear & ~(ATTR_ATIME | ATTR.IDMAP);
   const next = targets.map((m) => {
     let f = m.flags & ~(plain === 0 ? 0 : attrToFlags(plain) & ~MS_RELATIME);
@@ -552,6 +577,12 @@ function setAttributes(t: Task, dirfd: number, path: number, flags: number, attr
     if (propagation) setPropagation(m, propagation, false);
   });
   place.mount.namespace?.changed();
+}
+
+function setAttributes(t: Task, dirfd: number, path: number, flags: number, attrAt: number, size: number): number {
+  if (flags & ~(AT_EMPTY_PATH | AT_NO_AUTOMOUNT | AT_SYMLINK_NOFOLLOW | AT_RECURSIVE)) fail(EINVAL);
+  const change = readAttributeChange(t, attrAt, size);
+  if (change) changeMount(t, placeAt(t, dirfd, path, flags), (flags & AT_RECURSIVE) !== 0, change);
   return 0;
 }
 
@@ -560,6 +591,7 @@ export const mountCalls: Table = {
   umount2: (t, target, flags) => umount(t, target, flags | 0),
   pivot_root: (t, next, old) => pivotRoot(t, next, old),
   open_tree: (t, dirfd, path, flags) => openTree(t, dirfd | 0, path, flags | 0),
+  open_tree_attr: (t, dirfd, path, flags, attr, size) => openTree(t, dirfd | 0, path, flags | 0, attr, size),
   move_mount: (t, fromFd, fromPath, toFd, toPath, flags) => moveMountCall(t, fromFd | 0, fromPath, toFd | 0, toPath, flags | 0),
   fsopen: (t, nameAt, flags) => {
     mayMount(t);

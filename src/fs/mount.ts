@@ -5,6 +5,7 @@
 import type { UserNamespace } from '../kernel/cred.ts';
 import { POLLERR, POLLPRI, WaitQueue } from '../kernel/wait.ts';
 import { EBUSY, EINVAL, ELOOP, ENOENT, ENOSPC, ENOTDIR, fail } from '../kernel/errno.ts';
+import type { ByteString } from '../lib/bytes.ts';
 import { DentryNode } from './dentry.ts';
 import { isDir } from './vfs.ts';
 import type { Mount, Path, SuperBlock } from './vfs.ts';
@@ -67,6 +68,8 @@ export class MountNode implements Mount {
   /** Set for mounts that follow a group. */
   master: PeerGroup | null = null;
   unbindable = false;
+  /** What was mounted, as the caller of mount(2) wrote it. */
+  source: ByteString;
   /** Came from a more privileged namespace: may not be unmounted or loosened on its own. */
   locked = false;
   lockedFlags = 0;
@@ -83,6 +86,7 @@ export class MountNode implements Mount {
     this.sb = sb;
     this.root = root;
     this.flags = flags;
+    this.source = sb.source;
     sb.mounts++;
     root.pin();
   }
@@ -168,6 +172,7 @@ export class MountNode implements Mount {
     m.lockedFlags = this.lockedFlags;
     m.locked = this.locked;
     m.idmap = this.idmap;
+    m.source = this.source;
     return m;
   }
 
@@ -238,10 +243,18 @@ export class MountNamespace {
   detached = false;
   /** Told about every mount that comes or goes, for fanotify(7). */
   onMount: ((m: MountNode, what: 'comes' | 'goes' | 'moves') => void) | null = null;
+  /** All that are in use, by number. Not for those that hold a detached tree. */
+  private registry: Map<number, MountNamespace> | null = null;
 
   constructor(inum: number, userns: UserNamespace) {
     this.inum = inum;
     this.userns = userns;
+  }
+
+  register(all: Map<number, MountNamespace>): this {
+    this.registry = all;
+    all.set(this.inum, this);
+    return this;
   }
 
   changed(): void {
@@ -283,7 +296,7 @@ export class MountNamespace {
     };
     ns.setRoot(walk(this.root));
     if (lessPrivileged) ns.root.locked = false;
-    return ns;
+    return this.registry ? ns.register(this.registry) : ns;
   }
 
   hold(): this {
@@ -292,6 +305,7 @@ export class MountNamespace {
   }
   drop(): void {
     if (--this.users > 0) return;
+    this.registry?.delete(this.inum);
     for (const m of [...this.root.subtree()]) {
       m.setPeers(null);
       m.setMaster(null);

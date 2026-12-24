@@ -158,19 +158,16 @@ class Walker {
   }
 
   private up(): void {
-    if (samePlace(this.at, this.top)) {
-      if (this.flags & RESOLVE_BENEATH) fail(EXDEV);
-      return;
-    }
+    if (samePlace(this.at, this.top) && this.flags & RESOLVE_BENEATH) fail(EXDEV);
     let { mount, dentry } = this.at;
-    while (dentry === mount.root) {
-      if (samePlace({ mount, dentry }, this.top)) return;
-      if (!mount.parent) return;
+    while (dentry === mount.root && !samePlace({ mount, dentry }, this.top) && mount.parent) {
       if (this.flags & RESOLVE_NO_XDEV) fail(EXDEV);
       dentry = mount.mountpoint!;
       mount = mount.parent;
     }
-    this.at = descend({ mount, dentry: dentry.parent ?? dentry });
+    // At the top it stays there, but comes out on what is mounted over it.
+    const stay = dentry === mount.root || samePlace({ mount, dentry }, this.top);
+    this.enter({ mount, dentry: stay ? dentry : (dentry.parent ?? dentry) });
   }
 
   private enter(place: Place): void {

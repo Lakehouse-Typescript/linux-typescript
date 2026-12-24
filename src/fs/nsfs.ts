@@ -1,8 +1,9 @@
 /** Namespaces as files: /proc/PID/ns, setns(2), ioctl_ns(2). */
 import type { CgroupNamespace } from '../kernel/cgroup.ts';
 import type { TaskContext } from '../kernel/context.ts';
+import { CAP_SYS_ADMIN } from '../kernel/cred.ts';
 import type { UserNamespace } from '../kernel/cred.ts';
-import { EINVAL, ENOTTY, EPERM, ESRCH, fail } from '../kernel/errno.ts';
+import { EINVAL, ENOENT, ENOTTY, EPERM, ESRCH, fail } from '../kernel/errno.ts';
 import type { IpcNamespace } from '../kernel/ipc/namespace.ts';
 import type { Kernel } from '../kernel/kernel.ts';
 import {
@@ -12,6 +13,7 @@ import type { TimeNamespace, UtsNamespace } from '../kernel/namespaces.ts';
 import type { PidNamespace } from '../kernel/pid.ts';
 import type { Task } from '../kernel/task.ts';
 import type { NetNamespace } from '../net/namespace.ts';
+import { StructWriter } from '../lib/struct.ts';
 import { HiddenFs, HiddenInode } from './anon.ts';
 import { DentryNode } from './dentry.ts';
 import { MountNode, PathRef } from './mount.ts';
@@ -87,6 +89,24 @@ export class NsFile extends OpenFile {
         if (target.kind !== 'user') return fail(EINVAL);
         t.mem.writeU32(arg, t.cred.userns.showUid(target.ns.owner));
         return 0;
+      case 0x8008b70d: // NS_GET_ID
+        t.mem.writeU64(arg, target.ns.inum);
+        return 0;
+      case 0x8010b70a: // NS_MNT_GET_INFO
+        if (target.kind !== 'mnt' || arg === 0) return fail(EINVAL);
+        writeMountInfo(t, arg, target.ns);
+        return 0;
+      case 0x8010b70b: // NS_MNT_GET_NEXT
+      case 0x8010b70c: { // NS_MNT_GET_PREV
+        if (target.kind !== 'mnt') return fail(EINVAL);
+        if (!t.capable(CAP_SYS_ADMIN, t.kernel.initUserns)) return fail(EPERM);
+        const { inum } = target.ns;
+        const next = request === 0x8010b70b;
+        const found = [...t.kernel.mountNamespaces.values()].filter((n) => (next ? n.inum > inum : n.inum < inum)).sort((a, b) => a.inum - b.inum);
+        const ns = found.at(next ? 0 : -1) ?? fail(ENOENT);
+        if (arg !== 0) writeMountInfo(t, arg, ns);
+        return openNamespace(t, { kind: 'mnt', ns });
+      }
       case 0x8008b705: // NS_GET_MNTNS_ID
         if (target.kind !== 'mnt') return fail(EINVAL);
         t.mem.writeU64(arg, target.ns.inum);
@@ -102,6 +122,10 @@ export class NsFile extends OpenFile {
     }
   }
 }
+
+/** struct mnt_ns_info */
+const writeMountInfo = (t: Task, addr: number, ns: MountNamespace): void =>
+  t.mem.write(addr, new StructWriter(16).u32(16).u32(ns.count()).u64(ns.inum).bytes);
 
 /** The one filesystem that holds all of them. */
 export class NsFs extends HiddenFs {

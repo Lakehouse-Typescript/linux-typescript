@@ -8,11 +8,11 @@ import {
   F_SEAL_EXEC, F_SEAL_FUTURE_WRITE, F_SEAL_GROW, F_SEAL_SEAL, F_SEAL_SHRINK, F_SEAL_WRITE, memoryFile, MemInode,
 } from '../../fs/tmpfs.ts';
 import {
-  isDir, isReg, O_APPEND, O_ASYNC, O_CLOEXEC, O_DIRECT, O_NOATIME, O_NONBLOCK, O_PATH, O_RDWR, SEEK_CUR, SEEK_END, SEEK_SET,
-  FS_APPEND_FL, FS_IMMUTABLE_FL, FS_NOATIME_FL, FS_NODUMP_FL, FS_SYNC_FL,
+  FS_APPEND_FL, isDir, isReg, O_APPEND, O_ASYNC, O_CLOEXEC, O_DIRECT, O_NOATIME, O_NONBLOCK, O_PATH, O_RDWR, SEEK_CUR, SEEK_END, SEEK_SET,
 } from '../../fs/vfs.ts';
 import type { OpenFile } from '../../fs/vfs.ts';
 import { permitted, MAY_READ } from '../../fs/walk.ts';
+import type { Place } from '../../fs/walk.ts';
 import { toBytes } from '../../lib/bytes.ts';
 import { StructReader, StructWriter } from '../../lib/struct.ts';
 import { PROT_WRITE, Vma } from '../../mm/vma.ts';
@@ -31,6 +31,7 @@ import type { Task } from '../task.ts';
 import { CLOCK_BOOTTIME, CLOCK_BOOTTIME_ALARM, CLOCK_MONOTONIC, CLOCK_REALTIME, CLOCK_REALTIME_ALARM, findClock } from '../timers.ts';
 import { POLLERR, POLLHUP, POLLIN, POLLNVAL, POLLOUT, POLLPRI, POLLRDBAND, POLLRDNORM, POLLWRBAND, POLLWRNORM } from '../wait.ts';
 import type { Blocking, Maybe, Waiter, WaitQueue } from '../wait.ts';
+import { changeAttributes, hasAttributes, readAttributes } from './attributes.ts';
 import { optionalDeadline, pathArg, readMask, readTime, timeBytes, useMask } from './common.ts';
 import type { Table } from './common.ts';
 import { walk } from '../../fs/walk.ts';
@@ -314,8 +315,6 @@ function fcntl(t: Task, fd: number, cmd: number, arg: number): Maybe<number> {
 // ioctl, as far as it does not depend on the kind of file
 // ---------------------------------------------------------------------------
 
-const FS_XFLAG: [number, number][] = [[FS_IMMUTABLE_FL, 8], [FS_APPEND_FL, 16], [FS_SYNC_FL, 32], [FS_NOATIME_FL, 64], [FS_NODUMP_FL, 128]];
-
 const FIEMAP_KNOWN = 7;
 const FIEMAP_SYNC = 1;
 const FIEMAP_XATTR = 2;
@@ -389,28 +388,27 @@ function ioctl(t: Task, fd: number, request: number, arg: number): Maybe<number>
       if (!t.capable(CAP_SYS_RAWIO)) fail(EPERM);
       return fail(EINVAL);
     case 0x80086601: // FS_IOC_GETFLAGS
-      if (!plain) break;
+      if (!hasAttributes(inode)) break;
       mem.writeU32(arg, inode.attributes);
       return 0;
     case 0x40086602: { // FS_IOC_SETFLAGS
-      if (!plain) break;
+      if (!hasAttributes(inode)) break;
       const flags = mem.readU32(arg);
       if (!f.path) fail(ENOTTY);
       t.kernel.files.setFlags(t, f.path as never, flags);
       return 0;
     }
     case 0x801c581f: { // FS_IOC_FSGETXATTR
-      if (!plain) break;
-      const x = FS_XFLAG.reduce((n, [a, b]) => (inode.attributes & a ? n | b : n), 0);
-      mem.write(arg, new StructWriter(28).u32(x).bytes);
+      if (!hasAttributes(inode)) break;
+      const a = readAttributes(inode);
+      mem.write(arg, new StructWriter(28).u32(a.flags).u32(a.extentSize).u32(a.extents).u32(a.project).u32(a.copyExtentSize).bytes);
       return 0;
     }
     case 0x401c5820: { // FS_IOC_FSSETXATTR
-      if (!plain || !f.path) break;
-      const x = mem.readU32(arg);
-      let flags = inode.attributes;
-      for (const [a, b] of FS_XFLAG) flags = x & b ? flags | a : flags & ~a;
-      t.kernel.files.setFlags(t, f.path as never, flags);
+      if (!hasAttributes(inode) || !f.path) break;
+      const r = new StructReader(mem.read(arg, 28));
+      const wanted = { flags: r.u32(), extentSize: r.u32(), extents: r.u32(), project: r.u32(), copyExtentSize: r.u32() };
+      changeAttributes(t, f.path as Place, wanted);
       return 0;
     }
     case 0x80087601: // FS_IOC_GETVERSION
