@@ -6,11 +6,9 @@ import { get16, get32 } from '../checksum.ts';
 import { IPPROTO_ICMP, IPPROTO_ICMPV6, IPPROTO_TCP, IPPROTO_UDP } from '../constants.ts';
 import type { NetNamespace } from '../namespace.ts';
 import type { Attributes, Writer } from '../netlink/attributes.ts';
-import { Writer as Output } from '../netlink/attributes.ts';
-import { encode } from '../netlink/socket.ts';
-import type { NetlinkSocket } from '../netlink/socket.ts';
 import type { Builder, Make } from './build.ts';
 import type { Eval, Expression } from './eval.ts';
+import { sender } from './eval.ts';
 import type { PacketFilter } from './filter.ts';
 import { NFPROTO_IPV4, NFPROTO_IPV6 } from './hooks.ts';
 
@@ -31,6 +29,7 @@ const hexBytes = (b: Uint8Array): string => Array.from(b, (x) => x.toString(16).
 /** One packet in the words of the LOG target, see iptables-extensions(8). */
 export function describePacket(e: Eval, prefix: ByteString, flags: number): string {
   const { p, input, output } = e;
+  const from = sender(e);
   p.flatten();
   const b = p.buf;
   let s = `${prefix}IN=${input?.name ?? ''} OUT=${output?.name ?? ''} `;
@@ -52,7 +51,7 @@ export function describePacket(e: Eval, prefix: ByteString, flags: number): stri
   } else return s;
   s += `PROTO=${PROTOCOLS[p.proto] ?? p.proto} `;
   s += transport(e, flags);
-  if (flags & SENDER && p.sock) s += `UID=${p.sock.creator.uid} GID=${p.sock.creator.gid} `;
+  if (flags & SENDER && from) s += `UID=${from.creator.uid} GID=${from.creator.gid} `;
   if (p.mark !== 0) s += `MARK=0x${p.mark.toString(16)} `;
   return s;
 }
@@ -86,7 +85,7 @@ function transport({ p }: Eval, flags: number): string {
 
 export function logPacket(ns: NetNamespace, e: Eval, prefix: ByteString, level: number, flags: number): void {
   // Containers must not fill the log of the machine.
-  if (ns === ns.stack.first) ns.kernel.log(level, describePacket(e, prefix, flags));
+  if (ns === ns.stack.first || ns.stack.first?.sysctl.nf_log_all_netns) ns.kernel.log(level, describePacket(e, prefix, flags));
 }
 
 class Log implements Expression {
@@ -102,7 +101,7 @@ class Log implements Expression {
     this.filter = b.filter;
     this.group = a.get(1)?.be16 ?? -1;
     this.prefix = a.get(2)?.text ?? '';
-    this.snapLength = a.get(3)?.be32 ?? 0;
+    this.snapLength = a.get(3)?.be32 ?? -1;
     this.threshold = a.get(4)?.be16 ?? 0;
     if (this.group >= 0 && (a.has(5) || a.has(6))) fail(EINVAL);
     this.level = a.get(5)?.be32 ?? LOG_WARNING;
@@ -111,14 +110,14 @@ class Log implements Expression {
   }
   static make: Make = (a, b) => new Log(a, b);
   run(e: Eval): void {
-    if (this.group >= 0) this.filter.watchers.send(e, this.group, this.prefix, this.snapLength);
+    if (this.group >= 0) this.filter.watchers.send(e, this.group, this.prefix, this.snapLength, this.threshold);
     else if (this.level !== LEVEL_AUDIT) logPacket(this.filter.ns, e, this.prefix, this.level, this.flags);
   }
   describe(w: Writer): void {
     if (this.prefix !== '') w.text(2, this.prefix);
     if (this.group >= 0) {
       w.be16(1, this.group);
-      if (this.snapLength) w.be32(3, this.snapLength);
+      if (this.snapLength >= 0) w.be32(3, this.snapLength);
       if (this.threshold) w.be16(4, this.threshold);
       return;
     }
@@ -127,61 +126,3 @@ class Log implements Expression {
   }
 }
 export const logExpressions: Record<string, Make> = { log: Log.make };
-
-const COPY_META = 1;
-const COPY_PACKET = 2;
-
-interface Watcher {
-  sock: NetlinkSocket;
-  mode: number;
-  range: number;
-  flags: number;
-  sequence: number;
-}
-/** Programs that joined a log group, like ulogd or `tcpdump -i nflog`. */
-export class LogWatchers {
-  private readonly groups = new Map<number, Watcher>();
-  private total = 0;
-  get(group: number): Watcher | undefined {
-    const g = this.groups.get(group);
-    if (g?.sock.closed) this.groups.delete(group);
-    else return g;
-    return undefined;
-  }
-  bind(group: number, sock: NetlinkSocket): boolean {
-    if (this.get(group)) return false;
-    this.groups.set(group, { sock, mode: COPY_META, range: 0, flags: 0, sequence: 0 });
-    return true;
-  }
-  unbind(group: number): void {
-    this.groups.delete(group);
-  }
-
-  send(e: Eval, group: number, prefix: ByteString, snapLength: number): void {
-    const g = this.get(group);
-    if (!g || g.mode === 0) return;
-    const { p, input, output } = e;
-    const w = new Output();
-    w.b(e.family).b(0).n(group);
-    w.bytes(1, Uint8Array.of(p.protocol >> 8, p.protocol & 255, e.hook, 0));
-    if (prefix !== '') w.text(10, prefix);
-    if (input) w.be32(4, input.index);
-    if (output) w.be32(5, output.index);
-    if (p.mark) w.be32(2, p.mark);
-    if (input?.framed && p.mac >= 0 && p.net - p.mac >= 14) {
-      const mac = new Uint8Array(12);
-      mac[1] = 6;
-      mac.set(p.buf.subarray(p.mac + 6, p.mac + 12), 4);
-      w.bytes(8, mac).be16(15, input.type).be16(17, p.net - p.mac).bytes(16, p.buf.slice(p.mac, p.net));
-    }
-    if (p.sock) w.be32(11, p.sock.creator.uid).be32(14, p.sock.creator.gid);
-    if (g.flags & 1) w.be32(12, g.sequence++);
-    if (g.flags & 2) w.be32(13, this.total++);
-    if (g.mode === COPY_PACKET) {
-      const all = p.view();
-      const n = Math.min(all.length, g.range || 65535, snapLength || 65535);
-      w.bytes(9, all.slice(0, n));
-    }
-    g.sock.hear(encode({ type: 0x0400, body: w.finish() }, 0, 0), 0, 0);
-  }
-}

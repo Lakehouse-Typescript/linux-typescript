@@ -97,6 +97,10 @@ export class NeighbourConf {
   unres_qlen = 101;
 }
 
+/** What writes to the kernel log, for the protocol families that have something. */
+const SYSLOG: Record<number, string> = { 2: 'nf_log_ipv4', 3: 'nf_log_arp', 5: 'nf_log_netdev', 7: 'nf_log_bridge', 10: 'nf_log_ipv6' };
+export const loggersOf = (family: number): string[] => (SYSLOG[family] ? [SYSLOG[family], 'nfnetlink_log'] : ['nfnetlink_log']);
+
 /** Settings of a whole namespace, by their name under /proc/sys/net. */
 export class NetSettings {
   readonly all4 = new DeviceConf4();
@@ -186,6 +190,10 @@ export class NetSettings {
 
   // net.unix
   max_dgram_qlen = 10;
+  /** Who writes down what the kernel itself finds strange, by protocol family. */
+  loggers = Array.from({ length: 11 }, (_, family) => SYSLOG[family] ?? 'NONE');
+  /** Whether rules of other namespaces may log. Only the first one is asked. */
+  nf_log_all_netns = 0;
 
   // net.bridge
   bridge_nf_call_iptables = 1;

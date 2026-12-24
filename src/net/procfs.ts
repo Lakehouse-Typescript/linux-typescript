@@ -1,5 +1,6 @@
 /** The files of /proc/net, see proc_pid_net(5). Compared with the output of a real system. */
 import type { Ip, Ip4 } from './addr.ts';
+import { loggersOf } from './conf.ts';
 import * as C from './constants.ts';
 import { RTAX_ADVMSS, RTAX_RTT, RTAX_WINDOW, RT_TABLE_LOCAL, RT_TABLE_MAIN, RTN_LOCAL, RTN_PROHIBIT, RTN_UNREACHABLE } from './fib.ts';
 import type { Route, Table } from './fib.ts';
@@ -407,6 +408,8 @@ export function procNetFiles(ns: NetNamespace): Record<string, () => string> {
     udplite: udp(false, C.IPPROTO_UDPLITE),
     udplite6: udp(true, C.IPPROTO_UDPLITE),
     unix: () => unixFile(ns),
+    'netfilter/nf_log': () => ns.sysctl.loggers.map((name, family) => `${String(family).padStart(2)} ${name} (${loggersOf(family).join(',')})\n`).join(''),
+    'netfilter/nfnetlink_log': () => ns.filter?.logGroups() ?? '',
     ...ns.filter?.procFiles(),
   };
 }

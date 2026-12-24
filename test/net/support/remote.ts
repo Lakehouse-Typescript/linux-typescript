@@ -262,7 +262,7 @@ export class RealWorld {
   private nextInum = 4026532000;
   /** Files of /proc/net and /proc/sys/net. */
   textFile(ns: NetNamespace, path: string): { text: string; store?: (s: string) => void } | null {
-    const name = /^\/proc\/(?:self\/|thread-self\/|\d+\/)?net\/(\w+)$/.exec(path)?.[1];
+    const name = /^\/proc\/(?:self\/|thread-self\/|\d+\/)?net\/([\w/]+)$/.exec(path)?.[1];
     const file = name && procNetFiles(ns)[name];
     if (file) return { text: file() };
     const s = netSysctls(ns).find((o) => `/proc/sys/${o.path}` === path);

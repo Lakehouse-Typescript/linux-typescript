@@ -8,7 +8,7 @@ import { writeRegister } from './build.ts';
 import { ACCEPT, DROP } from './eval.ts';
 import type { Eval, Expression, Place } from './eval.ts';
 import { onlyAt } from './expr-packet.ts';
-import { HOOK_FORWARD, HOOK_IN, HOOK_OUT, HOOK_PRE, NFPROTO_BRIDGE, NFPROTO_INET, NFPROTO_IPV4, NFPROTO_IPV6, NFPROTO_NETDEV } from './hooks.ts';
+import { HOOK_FORWARD, HOOK_IN, HOOK_INGRESS, HOOK_OUT, HOOK_PRE, INET_INGRESS, NFPROTO_BRIDGE, NFPROTO_INET, NFPROTO_IPV4, NFPROTO_IPV6, NFPROTO_NETDEV } from './hooks.ts';
 
 const TCP_RST = 1;
 const ICMPX_UNREACH = 2;
@@ -44,8 +44,9 @@ class Reject implements Expression {
   }
   static make: Make = (a, b) => new Reject(a, b);
   check(at: Place): void {
-    if (at.table.family === NFPROTO_BRIDGE || at.table.family === NFPROTO_NETDEV) return;
-    onlyAt(at, [HOOK_IN, HOOK_FORWARD, HOOK_OUT, HOOK_PRE]);
+    if (at.table.family === NFPROTO_BRIDGE) return;
+    if (at.table.family === NFPROTO_NETDEV) return onlyAt(at, [HOOK_INGRESS], [NFPROTO_NETDEV]);
+    onlyAt(at, [HOOK_IN, HOOK_FORWARD, HOOK_OUT, HOOK_PRE, INET_INGRESS]);
   }
   run(e: Eval): void {
     const v4 = e.family === NFPROTO_IPV4;

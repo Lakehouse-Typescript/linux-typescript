@@ -2,6 +2,8 @@
 import type { NetDevice } from '../device.ts';
 import type { Writer } from '../netlink/attributes.ts';
 import type { Packet } from '../packet.ts';
+import type { Socket } from '../socket.ts';
+import { HOOK_OUT, HOOK_POST, NFPROTO_IPV4, NFPROTO_IPV6 } from './hooks.ts';
 import type { Chain, Table } from './ruleset.ts';
 
 export const DROP = 0;
@@ -28,6 +30,8 @@ export class Eval {
   /** CONTINUE goes on with the next expression, BREAK with the next rule, the rest leaves the chain. */
   code = CONTINUE;
   chain: Chain | null = null;
+  /** Whether `nft monitor trace` saw the packet itself in this base chain. */
+  traced = false;
   p: Packet;
   readonly hook: number;
   /** What kind of packet it is: IPv4, IPv6, ARP, bridge or netdev. */
@@ -85,3 +89,7 @@ export interface Expression {
   /** Set counters back, for the _RESET requests. */
   reset?(): void;
 }
+
+export const isIp = (family: number): boolean => family === NFPROTO_IPV4 || family === NFPROTO_IPV6;
+/** Whose packet this is. Only known on the way out. */
+export const sender = (e: Eval): Socket | null => (isIp(e.family) && (e.hook === HOOK_OUT || e.hook === HOOK_POST) && !e.p.sock?.ownerless ? e.p.sock : null);

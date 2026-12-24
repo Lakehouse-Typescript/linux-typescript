@@ -9,6 +9,8 @@ export const HOOK_FORWARD = 2;
 export const HOOK_OUT = 3;
 export const HOOK_POST = 4;
 export const HOOK_INGRESS = 0;
+/** The same for chains of the family inet. */
+export const INET_INGRESS = 5;
 export const HOOK_EGRESS = 1;
 export const HOOK_ARP_IN = 0;
 export const HOOK_ARP_OUT = 1;
@@ -37,5 +39,7 @@ export interface Netfilter {
   readonly tracked: number;
   /** Files that connection tracking adds to /proc/net. */
   procFiles(): Record<string, () => string>;
+  /** The programs that hear what rules log, for /proc/net/netfilter/nfnetlink_log. */
+  logGroups(): string;
   destroy(): void;
 }

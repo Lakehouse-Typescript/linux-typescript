@@ -1,12 +1,13 @@
 /** NETLINK_NETFILTER, which several parts of the packet filter share. */
 import type { TaskContext } from '../../kernel/context.ts';
 import { CAP_NET_ADMIN } from '../../kernel/cred.ts';
-import { EBUSY, EINVAL, ENODEV, ENOENT, EOPNOTSUPP, EPERM, EPROTONOSUPPORT, fail } from '../../kernel/errno.ts';
+import { EBUSY, EINVAL, ENODEV, ENOENT, EOPNOTSUPP, EPERM, EPROTONOSUPPORT, ERANGE, fail } from '../../kernel/errno.ts';
 import type { ByteString } from '../../lib/bytes.ts';
 import type { NetNamespace } from '../namespace.ts';
 import { hasExtension } from '../nf/compat.ts';
 import { PacketFilter } from '../nf/filter.ts';
 import { TABLE_OWNER, TABLE_PERSIST } from '../nf/ruleset.ts';
+import { FULL_RANGE } from '../nf/watchers.ts';
 import { Attributes, Refusal, Writer } from './attributes.ts';
 import { announceFlows, answerConntrack, answerExpect, SUBSYS_CONNTRACK, SUBSYS_EXPECT } from './conntrack.ts';
 import { answer, describeGeneration, SUBSYS_NFTABLES, Transaction } from './nftables.ts';
@@ -121,29 +122,42 @@ function announce(filter: PacketFilter, sock: NetlinkSocket, comm: string, t: Tr
 // ---- the other parts
 
 /** Programs that want to hear about logged packets, see libnetfilter_log. */
-function configureLog(filter: PacketFilter, sock: NetlinkSocket, type: number, group: number, a: Attributes): void {
+function configureLog(filter: PacketFilter, sock: NetlinkSocket, type: number, family: number, group: number, a: Attributes): void {
   if (type !== 1) fail(type === 0 ? ENOTSUPP : EINVAL);
+  if (a.has(1) && a.get(1)!.bytes.length < 1) fail(ERANGE);
+  if (a.has(2) && a.get(2)!.bytes.length < 6) fail(ERANGE);
   const command = a.get(1)?.u8;
   const { watchers } = filter;
-  // Which protocols to hear about is no longer a question.
-  if (command === 3 || command === 4) return;
+  const { loggers } = filter.ns.sysctl;
+  // Who logs what the kernel itself finds strange about a protocol.
+  if (command === 3 || command === 4) {
+    if (family < loggers.length) loggers[family] = command === 3 ? 'nfnetlink_log' : 'NONE';
+    else if (command === 3) fail(EINVAL);
+    return;
+  }
   const known = watchers.get(group);
-  if (known && known.sock !== sock) fail(command === 1 ? EBUSY : EPERM);
+  if (known && known.sock !== sock) fail(EPERM);
   if (command === 1) {
-    if (!watchers.bind(group, sock)) fail(EBUSY);
+    if (known) fail(EBUSY);
+    watchers.bind(group, sock);
   } else if (command === 2) {
     if (!known) fail(ENODEV);
     watchers.unbind(group);
     return;
   } else if (command !== undefined) fail(ENOTSUPP);
   const w = watchers.get(group) ?? fail(ENODEV);
+  const flags = a.get(6)?.be16 ?? w.flags;
+  // Connections with each packet are not offered.
+  if (flags & ~3) fail(EOPNOTSUPP);
+  w.flags = flags;
   const mode = a.get(2);
   if (mode) {
-    if (mode.bytes.length < 5 || mode.bytes[4]! > 2) fail(EINVAL);
-    w.range = mode.be32;
+    w.range = Math.min(mode.be32 || FULL_RANGE, FULL_RANGE);
     w.mode = mode.bytes[4]!;
   }
-  if (a.has(6)) w.flags = a.get(6)!.be16;
+  w.bufferSize = a.get(3)?.be32 ?? w.bufferSize;
+  w.patience = a.get(4)?.be32 ?? w.patience;
+  w.threshold = a.get(5)?.be32 ?? w.threshold;
 }
 
 /** Does this kernel know that extension of iptables? */
@@ -170,7 +184,7 @@ function dispatch(r: Request): Answer {
     case SUBSYS_CONNTRACK: return answerConntrack(filter, type, r.flags, family, a, dumping);
     case SUBSYS_EXPECT: return answerExpect(type, a, dumping);
     case SUBSYS_COMPAT: return type === 0 ? askExtension(family, a) : fail(EINVAL);
-    case SUBSYS_LOG: return configureLog(filter, sock, type, (body[2]! << 8) | body[3]!, a);
+    case SUBSYS_LOG: return configureLog(filter, sock, type, body[0]!, (body[2]! << 8) | body[3]!, a);
     case SUBSYS_IPSET: return fail(IPSET_ERR_PROTOCOL);
     case SUBSYS_ACCOUNT: case SUBSYS_TIMEOUT: return dumping ? { dump: [] } : fail(type === 1 ? ENOENT : EOPNOTSUPP);
     default: return fail(EINVAL);

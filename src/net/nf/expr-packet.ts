@@ -8,23 +8,21 @@ import {
   IFF_LOOPBACK, IPPROTO_ICMPV6, IPPROTO_TCP, IPPROTO_UDP, IPPROTO_UDPLITE, PACKET_BROADCAST, PACKET_MULTICAST,
 } from '../constants.ts';
 import type { NetDevice } from '../device.ts';
-import { RTN_UNICAST } from '../fib.ts';
+import { RTN_BROADCAST, RTN_LOCAL, RTN_UNICAST } from '../fib.ts';
 import type { NetNamespace } from '../namespace.ts';
 import type { Attributes, Writer } from '../netlink/attributes.ts';
 import { finishAnySum } from '../offload.ts';
 import type { Packet } from '../packet.ts';
 import { query } from '../routing.ts';
-import type { Socket } from '../socket.ts';
 import { TcpSocket } from '../tcp/socket.ts';
 import { UdpSocket } from '../udp.ts';
 import type { Builder, Make } from './build.ts';
 import { writeRegister } from './build.ts';
-import { BREAK } from './eval.ts';
+import { BREAK, isIp, sender } from './eval.ts';
 import type { Eval, Expression, Place } from './eval.ts';
-import { HOOK_FORWARD, HOOK_IN, HOOK_OUT, HOOK_POST, HOOK_PRE, NFPROTO_BRIDGE, NFPROTO_INET, NFPROTO_IPV4, NFPROTO_IPV6, NFPROTO_NETDEV } from './hooks.ts';
+import { HOOK_FORWARD, HOOK_IN, HOOK_INGRESS, HOOK_OUT, HOOK_POST, HOOK_PRE, NFPROTO_BRIDGE, NFPROTO_INET, NFPROTO_IPV4, NFPROTO_IPV6, NFPROTO_NETDEV } from './hooks.ts';
 
 const NAME = 16;
-const isIp = (family: number): boolean => family === NFPROTO_IPV4 || family === NFPROTO_IPV6;
 
 /** Refuse an expression in places where a packet cannot have what it needs. */
 export function onlyAt(at: Place, hooks: number[], families = [NFPROTO_INET, NFPROTO_IPV4, NFPROTO_IPV6]): void {
@@ -297,8 +295,6 @@ function putName(e: Eval, dreg: number, name: ByteString): void {
   e.regs.fill(0, dreg, dreg + NAME);
   for (let i = 0; i < name.length && i < NAME - 1; i++) e.regs[dreg + i] = name.charCodeAt(i);
 }
-/** Whose packet this is. Only known on the way out. */
-const sender = (e: Eval): Socket | null => (isIp(e.family) && (e.hook === HOOK_OUT || e.hook === HOOK_POST) && !e.p.sock?.ownerless ? e.p.sock : null);
 
 class Meta implements Expression {
   readonly name = 'meta';
@@ -399,13 +395,13 @@ class MetaWrite implements Expression {
 
   constructor(a: Attributes, b: Builder) {
     this.key = a.need(2).be32;
-    const { MARK, PRIORITY, PKTTYPE, NFTRACE, SECMARK, BRI_BROUTE } = META;
-    const length = this.key === MARK || this.key === PRIORITY ? 4 : this.key === PKTTYPE || this.key === NFTRACE ? 1 : fail(this.key === SECMARK || this.key === BRI_BROUTE ? EOPNOTSUPP : EOPNOTSUPP);
+    const { MARK, PRIORITY, PKTTYPE, NFTRACE } = META;
+    const length = this.key === MARK || this.key === PRIORITY ? 4 : this.key === PKTTYPE || this.key === NFTRACE ? 1 : fail(EOPNOTSUPP);
     this.sreg = b.load(a.need(3), length);
   }
   check(at: Place): void {
     if (this.key !== META.PKTTYPE) return;
-    if (at.table.family === NFPROTO_NETDEV) return;
+    if (at.table.family === NFPROTO_NETDEV) return onlyAt(at, [HOOK_INGRESS], [NFPROTO_NETDEV]);
     onlyAt(at, [HOOK_PRE], [NFPROTO_INET, NFPROTO_IPV4, NFPROTO_IPV6, NFPROTO_BRIDGE]);
   }
   run({ p, words, regs }: Eval): void {
@@ -535,6 +531,9 @@ class FibLookup implements Expression {
     const { flags } = this;
     if (input && input.flags & IFF_LOOPBACK) return input;
     if (flags & FIB.DADDR && p.kind !== 0 || isAny(ip)) return input;
+    const type = this.ns.routes.addressType(ip);
+    if (type === RTN_LOCAL) return null;
+    if (flags & FIB.DADDR && type === RTN_BROADCAST) return input;
     return routeBack(this.ns, ip, flags & FIB.SADDR ? p.dst : p.src, p, flags & FIB.IIF ? input : null, (flags & FIB.MARK) !== 0);
   }
   describe(w: Writer): void {
@@ -699,6 +698,17 @@ class Duplicate implements Expression {
     const to = v4 ? get32(e.regs, this.address) : readIp6(e.regs, this.address);
     const path = this.ns.routes.output(query(to, { oif: dev?.index ?? 0 }));
     if (typeof path === 'number') return;
+    // A packet that others sent came one hop further by this. That also ends loops.
+    if (this.away || e.hook === HOOK_PRE || e.hook === HOOK_IN) {
+      if (p.ttl <= 1) return;
+      p.buf[p.net + (v4 ? 8 : 7)] = --p.ttl;
+      if (v4) adjust(p.buf, p.net + 10, -0x100);
+    }
+    // Copies are never cut into pieces.
+    if (!this.away && v4 && !(p.buf[p.net + 6]! & 0x40)) {
+      p.buf[p.net + 6]! |= 0x40;
+      adjust(p.buf, p.net + 10, 0x4000);
+    }
     p.off = p.net;
     if (p.unsummed) finishAnySum(p);
     (v4 ? this.ns.ip4 : this.ns.ip6).neighbours.output(p, path.dev, path.hop);

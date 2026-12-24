@@ -143,7 +143,7 @@ export const targets: Record<string, Target> = {
     return CONTINUE;
   } },
   'NFLOG/0': { size: 76, make: (v, b) => (e) => {
-    b.filter.watchers.send(e, v.u16(4), v.text(12, 64), v.u16(8) & 1 ? v.u32(0) : 0);
+    b.filter.watchers.send(e, v.u16(4), v.text(12, 64), v.u16(8) & 1 ? v.u32(0) : -1, v.u16(6));
     return CONTINUE;
   } },
   'NFQUEUE/3': { size: 6, make: (v) => () => (v.u16(4) & 1 ? CONTINUE : DROP) },

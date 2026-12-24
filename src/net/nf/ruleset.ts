@@ -126,20 +126,22 @@ export class Flowtable {
 }
 
 /** What `nft monitor trace` hears about. */
-export type Tracer = (e: Eval, chain: Chain, rule: Rule | null, kind: 'rule' | 'return' | 'policy', code: number, target: Chain | null) => void;
+export type Tracer = (e: Eval, chain: Chain, rule: Rule | null, kind: 'rule' | 'policy', code: number) => void;
 
 /** Send a packet through a base chain and all it jumps to. Returns the final verdict. */
 export function runChain(first: Chain, e: Eval, trace: Tracer | null): number {
   const base = first.base!;
+  e.traced = false;
   const back: { chain: Chain; next: number }[] = [];
   let chain = first;
   let i = 0;
   for (;;) {
     const { rules } = chain;
     if (i >= rules.length) {
+      // Leaving by the end is told too, but not after a `return`.
+      if (trace && e.p.trace && i === rules.length) trace(e, chain, null, 'rule', CONTINUE);
       const up = back.pop();
       if (!up) break;
-      if (trace && e.p.trace && i === rules.length) trace(e, chain, null, 'return', CONTINUE, null);
       chain = up.chain;
       i = up.next;
       continue;
@@ -152,7 +154,7 @@ export function runChain(first: Chain, e: Eval, trace: Tracer | null): number {
       if (e.code !== CONTINUE) break;
     }
     if (e.code === BREAK) continue;
-    if (trace && e.p.trace) trace(e, chain, rule, 'rule', e.code, e.chain);
+    if (trace && e.p.trace) trace(e, chain, rule, 'rule', e.code);
     if (e.code === CONTINUE) continue;
     if (e.code === RETURN) i = rules.length + 1;
     else if (e.code === JUMP || e.code === GOTO) {
@@ -165,6 +167,6 @@ export function runChain(first: Chain, e: Eval, trace: Tracer | null): number {
     base.counter.packets++;
     base.counter.bytes += e.p.length;
   }
-  if (trace && e.p.trace) trace(e, first, null, 'policy', base.policy, null);
+  if (trace && e.p.trace) trace(e, first, null, 'policy', base.policy);
   return base.policy;
 }

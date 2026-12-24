@@ -3,7 +3,7 @@
  * kernel, tcp(7), ip(7) and socket(7). Defaults are those of a real system.
  */
 import { EINVAL, ENOENT, fail } from '../kernel/errno.ts';
-import { NeighbourConf } from './conf.ts';
+import { loggersOf, NeighbourConf } from './conf.ts';
 import type { DeviceConf4, DeviceConf6, NetSettings } from './conf.ts';
 import type { NetNamespace } from './namespace.ts';
 import { CONGESTION_NAMES } from './tcp/congestion.ts';
@@ -136,10 +136,20 @@ export function netSysctls(ns: NetNamespace): NetSysctl[] {
 
   for (const k of CORE) out.push(scalar(`net/core/${k}`, s, k));
   for (const k of IPV4) out.push(scalar(`net/ipv4/${k}`, s, k));
+  if (ns === ns.stack.first) out.push(scalar('net/netfilter/nf_log_all_netns', s, 'nf_log_all_netns'));
   for (const k of NETFILTER) out.push(scalar(`net/netfilter/${k}`, s, k));
   out.push(
     { path: 'net/netfilter/nf_conntrack_count', get: () => String(ns.filter?.tracked ?? 0), set: null },
     { path: 'net/netfilter/nf_conntrack_buckets', get: () => '65536', set: null },
+    ...s.loggers.map((_, family) => ({
+      path: `net/netfilter/nf_log/${family}`,
+      get: () => s.loggers[family]!,
+      set: (text: string) => {
+        const name = text.trim();
+        if (name === '') return;
+        s.loggers[family] = name === 'NONE' || loggersOf(family).includes(name) ? name : fail(ENOENT);
+      },
+    })),
     scalar('net/unix/max_dgram_qlen', s, 'max_dgram_qlen'),
     scalar('net/bridge/bridge-nf-call-iptables', s, 'bridge_nf_call_iptables'),
     scalar('net/bridge/bridge-nf-call-ip6tables', s, 'bridge_nf_call_ip6tables'),

@@ -20,15 +20,16 @@ import { setExpressions } from './expr-set.ts';
 import { CT_NEW, IPS_ASSURED, IPS_SEEN_REPLY } from './flow.ts';
 import type { Flow, Side } from './flow.ts';
 import {
-  HOOK_FORWARD, HOOK_IN, HOOK_OUT, HOOK_POST, HOOK_PRE, NFPROTO_BRIDGE, NFPROTO_INET, NFPROTO_IPV4, NFPROTO_IPV6, NFPROTO_NETDEV,
+  HOOK_FORWARD, HOOK_IN, HOOK_OUT, HOOK_POST, HOOK_PRE, INET_INGRESS, NFPROTO_BRIDGE, NFPROTO_INET, NFPROTO_IPV4, NFPROTO_IPV6, NFPROTO_NETDEV,
 } from './hooks.ts';
 import type { Netfilter } from './hooks.ts';
-import { logExpressions, LogWatchers } from './log.ts';
+import { logExpressions } from './log.ts';
 import { changesSource, Nat } from './nat.ts';
 import { finalExpressions } from './reject.ts';
 import { runChain, TABLE_DORMANT } from './ruleset.ts';
 import type { Chain, Table, Tracer } from './ruleset.ts';
 import { TCP_STATE_NAMES } from './track-tcp.ts';
+import { LogWatchers } from './watchers.ts';
 
 // Priorities of what is not a rule, see nft(8). Chains sort in between.
 const PRI_DEFRAG = -400;
@@ -37,8 +38,6 @@ const PRI_NAT_DST = -100;
 const PRI_NAT_SRC = 100;
 const PRI_CONFIRM = Infinity;
 
-/** Number of the hook where an inet chain sees frames as they arrive. */
-const INET_INGRESS = 5;
 
 interface Step {
   priority: number;
@@ -281,6 +280,9 @@ export class PacketFilter implements Netfilter {
     return w.bytes;
   }
 
+  logGroups(): string {
+    return this.watchers.list();
+  }
   procFiles(): Record<string, () => string> {
     if (this.conntrack.users === 0) return {};
     return { nf_conntrack: () => this.listFlows(), 'stat/nf_conntrack': () => this.statistics() };

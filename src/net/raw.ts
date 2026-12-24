@@ -258,7 +258,8 @@ export class RawSocket extends MessageSocket {
       this.icmp6Filter = new Uint32Array(next.buffer);
     } else if ((level === C.SOL_RAW || level === C.SOL_IPV6) && name === C.IPV6_CHECKSUM && this.family === C.AF_INET6) {
       const v = value.int();
-      if (this.protocol === C.IPPROTO_ICMPV6 && level === C.SOL_RAW) fail(EINVAL);
+      // RFC 3542: ICMPv6 has its sum anyway. ping(8) asks at the other level, and that works.
+      if (this.protocol === C.IPPROTO_ICMPV6 && level === C.SOL_IPV6) fail(EINVAL);
       if (v > 0 && v & 1) fail(EINVAL);
       this.sumAt = v < 0 ? -1 : v;
     } else fail(ENOPROTOOPT);
