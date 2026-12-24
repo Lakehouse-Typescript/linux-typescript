@@ -224,16 +224,19 @@ test('a page of which only the first part could be written', { skip: noTools }, 
   // The space for the page is in two pieces.
   fallocate(file, 1, 33 * 1024, 1024);
   assert.equal(write(file, 32 * 1024, pattern(4096, 1)), 4096);
+  // Still waiting when the commit comes, so the size cannot simply be taken from the inode.
+  write(file, 200 * 1024, pattern(1000, 2));
   const real = disk.write.bind(disk);
   let writes = 0;
   disk.write = (at, data) => (++writes === 2 ? fail(EIO) : real(at, data));
   assert.throws(() => fsync(file), /EIO/);
   disk.write = real;
-  assert.equal(writes, 2);
-  file.unpin();
-  fs.shutdown();
-  check(disk);
-  const again = get(mount(disk), 'file');
+  fs.commit();
+  // Here the power goes off.
+  const after = mount(new MemoryDisk('after', disk.size, disk.toBytes()));
+  const again = get(after, 'file');
+  assert.equal(again.size, 33 * 1024);
   assert.deepEqual(read(again, 32 * 1024, 1024), pattern(4096, 1).slice(0, 1024));
-  assert.ok(read(again, 33 * 1024).every((b) => b === 0));
+  after.shutdown();
+  check(after.device);
 });
