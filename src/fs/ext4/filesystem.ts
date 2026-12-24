@@ -47,6 +47,7 @@ const STATX_ATTRIBUTES = 0x100874;
 const seconds = (time: bigint): number => Number(time / 1_000_000_000n);
 
 export class Ext4Super extends SuperBlock {
+  override directoryEnd = 2 ** 53 - 1;
   readonly kernel: KernelServices;
   readonly device: BlockDevice;
   readonly disk: Disk;

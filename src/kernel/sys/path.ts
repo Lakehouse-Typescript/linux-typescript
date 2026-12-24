@@ -2,7 +2,6 @@
 import { MS_NOATIME, MS_NODEV, MS_NODIRATIME, MS_NOEXEC, MS_NOSUID, MS_NOSYMFOLLOW, MS_RELATIME, ownerOfFile, PathRef } from '../../fs/mount.ts';
 import type { MountNode } from '../../fs/mount.ts';
 import { DentryNode } from '../../fs/dentry.ts';
-import { fileHandle, HANDLE_SIZE, HANDLE_TYPE } from '../../fs/handle.ts';
 import type { TimeChange } from '../../fs/ops.ts';
 import {
   devMajor, devMinor, FS_APPEND_FL, FS_COMPR_FL, FS_IMMUTABLE_FL, FS_NODUMP_FL, isDir, isLink, isReg, O_CLOEXEC, O_CREAT, O_LARGEFILE, O_PATH, O_TMPFILE, O_TRUNC, S_IFBLK, S_IFMT,
@@ -66,7 +65,7 @@ function openat2(t: Task, dirfd: number, addr: number, how: number, size: number
 export function statBytes(t: Task, inode: Inode, owner: Owner): Uint8Array {
   const { userns } = t.cred;
   const w = new StructWriter(128);
-  w.u64(inode.sb.dev).u64(inode.ino).u32(inode.mode).u32(inode.nlink).u32(userns.showUid(owner.uid)).u32(userns.showGid(owner.gid));
+  w.u64(inode.dev).u64(inode.ino).u32(inode.mode).u32(inode.nlink).u32(userns.showUid(owner.uid)).u32(userns.showGid(owner.gid));
   w.u64(inode.rdev).u64(0).u64(inode.size).u32(inode.sb.blockSize).u32(0).u64(inode.blocks);
   for (const time of [inode.atime, inode.mtime, inode.ctime]) {
     const seconds = floorDiv(time);
@@ -122,7 +121,7 @@ function statx(t: Task, dirfd: number, addr: number, flags: number, mask: number
     const seconds = floorDiv(time);
     w.u64(seconds).u32(Number(time - seconds * NS)).u32(0);
   }
-  w.u32(devMajor(inode.rdev)).u32(devMinor(inode.rdev)).u32(devMajor(inode.sb.dev)).u32(devMinor(inode.sb.dev));
+  w.u32(devMajor(inode.rdev)).u32(devMinor(inode.rdev)).u32(devMajor(inode.dev)).u32(devMinor(inode.dev));
   w.u64(mount ? (mask & STATX_MNT_ID_UNIQUE ? mount.uniqueId : mount.id) : 0);
   if (direct) w.u32(512).u32(disk?.sectorSize ?? 512);
   t.mem.write(out, w.bytes);
@@ -285,20 +284,22 @@ function withXattrArgs(t: Task, addr: number, size: number): { value: number; si
 // File handles, see open_by_handle_at(2)
 // ---------------------------------------------------------------------------
 
+const AT_HANDLE_FID = 0x200;
+
 function nameToHandle(t: Task, dirfd: number, addr: number, handle: number, mountId: number, flags: number): number {
-  checkFlags(flags, AT_SYMLINK_FOLLOW | AT_EMPTY_PATH | 0x201);
+  checkFlags(flags, AT_SYMLINK_FOLLOW | AT_EMPTY_PATH | AT_HANDLE_FID | 1);
   const room = t.mem.readU32(handle);
   if (room > 128) fail(EINVAL);
   const place = placeAt(t, dirfd, addr, (flags & AT_EMPTY_PATH) | (flags & AT_SYMLINK_FOLLOW ? 0 : AT_SYMLINK_NOFOLLOW));
   const { inode } = place.dentry;
-  if (inode.sb.volatile) fail(EOPNOTSUPP);
+  const { type, bytes } = inode.handle((flags & AT_HANDLE_FID) !== 0) ?? fail(EOPNOTSUPP);
   if (flags & 1) t.mem.writeU64(mountId, place.mount.uniqueId);
   else t.mem.writeU32(mountId, place.mount.id);
-  if (room < HANDLE_SIZE) {
-    t.mem.writeU32(handle, HANDLE_SIZE);
+  if (room < bytes.length) {
+    t.mem.writeU32(handle, bytes.length);
     return fail(EOVERFLOW);
   }
-  t.mem.write(handle, new StructWriter(8 + HANDLE_SIZE).u32(HANDLE_SIZE).u32(HANDLE_TYPE).raw(fileHandle(inode)).bytes);
+  t.mem.write(handle, new StructWriter(8 + bytes.length).u32(bytes.length).u32(type).raw(bytes).bytes);
   return 0;
 }
 
@@ -308,12 +309,8 @@ function openByHandle(t: Task, mountFd: number, handle: number, flags: number): 
   if (!t.kernel.files.mayOpenByHandle(t)) fail(EPERM);
   const on = mountFd === AT_FDCWD ? t.fs.cwd : placeOf(t.files.get(mountFd, true));
   const r = new StructReader(t.mem.read(handle, 8 + size));
-  if (r.at(4).i32() !== HANDLE_TYPE || size !== HANDLE_SIZE) fail(ESTALE);
-  const ino = r.u64();
-  const generation = r.u32();
   const { sb } = on.mount;
-  const inode = sb.findInode(ino);
-  if (!inode || inode.generation !== generation) return fail(ESTALE);
+  const inode = sb.fromHandle({ type: r.at(4).i32(), bytes: r.raw(size) }) ?? fail(ESTALE);
   const dentry = findName(t.kernel.filesystems.top(sb), inode) ?? new DentryNode('/', null, inode);
   const loose = dentry.parent === null && dentry !== t.kernel.filesystems.top(sb);
   if (isLink(inode.mode) && !(flags & O_PATH)) fail(40);

@@ -10,7 +10,7 @@ import { FileSystems } from '../../fs/registry.ts';
 import { PathFile } from '../../fs/regular.ts';
 import { isDir, O_CLOEXEC, O_PATH } from '../../fs/vfs.ts';
 import { LinkInode } from '../../fs/virtual.ts';
-import type { OpenFile, SuperBlock } from '../../fs/vfs.ts';
+import type { MountSetting, MountSettings, OpenFile, SuperBlock } from '../../fs/vfs.ts';
 import { descend, samePlace, walk } from '../../fs/walk.ts';
 import type { Place } from '../../fs/walk.ts';
 import { toBytes } from '../../lib/bytes.ts';
@@ -172,7 +172,7 @@ function newMount(t: Task, type: string, source: ByteString | null, on: Place, f
   if (!filesystems.types.has(type.split('.')[0]!)) fail(19);
   checkVisible(t, type);
   const sb = filesystems.open(t, type, source, options, (flags & MS_RDONLY) !== 0);
-  if (sb.mounts === 0) sb.syncFlags = flags & SYNC_FLAGS;
+  if (sb.mounts === 0) sb.syncFlags |= flags & SYNC_FLAGS;
   const tree = filesystems.mountOf(sb, mountFlags(flags), t);
   tree.source = source ?? 'none';
   if (isMountPoint(on) && on.mount.sb === sb && on.mount.root === tree.root) {
@@ -397,6 +397,8 @@ class ConfigFile extends AnonFile {
   readonly target: PathRef | null;
   source: ByteString | null = null;
   readonly options: ByteString[] = [];
+  /** Takes the options of types that want more than text. */
+  readonly settings: MountSettings | null;
   readOnly = false;
   /** A mount that waits for fsmount(2). It keeps the filesystem in use. */
   made: MountNode | null = null;
@@ -409,6 +411,11 @@ class ConfigFile extends AnonFile {
     super(filesystems.anonFs, filesystems.anonInode, '[fscontext]', 2);
     this.type = type;
     this.target = target;
+    this.settings = target ? null : (filesystems.types.get(type.split('.')[0]!)?.configure?.((text) => this.complain(`${type}: ${text}`)) ?? null);
+  }
+  add(t: Task, setting: MountSetting): void {
+    if (this.settings) this.settings.set(t, setting);
+    else this.options.push(setting.kind === 'flag' ? setting.key : `${setting.key}=${setting.value}`);
   }
   complain(text: string): void {
     this.messages.push(`e ${text}`);
@@ -426,6 +433,7 @@ class ConfigFile extends AnonFile {
   }
   protected override release(): void {
     this.target?.release();
+    this.settings?.dispose();
     if (this.made) removeTree(this.made);
   }
 }
@@ -463,7 +471,7 @@ function configure(t: Task, fd: number, cmd: number, keyAt: number, value: numbe
         if (GENERAL.has(key)) return 0;
         if (key === 'ro') c.readOnly = true;
         else if (key === 'rw') c.readOnly = false;
-        else c.options.push(key);
+        else c.add(t, { key, kind: 'flag', value: '', place: null });
         return 0;
       case 1: {
         const text = t.mem.readString(value, 256);
@@ -471,7 +479,7 @@ function configure(t: Task, fd: number, cmd: number, keyAt: number, value: numbe
         if (key === 'source') {
           if (c.source !== null) fail(EINVAL);
           c.source = text;
-        } else c.options.push(`${key}=${text}`);
+        } else c.add(t, { key, kind: 'string', value: text, place: null });
         return 0;
       }
       case 3:
@@ -480,14 +488,16 @@ function configure(t: Task, fd: number, cmd: number, keyAt: number, value: numbe
         if (path === '' && cmd === 3) fail(ENOENT);
         if (GENERAL.has(key)) return 0;
         const base = aux === AT_FDCWD ? '' : `/proc/self/fd/${(t.files.get(aux, true), aux)}/`;
-        c.options.push(`${key}=${path.startsWith('/') ? path : base + path}`);
+        c.add(t, { key, kind: 'path', value: path.startsWith('/') ? path : base + path, place: null });
         return 0;
       }
-      case 5:
+      case 5: {
+        const f = t.files.get(aux, c.settings !== null);
         if (GENERAL.has(key)) return 0;
-        // Filesystems here take paths, and a descriptor has one.
-        c.options.push(`${key}=/proc/self/fd/${(t.files.get(aux), aux)}`);
+        // Most filesystems take paths, and a descriptor has one.
+        c.add(t, { key, kind: 'file', value: `/proc/self/fd/${aux}`, place: f.path });
         return 0;
+      }
       default:
         return fail(EINVAL);
     }
@@ -505,13 +515,13 @@ function configure(t: Task, fd: number, cmd: number, keyAt: number, value: numbe
   mayMount(t);
   try {
     checkVisible(t, c.type);
-    const sb = t.kernel.filesystems.open(t, c.type, c.source, options, c.readOnly);
+    const sb = t.kernel.filesystems.open(t, c.type, c.source, options, c.readOnly, c.settings);
     if (cmd === 8 && sb.mounts > 0) fail(EBUSY);
     c.made = t.kernel.filesystems.mountOf(sb, 0, t);
     c.made.source = c.source ?? 'none';
   } catch (e) {
     c.spent = true;
-    if (e instanceof Errno) c.complain(`${c.type}: Can't open: error ${e.errno}`);
+    if (e instanceof Errno && !c.settings) c.complain(`${c.type}: Can't open: error ${e.errno}`);
     throw e;
   }
   return 0;

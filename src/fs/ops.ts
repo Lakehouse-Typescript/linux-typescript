@@ -43,14 +43,14 @@ import type { Blocking, Maybe } from '../kernel/wait.ts';
 import type { ByteString } from '../lib/bytes.ts';
 import { FILE_CAPS, showFileCaps, storeFileCaps } from './filecaps.ts';
 import { isUnmapped } from './owner.ts';
-import { ACL_ACCESS, ACL_DEFAULT, aclMode, chmodAcl, forgetAcl, formatAcl, inheritAcl, isMinimal, parseAcl, validateAcl } from './acl.ts';
+import { ACL_ACCESS, ACL_DEFAULT, aclMode, chmodAcl, convertAcl, forgetAcl, formatAcl, inheritAcl, isMinimal, parseAcl, validateAcl } from './acl.ts';
 import { DentryNode } from './dentry.ts';
 import { FAN_ACCESS_PERM, FAN_OPEN_EXEC, FAN_OPEN_EXEC_PERM, FAN_OPEN_PERM, FAN_PRE_ACCESS } from './fanotify.ts';
 import type { Happening } from './fanotify.ts';
 import { MS_NOATIME, MS_NODEV, MS_NODIRATIME, MS_RELATIME, PathRef } from './mount.ts';
 import type { MountNode } from './mount.ts';
 import type { Notifier } from './inotify.ts';
-import { IN_ATTRIB, IN_CREATE, IN_DELETE, IN_MODIFY, IN_MOVED_FROM, IN_MOVED_TO, IN_OPEN, IN_SAME_DIR } from './inotify.ts';
+import { IN_ATTRIB, IN_CREATE, IN_DELETE, IN_ISDIR, IN_MODIFY, IN_MOVED_FROM, IN_MOVED_TO, IN_OPEN, IN_SAME_DIR } from './inotify.ts';
 import { openFifo } from './pipe.ts';
 import { DevPts } from '../tty/pty.ts';
 import { countWriter, DirectoryFile, PathFile, RegularFile, writersOf } from './regular.ts';
@@ -346,6 +346,7 @@ export class FileOps {
         const wantsWrite = (flags & O_ACCMODE) !== O_RDONLY || (flags & O_TRUNC) !== 0;
         const leases = this.kernel.filesystems.locks.breakLeases(t, inode, wantsWrite, flags);
         const finish = (): OpenFile => {
+          if (wantsWrite) inode.willChange(flags & O_TRUNC ? 0 : Infinity);
           if (flags & O_TRUNC && inode.size > 0) this.setSize(t, inode, 0, path.mount.ownerOf(inode));
           else if (flags & O_TRUNC) this.touchTimes(inode, true);
           return new RegularFile(inode, path, keep);
@@ -446,13 +447,7 @@ export class FileOps {
     this.mayCreate(t, slot, mode);
     const dir = slot.dir.dentry;
     const made = this.ownerAndMode(t, slot.dir, mode);
-    const inode = dir.inode.create(slot.name, made.mode, made.owner, rdev);
-    this.setBirth(inode);
-    this.applyAcl(inode, made.acl);
-    const d = dir.adopt(slot.name, inode);
-    this.touchTimes(dir.inode, true);
-    this.notifier.event(d, IN_CREATE);
-    return d;
+    return this.addFile(dir, slot.name, made.mode, made.owner, rdev, made.acl);
   }
 
   mknod(t: Task, path: ByteString, mode: number, rdev: number, options: WalkOptions): void {
@@ -474,12 +469,7 @@ export class FileOps {
     this.mayCreate(t, slot, 0o040000);
     const dir = slot.dir.dentry;
     const made = this.ownerAndMode(t, slot.dir, 0o040000 | (mode & 0o1777));
-    const inode = dir.inode.mkdir(slot.name, made.mode, made.owner);
-    this.setBirth(inode);
-    this.applyAcl(inode, made.acl);
-    const d = dir.adopt(slot.name, inode);
-    this.touchTimes(dir.inode, true);
-    this.notifier.event(d, IN_CREATE);
+    this.addDirectory(dir, slot.name, made.mode, made.owner, made.acl);
   }
 
   symlink(t: Task, target: ByteString, path: ByteString, options: WalkOptions): void {
@@ -489,11 +479,7 @@ export class FileOps {
     this.mayCreate(t, slot, 0o120000);
     const dir = slot.dir.dentry;
     const made = this.ownerAndMode(t, slot.dir, 0o120777);
-    const inode = dir.inode.symlink(slot.name, target, made.owner);
-    this.setBirth(inode);
-    const d = dir.adopt(slot.name, inode);
-    this.touchTimes(dir.inode, true);
-    this.notifier.event(d, IN_CREATE);
+    this.addSymlink(dir, slot.name, target, made.owner);
   }
 
   link(t: Task, source: Place, path: ByteString, options: WalkOptions): void {
@@ -510,15 +496,9 @@ export class FileOps {
     t.cred.domain?.demandMove({ mount: source.mount, dentry: source.dentry.parent ?? source.dentry }, source.dentry, slot.dir, null, false, false);
     if (isDir(inode.mode)) fail(EPERM);
     if (inode.attributes & (FS_APPEND_FL | FS_IMMUTABLE_FL)) fail(EPERM);
-    if (inode.nlink === 0 && (inode.attached.has(noLink) || !source.dentry.name.startsWith('#'))) fail(ENOENT);
+    if (inode.removed && !isDir(inode.mode) && (inode.attached.has(noLink) || !source.dentry.name.startsWith('#'))) fail(ENOENT);
     this.mayCreate(t, slot, inode.mode);
-    const dir = slot.dir.dentry;
-    dir.inode.link(slot.name, inode);
-    const d = dir.adopt(slot.name, inode);
-    this.touchTimes(inode, false);
-    this.touchTimes(dir.inode, true);
-    this.notifier.inodeEvent(inode, IN_ATTRIB);
-    this.notifier.event(d, IN_CREATE);
+    this.addLink(slot.dir.dentry, slot.name, inode);
   }
 
   /** /proc/sys/fs/protected_hardlinks */
@@ -552,14 +532,7 @@ export class FileOps {
     t.cred.domain?.demandRemove(slot.dir, victim);
     this.mayDelete(t, slot.dir, victim, false);
     if (this.isMountpoint(victim)) fail(EBUSY);
-    const dir = slot.dir.dentry.inode;
-    const { inode } = victim;
-    dir.unlink(slot.name, inode);
-    this.touchTimes(inode, false);
-    this.touchTimes(dir, true);
-    this.notifier.inodeEvent(inode, IN_ATTRIB);
-    this.notifier.event(victim, IN_DELETE);
-    victim.forget();
+    this.remove(victim);
   }
 
   rmdir(t: Task, path: ByteString, options: WalkOptions): void {
@@ -572,12 +545,7 @@ export class FileOps {
     t.cred.domain?.demandRemove(slot.dir, victim);
     this.mayDelete(t, slot.dir, victim, true);
     if (this.isMountpoint(victim)) fail(EBUSY);
-    const dir = slot.dir.dentry.inode;
-    dir.rmdir(slot.name, victim.inode);
-    this.touchTimes(victim.inode, false);
-    this.touchTimes(dir, true);
-    this.notifier.event(victim, IN_DELETE | 0x40000000);
-    victim.forget();
+    this.remove(victim);
   }
 
   private isMountpoint(d: DentryNode): boolean {
@@ -589,6 +557,7 @@ export class FileOps {
     const a = walkSlot(t, from, fromOptions);
     const b = walkSlot(t, to, toOptions);
     if (a.dir.mount !== b.dir.mount) fail(EXDEV);
+    if (flags & RENAME_WHITEOUT && !a.dir.mount.sb.storesWhiteouts) fail(EINVAL);
     if (a.special || b.special) fail(flags & RENAME_NOREPLACE && b.special ? EEXIST : EBUSY);
     if (a.dir.mount.readOnly) fail(EROFS);
     const source = a.found ?? fail(ENOENT);
@@ -614,18 +583,75 @@ export class FileOps {
     if (a.dir.dentry !== b.dir.dentry && sourceIsDir && !permittedAt(t, { mount: a.dir.mount, dentry: source }, MAY_WRITE)) fail(EACCES);
     if (flags & RENAME_EXCHANGE && a.dir.dentry !== b.dir.dentry && isDir(target!.inode.mode) && !permittedAt(t, { mount: b.dir.mount, dentry: target! }, MAY_WRITE)) fail(EACCES);
 
-    const from_ = a.dir.dentry;
-    const to_ = b.dir.dentry;
-    const exchange = (flags & RENAME_EXCHANGE) !== 0;
-    from_.inode.rename(a.name, source.inode, to_.inode, b.name, target?.inode ?? null, exchange);
-    if (flags & RENAME_WHITEOUT) from_.inode.create(a.name, S_IFCHR, { uid: a.dir.mount.storedUid(t.cred.fsuid), gid: a.dir.mount.storedGid(t.cred.fsgid) }, 0);
+    const { mount } = a.dir;
+    const whiteout = flags & RENAME_WHITEOUT ? { uid: mount.storedUid(t.cred.fsuid), gid: mount.storedGid(t.cred.fsgid) } : null;
+    this.move(source, b.dir.dentry, b.name, target, (flags & RENAME_EXCHANGE) !== 0, whiteout);
+  }
+
+  // -------------------------------------------------------------------------
+  // Names, for those who know that the change may be made. A filesystem that
+  // keeps its files in others works on them with these, so that cached names,
+  // times and watchers are right there as well.
+  // -------------------------------------------------------------------------
+
+  private enter(dir: DentryNode, name: ByteString, inode: Inode, acl: ReturnType<typeof inheritAcl>): DentryNode {
+    this.setBirth(inode);
+    this.applyAcl(inode, acl);
+    const d = dir.adopt(name, inode);
+    this.touchTimes(dir.inode, true);
+    this.notifier.event(d, IN_CREATE);
+    return d;
+  }
+  addFile(dir: DentryNode, name: ByteString, mode: number, owner: Owner, rdev = 0, acl: ReturnType<typeof inheritAcl> = null): DentryNode {
+    return this.enter(dir, name, dir.inode.create(name, mode, owner, rdev), acl);
+  }
+  addDirectory(dir: DentryNode, name: ByteString, mode: number, owner: Owner, acl: ReturnType<typeof inheritAcl> = null): DentryNode {
+    return this.enter(dir, name, dir.inode.mkdir(name, mode, owner), acl);
+  }
+  addSymlink(dir: DentryNode, name: ByteString, target: ByteString, owner: Owner): DentryNode {
+    return this.enter(dir, name, dir.inode.symlink(name, target, owner), null);
+  }
+  addLink(dir: DentryNode, name: ByteString, inode: Inode): DentryNode {
+    dir.inode.link(name, inode);
+    const d = dir.adopt(name, inode);
+    this.touchTimes(inode, false);
+    this.touchTimes(dir.inode, true);
+    this.notifier.inodeEvent(inode, IN_ATTRIB);
+    this.notifier.event(d, IN_CREATE);
+    return d;
+  }
+
+  /** Take a name away. Directories have to be empty. */
+  remove(victim: DentryNode): void {
+    const { inode, name } = victim;
+    const dir = victim.parent!.inode;
+    const isDirectory = isDir(inode.mode);
+    if (isDirectory) dir.rmdir(name, inode);
+    else dir.unlink(name, inode);
+    this.touchTimes(inode, false);
+    this.touchTimes(dir, true);
+    if (!isDirectory) this.notifier.inodeEvent(inode, IN_ATTRIB);
+    this.notifier.event(victim, isDirectory ? IN_DELETE | IN_ISDIR : IN_DELETE);
+    victim.forget();
+  }
+
+  /**
+   * Give a file another name. `target` is what is called that now: it goes away,
+   * or trades places with `exchange`. With `whiteout` a whiteout of that owner
+   * takes the old name.
+   */
+  move(source: DentryNode, to: DentryNode, name: ByteString, target: DentryNode | null, exchange = false, whiteout: Owner | null = null): void {
+    const from = source.parent!;
+    const old = source.name;
+    from.inode.rename(old, source.inode, to.inode, name, target?.inode ?? null, exchange);
+    if (whiteout) from.inode.create(old, S_IFCHR, whiteout, 0);
     const cookie = this.notifier.newCookie();
-    const inPlace = from_ === to_ ? IN_SAME_DIR : 0;
-    this.notifier.renamed(from_, a.name, to_, b.name, source.inode);
-    this.notifier.nameEvent(from_, a.name, source.inode, IN_MOVED_FROM | inPlace, cookie);
+    const inPlace = from === to ? IN_SAME_DIR : 0;
+    this.notifier.renamed(from, old, to, name, source.inode);
+    this.notifier.nameEvent(from, old, source.inode, IN_MOVED_FROM | inPlace, cookie);
     if (exchange) {
-      target!.moveTo(from_, a.name);
-      source.moveTo(to_, b.name);
+      target!.moveTo(from, old);
+      source.moveTo(to, name);
       this.touchTimes(target!.inode, false);
     } else {
       if (target) {
@@ -633,18 +659,18 @@ export class FileOps {
         target.forget();
         this.notifier.inodeEvent(target.inode, IN_ATTRIB);
       }
-      source.moveTo(to_, b.name);
+      source.moveTo(to, name);
     }
     this.touchTimes(source.inode, false);
-    this.touchTimes(from_.inode, true);
-    if (to_ !== from_) this.touchTimes(to_.inode, true);
-    this.notifier.nameEvent(to_, b.name, source.inode, IN_MOVED_TO | inPlace, cookie);
+    this.touchTimes(from.inode, true);
+    if (to !== from) this.touchTimes(to.inode, true);
+    this.notifier.nameEvent(to, name, source.inode, IN_MOVED_TO | inPlace, cookie);
     this.notifier.moved(source.inode);
     if (exchange) {
       const back = this.notifier.newCookie();
-      this.notifier.renamed(to_, b.name, from_, a.name, target!.inode);
-      this.notifier.nameEvent(to_, b.name, target!.inode, IN_MOVED_FROM | inPlace, back);
-      this.notifier.nameEvent(from_, a.name, target!.inode, IN_MOVED_TO | inPlace, back);
+      this.notifier.renamed(to, name, from, old, target!.inode);
+      this.notifier.nameEvent(to, name, target!.inode, IN_MOVED_FROM | inPlace, back);
+      this.notifier.nameEvent(from, old, target!.inode, IN_MOVED_TO | inPlace, back);
       this.notifier.moved(target!.inode);
     }
   }
@@ -782,6 +808,7 @@ export class FileOps {
     t.cred.domain?.demand(place, FS_TRUNCATE);
     const { mount, dentry } = place;
     const cut = (): number => {
+      inode.willChange(size);
       this.setSize(t, inode, size, mount.ownerOf(inode));
       this.notifier.event(dentry, IN_MODIFY);
       return 0;
@@ -839,11 +866,7 @@ export class FileOps {
     if (name === FILE_CAPS) return showFileCaps(value, place.mount, userns);
     if (name !== ACL_ACCESS && name !== ACL_DEFAULT) return value;
     const { ids } = place.mount;
-    return this.convertAcl(value, (id) => userns.uidFromHost(ids ? ids.seenUid(id) : id), (id) => userns.gidFromHost(ids ? ids.seenGid(id) : id));
-  }
-
-  private convertAcl(value: Uint8Array, uid: (n: number) => number, gid: (n: number) => number): Uint8Array {
-    return formatAcl(parseAcl(value).map((e) => (e.tag === 2 ? { ...e, id: uid(e.id) } : e.tag === 8 ? { ...e, id: gid(e.id) } : e)));
+    return convertAcl(value, (id) => userns.uidFromHost(ids ? ids.seenUid(id) : id), (id) => userns.gidFromHost(ids ? ids.seenGid(id) : id));
   }
 
   setXattr(t: Task, place: Place, name: ByteString, value: Uint8Array, flags: number): void {
@@ -854,7 +877,7 @@ export class FileOps {
       const { userns } = t.cred;
       const { mount } = place;
       const need = (id: number): number => (id < 0 ? fail(EINVAL) : id);
-      value = this.convertAcl(value, (id) => need(mount.storedUid(userns.needUid(id))), (id) => need(mount.storedGid(userns.needGid(id))));
+      value = convertAcl(value, (id) => need(mount.storedUid(userns.needUid(id))), (id) => need(mount.storedGid(userns.needGid(id))));
       const acl = parseAcl(value);
       if (name === ACL_DEFAULT && !isDir(inode.mode)) fail(acl.length > 0 ? EACCES : EINVAL);
       if (acl.length === 0) return this.removeXattr(t, place, name);

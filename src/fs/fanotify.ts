@@ -22,12 +22,11 @@ import type { ByteString } from '../lib/bytes.ts';
 import { StructReader, StructWriter } from '../lib/struct.ts';
 import { AnonFile } from './anon.ts';
 import type { DentryNode } from './dentry.ts';
-import { fileHandle, HANDLE_SIZE, HANDLE_TYPE } from './handle.ts';
 import { PathRef } from './mount.ts';
 import type { MountNamespace, MountNode } from './mount.ts';
 import { FIONREAD } from './pipe.ts';
 import { isDir, isReg, O_CLOEXEC, O_LARGEFILE, O_NONBLOCK, O_RDWR } from './vfs.ts';
-import type { Inode, SuperBlock } from './vfs.ts';
+import type { FileHandle, Inode, SuperBlock } from './vfs.ts';
 
 export const FAN_ACCESS = 0x1;
 export const FAN_MODIFY = 0x2;
@@ -138,11 +137,12 @@ export interface Happening {
 /** Enough to name a file after it is gone. */
 interface FileId {
   readonly fsid: readonly [number, number];
-  readonly ino: number;
-  readonly generation: number;
+  readonly handle: FileHandle;
 }
 const sameFile = (a: FileId | null, b: FileId | null): boolean =>
-  a === b || (a !== null && b !== null && a.ino === b.ino && a.generation === b.generation && a.fsid[0] === b.fsid[0] && a.fsid[1] === b.fsid[1]);
+  a === b ||
+  (a !== null && b !== null && a.fsid[0] === b.fsid[0] && a.fsid[1] === b.fsid[1] && a.handle.type === b.handle.type &&
+    a.handle.bytes.length === b.handle.bytes.length && a.handle.bytes.every((x, i) => x === b.handle.bytes[i]));
 
 const fsids = new WeakMap<SuperBlock, readonly [number, number]>();
 export function fsidOf(sb: SuperBlock): readonly [number, number] {
@@ -150,7 +150,8 @@ export function fsidOf(sb: SuperBlock): readonly [number, number] {
   if (!id) fsids.set(sb, (id = sb.statfs().id));
   return id;
 }
-const idOf = (inode: Inode): FileId => ({ fsid: fsidOf(inode.sb), ino: inode.ino, generation: inode.generation });
+const NO_HANDLE: FileHandle = { type: 0xff, bytes: new Uint8Array(0) };
+const idOf = (inode: Inode): FileId => ({ fsid: fsidOf(inode.sb), handle: inode.handle(true) ?? NO_HANDLE });
 
 interface FanEvent {
   mask: number;
@@ -556,11 +557,11 @@ export class FanotifyGroup extends AnonFile {
   private recordsOf(e: FanEvent, pidfd: number): Uint8Array[] {
     const out: Uint8Array[] = [];
     const file = (type: number, id: FileId | null, fsid: readonly [number, number], name: ByteString | null): void => {
-      const handle = id ? HANDLE_SIZE : 0;
-      const size = Math.ceil((20 + handle + (name === null ? 0 : name.length + 1)) / 4) * 4;
-      const w = new StructWriter(size).u8(type).u8(0).u16(size).u32(fsid[0]).u32(fsid[1]).u32(handle).u32(id ? HANDLE_TYPE : 0xff);
-      if (id) w.raw(fileHandle(id));
-      if (name !== null) w.str(name, size - 20 - handle);
+      const handle = id?.handle ?? NO_HANDLE;
+      const { length } = handle.bytes;
+      const size = Math.ceil((20 + length + (name === null ? 0 : name.length + 1)) / 4) * 4;
+      const w = new StructWriter(size).u8(type).u8(0).u16(size).u32(fsid[0]).u32(fsid[1]).u32(length).u32(handle.type).raw(handle.bytes);
+      if (name !== null) w.str(name, size - 20 - length);
       out.push(w.bytes);
     };
     if (e.error) {
@@ -715,8 +716,9 @@ export class FanotifyGroup extends AnonFile {
         out += `fanotify mnt_ns:${(m.on as MountNamespace).inum} ${rest}\n`;
       } else {
         const inode = m.on as Inode;
-        const handle = [...fileHandle(inode)].map((b) => b.toString(16).padStart(2, '0')).join('');
-        out += `fanotify ino:${hex(inode.ino)} sdev:${hex(inode.sb.dev)} ${rest} fhandle-bytes:${hex(HANDLE_SIZE)} fhandle-type:${HANDLE_TYPE} f_handle:${handle}\n`;
+        const { type, bytes } = inode.handle(true) ?? NO_HANDLE;
+        const handle = [...bytes].map((b) => b.toString(16).padStart(2, '0')).join('');
+        out += `fanotify ino:${hex(inode.ino)} sdev:${hex(inode.sb.dev)} ${rest} fhandle-bytes:${hex(bytes.length)} fhandle-type:${hex(type)} f_handle:${handle}\n`;
       }
     }
     return out;

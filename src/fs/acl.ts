@@ -38,6 +38,11 @@ export function formatAcl(entries: readonly AclEntry[]): Uint8Array {
   return w.bytes;
 }
 
+/** The same list with other ids. */
+export function convertAcl(value: Uint8Array, uid: (n: number) => number, gid: (n: number) => number): Uint8Array {
+  return formatAcl(parseAcl(value).map((e) => (e.tag === USER ? { ...e, id: uid(e.id) } : e.tag === GROUP ? { ...e, id: gid(e.id) } : e)));
+}
+
 /** The rules of acl(5) for a valid list. */
 export function validateAcl(entries: readonly AclEntry[]): void {
   const count = (tag: number): number => entries.filter((e) => e.tag === tag).length;

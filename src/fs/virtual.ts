@@ -14,6 +14,7 @@ import type { DirEmit, FileSystemType, Path, StatFs } from './vfs.ts';
 export abstract class VirtualFs extends SuperBlock {
   readonly kernel: Kernel;
   override volatile = true;
+  override directoryEnd = 0;
   private readonly magic: number;
   private lastIno = 0;
   /** Time stamp of files that never change. */

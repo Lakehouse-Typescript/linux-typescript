@@ -19,12 +19,13 @@ import { IN_ACCESS, IN_CLOSE_NOWRITE, IN_CLOSE_WRITE, IN_MODIFY, IN_UNMOUNT } fr
 import { FileLocks } from './locks.ts';
 import { MountNode, MS_NODEV, PathRef } from './mount.ts';
 import { NsFs } from './nsfs.ts';
+import { OverlayType } from './overlay/fs.ts';
 import { PipeQuota } from './pipe.ts';
 import { RegularFile } from './regular.ts';
 import { MemFs, memoryFile, TmpFsType } from './tmpfs.ts';
 import type { MemInode } from './tmpfs.ts';
-import { makeDev, O_ASYNC, O_PATH, O_RDWR, S_IFBLK, S_IFMT } from './vfs.ts';
-import type { FileSystemType, Inode, Keeper, MountRequest, OpenFile, Path, SuperBlock } from './vfs.ts';
+import { devMajor, devMinor, makeDev, O_ASYNC, O_PATH, O_RDWR, S_IFBLK, S_IFMT } from './vfs.ts';
+import type { FileSystemType, Inode, Keeper, MountRequest, MountSettings, OpenFile, Path, SuperBlock } from './vfs.ts';
 import { walk } from './walk.ts';
 
 /** A program that runs files of a certain form, see the binfmt_misc documentation. */
@@ -48,8 +49,11 @@ export class FileSystems implements Keeper {
   private readonly tops = new Map<SuperBlock, DentryNode>();
   /** Instances on a block device. The same device gives the same instance. */
   private readonly byDevice = new Map<Disk, SuperBlock>();
+  /** All below are taken. */
+  private lowestDev = 1;
   readonly locks: FileLocks;
-  private lastDev = 0;
+  /** Taken device numbers of filesystems without a device. */
+  private readonly devs = new Set<number>();
   /** Descriptions open right now. */
   openFiles = 0;
   /** Requests that io_setup(2) made room for: /proc/sys/fs/aio-nr */
@@ -90,6 +94,7 @@ export class FileSystems implements Keeper {
     this.shmFs.keeper = this;
     this.register(new TmpFsType(kernel));
     this.register(new TmpFsType(kernel, 'ramfs'));
+    this.register(new OverlayType(kernel));
     for (const name of ['ext4', 'ext3', 'ext2'] as const) this.register(ext4FileSystem(kernel, name));
     kernel.phys.reclaim = () => this.reclaim();
     this.planWriteback();
@@ -100,7 +105,15 @@ export class FileSystems implements Keeper {
   }
   /** Device number for a filesystem without a device. */
   newDev(): number {
-    return makeDev(0, ++this.lastDev);
+    let n = this.lowestDev;
+    while (this.devs.has(n)) n++;
+    this.devs.add(n);
+    this.lowestDev = n + 1;
+    return makeDev(0, n);
+  }
+  freeDev(dev: number): void {
+    const n = devMinor(dev);
+    if (devMajor(dev) === 0 && this.devs.delete(n)) this.lowestDev = Math.min(this.lowestDev, n);
   }
 
   // -------------------------------------------------------------------------
@@ -128,18 +141,28 @@ export class FileSystems implements Keeper {
   }
 
   /** Make or find the instance that mount(2) asks for. */
-  open(t: Task, typeName: string, source: ByteString | null, options: ByteString, readOnly: boolean): SuperBlock {
+  open(t: Task, typeName: string, source: ByteString | null, options: ByteString, readOnly: boolean, settings: MountSettings | null = null): SuperBlock {
     const type = this.types.get(typeName.split('.')[0]!) ?? fail(ENODEV);
     const { userns } = t.cred;
     if (userns !== this.kernel.initUserns && !type.userMountable) fail(EPERM);
     // Without storage it is only a name for the list of mounts.
     if (source === null) source = type.nodev ? '' : fail(EINVAL);
     let device: Disk | null = null;
+    if (!settings && type.configure) {
+      settings = type.configure((text) => this.kernel.log(3, `${type.name}: ${text}`));
+      try {
+        settings.parse(t, options);
+      } catch (e) {
+        settings.dispose();
+        throw e;
+      }
+    }
     const request: MountRequest = {
       task: t,
       source,
       readOnly,
       options,
+      settings,
       blockDevice: (path) => (device = this.blockDevice(t, path)),
     };
     if (!type.nodev) {
@@ -236,6 +259,7 @@ export class FileSystems implements Keeper {
     }
     sb.shutdown();
     this.instances.delete(sb);
+    this.freeDev(sb.dev);
     for (const [d, s] of this.byDevice) {
       if (s !== sb) continue;
       this.byDevice.delete(d);

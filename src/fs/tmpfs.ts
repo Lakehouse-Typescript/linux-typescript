@@ -5,12 +5,14 @@ import {
 } from '../kernel/errno.ts';
 import type { KernelServices } from '../kernel/services.ts';
 import type { ByteString } from '../lib/bytes.ts';
+import { StructReader, StructWriter } from '../lib/struct.ts';
+import { ACL_ACCESS, ACL_DEFAULT } from './acl.ts';
 import { PageCache } from './pagecache.ts';
 import {
   dirType, FS_APPEND_FL, FS_IMMUTABLE_FL, FS_NOATIME_FL, FS_NODUMP_FL, Inode, isDir, isReg, S_IFDIR, S_IFLNK, S_IFREG,
   SuperBlock, XATTR_CREATE, XATTR_REPLACE,
 } from './vfs.ts';
-import type { AttrChange, DirEmit, FileSystemType, MountRequest, Owner, StatFs } from './vfs.ts';
+import type { AttrChange, DirEmit, FileHandle, FileSystemType, MountRequest, Owner, StatFs } from './vfs.ts';
 
 export const FALLOC_FL_KEEP_SIZE = 1;
 export const FALLOC_FL_PUNCH_HOLE = 2;
@@ -28,6 +30,8 @@ export const F_SEAL_EXEC = 32;
 
 /** What one directory entry adds to the size of its directory. */
 const ENTRY_SIZE = 20;
+/** Above all positions that a directory can use up. */
+const NEWEST = 2 ** 48;
 
 export class MemInode extends Inode {
   declare readonly sb: MemFs;
@@ -40,6 +44,8 @@ export class MemInode extends Inode {
   private xattrBytes = 0;
   /** F_ADD_SEALS. Files that cannot be sealed carry F_SEAL_SEAL from the start. */
   seals = F_SEAL_SEAL;
+  /** Pages from fallocate(2) that count as holes until something is written to them. */
+  private readonly blank = new Set<number>();
   /** Pages charged to the filesystem. */
   private charged = 0;
 
@@ -51,6 +57,7 @@ export class MemInode extends Inode {
     const now = sb.kernel.realtime();
     this.atime = this.mtime = this.ctime = this.btime = now;
     this.generation = sb.kernel.random(4).reduce((n, b) => n * 256 + b, 0);
+    sb.enlist(this);
     if (isDir(mode)) {
       this.names = new Map();
       this.nlink = 2;
@@ -58,6 +65,10 @@ export class MemInode extends Inode {
     } else if (isReg(mode)) {
       this.pages = new PageCache(sb.kernel.phys, this, true);
     }
+  }
+
+  override handle(): FileHandle {
+    return { type: 1, bytes: new StructWriter(12).u32(this.generation).u64(this.ino).bytes };
   }
 
   // ---- names
@@ -122,8 +133,10 @@ export class MemInode extends Inode {
     const moving = source as MemInode;
     if (exchange && replaced) {
       const other = replaced as MemInode;
-      this.dir().get(name)!.inode = other;
-      to.dir().get(newName)!.inode = moving;
+      this.take(name);
+      to.take(newName);
+      this.put(name, other);
+      to.put(newName, moving);
       if (to !== this) {
         for (const [d, by] of [[moving, 1], [other, -1]] as const) {
           if (!isDir(d.mode)) continue;
@@ -153,10 +166,12 @@ export class MemInode extends Inode {
     f.nlink = 0;
     return f;
   }
+  /** The newest name comes first, so that a program which adds names while it reads them gets to an end. */
   override iterate(cookie: number, emit: DirEmit): void {
-    for (const [name, e] of this.dir()) {
-      if (e.cookie < cookie) continue;
-      if (!emit(name, e.inode.ino, dirType(e.inode.mode), e.cookie + 1)) return;
+    for (const [name, e] of [...this.dir()].reverse()) {
+      const at = NEWEST - e.cookie;
+      if (at < cookie) continue;
+      if (!emit(name, e.inode.ino, dirType(e.inode.mode), at + 1)) return;
     }
   }
   *entries(): Generator<[ByteString, Inode]> {
@@ -175,6 +190,7 @@ export class MemInode extends Inode {
     let more = 0;
     for (let i = Math.floor(offset / PAGE_SIZE); i <= Math.floor((offset + length - 1) / PAGE_SIZE); i++) {
       if (pages.peek(i) === undefined) more++;
+      if (this.blank.size > 0) this.blank.delete(i);
     }
     this.recount();
     if (more > 0) this.sb.claimPages(more);
@@ -224,15 +240,27 @@ export class MemInode extends Inode {
     this.recount();
     this.sb.claimPages(more);
     this.sb.usedPages -= more;
-    for (let i = Math.floor(offset / PAGE_SIZE); i < Math.ceil(end / PAGE_SIZE); i++) pages.fresh(i);
+    for (let i = Math.floor(offset / PAGE_SIZE); i < Math.ceil(end / PAGE_SIZE); i++) {
+      if (pages.peek(i) === undefined) this.blank.add(i);
+      pages.fresh(i);
+    }
     if (!(mode & FALLOC_FL_KEEP_SIZE) && end > this.size) this.size = end;
     this.recount();
+  }
+  private isHole(pages: PageCache, index: number): boolean {
+    const frame = pages.peek(index);
+    if (frame === undefined) return true;
+    if (!this.blank.has(index)) return false;
+    // A mapping could have written to it.
+    if (pages.phys.page(frame).every((b) => b === 0)) return true;
+    this.blank.delete(index);
+    return false;
   }
   override seekHole(offset: number, hole: boolean): number {
     const pages = this.pages!;
     const end = Math.ceil(this.size / PAGE_SIZE);
     for (let i = Math.floor(offset / PAGE_SIZE); i < end; i++) {
-      if ((pages.peek(i) === undefined) === hole) return Math.max(offset, i * PAGE_SIZE);
+      if (this.isHole(pages, i) === hole) return Math.max(offset, i * PAGE_SIZE);
     }
     return hole ? this.size : -1;
   }
@@ -261,7 +289,9 @@ export class MemInode extends Inode {
     this.xattrs!.delete(name);
   }
   override listXattr(): ByteString[] {
-    return this.xattrs ? [...this.xattrs.keys()] : [];
+    if (!this.xattrs) return [];
+    const acls = [ACL_ACCESS, ACL_DEFAULT].filter((n) => this.xattrs!.has(n));
+    return [...acls, ...[...this.xattrs.keys()].filter((n) => !acls.includes(n)).sort().reverse()];
   }
   override setFlags(flags: number): void {
     const known = FS_APPEND_FL | FS_IMMUTABLE_FL | FS_NODUMP_FL | FS_NOATIME_FL;
@@ -290,6 +320,7 @@ export class MemFs extends SuperBlock {
   readonly kernel: KernelServices;
   declare root: MemInode;
   private lastIno = 0;
+  private readonly inodes = new Map<number, MemInode>();
   usedPages = 0;
   usedInodes = 0;
   maxPages: number;
@@ -319,6 +350,9 @@ export class MemFs extends SuperBlock {
   nextIno(): number {
     return ++this.lastIno;
   }
+  enlist(inode: MemInode): void {
+    this.inodes.set(inode.ino, inode);
+  }
   claimInode(): void {
     if (this.maxInodes > 0 && this.usedInodes >= this.maxInodes) fail(ENOSPC);
     this.usedInodes++;
@@ -331,19 +365,18 @@ export class MemFs extends SuperBlock {
   override release(inode: Inode): void {
     if (inode.nlink > 0) return;
     this.usedInodes--;
+    this.inodes.delete(inode.ino);
     (inode as MemInode).dispose();
   }
   override findInode(ino: number): Inode | null {
-    const look = (dir: MemInode): Inode | null => {
-      if (dir.ino === ino) return dir;
-      for (const [, i] of dir.entries()) {
-        if (i.ino === ino) return i;
-        const below = isDir(i.mode) && i instanceof MemInode ? look(i) : null;
-        if (below) return below;
-      }
-      return null;
-    };
-    return look(this.root as MemInode);
+    return this.inodes.get(ino) ?? null;
+  }
+  override fromHandle(handle: FileHandle): Inode | null {
+    if (handle.type !== 1 || handle.bytes.length !== 12) return null;
+    const r = new StructReader(handle.bytes);
+    const generation = r.u32();
+    const inode = this.findInode(r.u64());
+    return inode?.generation === generation ? inode : null;
   }
   override statfs(): StatFs {
     const blocks = this.maxPages;

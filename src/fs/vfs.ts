@@ -15,6 +15,7 @@ import type { IoBuf } from '../kernel/iobuf.ts';
 import { NO_QUEUES, POLLIN, POLLOUT, POLLRDNORM, POLLWRNORM } from '../kernel/wait.ts';
 import type { Blocking, Maybe, WaitQueue } from '../kernel/wait.ts';
 import type { ByteString } from '../lib/bytes.ts';
+import { StructReader, StructWriter } from '../lib/struct.ts';
 import type { PageCache } from './pagecache.ts';
 
 // File types and mode bits, see inode(7).
@@ -104,32 +105,42 @@ export interface StoredExtent {
   flags: number;
 }
 
+/** What a filesystem that keeps its files in others computes instead of storing it. */
+export interface Inode {
+  /** Type and permission bits. */
+  mode: number;
+  /** Host ids, see UserNamespace. */
+  uid: number;
+  gid: number;
+  nlink: number;
+  /** For device files. */
+  rdev: number;
+  /** Bytes. */
+  size: number;
+  /** Storage in use, in units of 512 bytes. */
+  blocks: number;
+  /** Nanoseconds since 1970. */
+  atime: bigint;
+  mtime: bigint;
+  ctime: bigint;
+  btime: bigint;
+  /** FS_*_FL. */
+  attributes: number;
+  generation: number;
+  /** Cached content of a regular file. */
+  pages: PageCache | null;
+}
+
+/** What name_to_handle_at(2) calls a file by, whatever its names are. */
+export interface FileHandle {
+  type: number;
+  bytes: Uint8Array;
+}
+
 /** A file, directory, device, ... independent of its names. */
 export abstract class Inode {
   readonly sb: SuperBlock;
   readonly ino: number;
-  /** Type and permission bits. */
-  mode: number;
-  /** Host ids, see UserNamespace. */
-  uid = 0;
-  gid = 0;
-  nlink = 1;
-  /** For device files. */
-  rdev = 0;
-  /** Bytes. */
-  size = 0;
-  /** Storage in use, in units of 512 bytes. */
-  blocks = 0;
-  /** Nanoseconds since 1970. */
-  atime = 0n;
-  mtime = 0n;
-  ctime = 0n;
-  btime = 0n;
-  /** FS_*_FL. */
-  attributes = 0;
-  generation = 0;
-  /** Cached content of a regular file. */
-  pages: PageCache | null = null;
   /** Open files that refer to it. */
   opens = 0;
   /** State that common code attaches: file locks, watches, a bound socket, a FIFO's pipe. */
@@ -144,6 +155,29 @@ export abstract class Inode {
     this.sb = sb;
     this.ino = ino;
     this.mode = mode;
+    this.uid = 0;
+    this.gid = 0;
+    this.nlink = 1;
+    this.rdev = 0;
+    this.size = 0;
+    this.blocks = 0;
+    this.atime = this.mtime = this.ctime = this.btime = 0n;
+    this.attributes = 0;
+    this.generation = 0;
+    this.pages = null;
+  }
+
+  /** st_dev */
+  get dev(): number {
+    return this.sb.dev;
+  }
+  /**
+   * A name for this file that lasts, or null. With `onlyToCompare` it need not
+   * lead back to the file.
+   */
+  handle(onlyToCompare = false): FileHandle | null {
+    if (this.sb.volatile) return null;
+    return { type: 1, bytes: new StructWriter(8).u32(this.ino).u32(this.generation).bytes };
   }
 
   /** Someone in memory uses this inode: a cached name, an open file, a mapping. */
@@ -158,6 +192,14 @@ export abstract class Inode {
   }
   get pinned(): boolean {
     return this.pins > 0;
+  }
+  /** The file of another filesystem that this one shows. Who watches that hears about its use here as well. */
+  get behind(): Path | null {
+    return null;
+  }
+  /** It has no name any more. */
+  get removed(): boolean {
+    return this.nlink === 0 || (isDir(this.mode) && this.nlink < 2);
   }
 
   // ---- names in a directory. Names never contain '/' and are not '.' or '..'.
@@ -280,6 +322,11 @@ export abstract class Inode {
   seekHole(offset: number, hole: boolean): number {
     return hole ? this.size : offset;
   }
+  /**
+   * Somebody with the right to do so is about to change the content. The first
+   * `keep` bytes still matter, the rest will be cut off.
+   */
+  willChange(keep: number): void {}
   /** Return once attributes and content written so far are on stable storage. Dirty pages were passed to writePage before. */
   sync(dataOnly: boolean): void {}
 
@@ -362,6 +409,12 @@ export abstract class SuperBlock {
   userns: UserNamespace | null = null;
   /** Names can come and go by themselves (/proc). The name cache then asks `revalidate`. */
   volatile = false;
+  /** What SEEK_END means in a directory, or null where that makes no sense. */
+  directoryEnd: number | null = null;
+  /** Can hold the character devices 0:0 that overlays use to hide names. */
+  storesWhiteouts = true;
+  /** How many filesystems lie on top of each other here. */
+  depth = 0;
   /** How often this instance is mounted. */
   mounts = 0;
   /** Set by the registry when it takes the filesystem in. */
@@ -379,9 +432,16 @@ export abstract class SuperBlock {
   revalidate(dir: Inode, name: ByteString, inode: Inode): boolean {
     return true;
   }
-  /** The file with this number, for open_by_handle_at(2). */
+  /** The file with this number. */
   findInode(ino: number): Inode | null {
     return null;
+  }
+  /** The file with this handle, for open_by_handle_at(2). */
+  fromHandle(handle: FileHandle): Inode | null {
+    if (handle.type !== 1 || handle.bytes.length !== 8) return null;
+    const r = new StructReader(handle.bytes);
+    const inode = this.findInode(r.u32());
+    return inode && inode.generation === r.u32() ? inode : null;
   }
   /** Path of the directory that `task` gets as the top when it mounts this. */
   rootFor(task: TaskContext): ByteString {
@@ -409,8 +469,28 @@ export interface MountRequest {
   readOnly: boolean;
   /** Filesystem specific options, comma separated. */
   options: ByteString;
+  /** The same for types with `configure`. */
+  settings: MountSettings | null;
   /** Resolve a path to a block device. Fails with ENOENT, ENOTBLK, ... */
   blockDevice(path: ByteString): import('./block.ts').BlockDevice;
+}
+
+/** One setting from fsconfig(2). */
+export interface MountSetting {
+  key: ByteString;
+  kind: 'flag' | 'string' | 'path' | 'file';
+  value: ByteString;
+  /** For kind 'file'. */
+  place: Path | null;
+}
+
+/** Collects what a new filesystem is made of, for types that take more than text. */
+export interface MountSettings {
+  /** All options of mount(2). */
+  parse(task: TaskContext, options: ByteString): void;
+  set(task: TaskContext, setting: MountSetting): void;
+  /** Let go of all files that it holds. A mount does so itself. */
+  dispose(): void;
 }
 
 export interface FileSystemType {
@@ -421,6 +501,8 @@ export interface FileSystemType {
   readonly userMountable: boolean;
   /** Its mounts can be ID-mapped, see mount_setattr(2). */
   readonly idMappable?: boolean;
+  /** `complain` tells the caller what is wrong with a setting. */
+  configure?(complain: (text: string) => void): MountSettings;
   mount(request: MountRequest): SuperBlock;
 }
 

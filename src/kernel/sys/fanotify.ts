@@ -6,7 +6,6 @@ import {
   PATH_EVENTS, QUESTIONS,
 } from '../../fs/fanotify.ts';
 import type { MarkKind, MarkTarget } from '../../fs/fanotify.ts';
-import { hasHandles } from '../../fs/handle.ts';
 import type { MountNode } from '../../fs/mount.ts';
 import { NsInode } from '../../fs/nsfs.ts';
 import {
@@ -122,7 +121,7 @@ function mark(t: Task, fd: number, flags: number, mask: number, dirfd: number, p
   const onDir = isDir(inode.mode);
   if (questions && inode.sb.type.name === 'proc') fail(EINVAL);
   if (questions & FAN_PRE_ACCESS && !PROVIDABLE.has(inode.sb.type.name)) fail(EOPNOTSUPP);
-  if (g.byHandle && kind !== 'inode' && !hasHandles(inode)) fail(EOPNOTSUPP);
+  if (g.byHandle && kind !== 'inode' && !inode.handle(true)) fail(EOPNOTSUPP);
   let on: MarkTarget = inode;
   if (kind !== 'inode') {
     if (kind === 'namespace') on = inode instanceof NsInode && inode.target.kind === 'mnt' ? inode.target.ns : fail(EINVAL);

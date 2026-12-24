@@ -269,13 +269,20 @@ export class DirectoryFile extends OpenFile {
   }
   override seek(_task: TaskContext, offset: number, whence: number): number {
     if (whence === SEEK_CUR) offset += this.pos;
-    else if (whence === SEEK_END) offset += 2 ** 53 - 1;
+    else if (whence === SEEK_END) offset += this.end ?? fail(EINVAL);
     else if (whence !== SEEK_SET) fail(EINVAL);
     if (offset < 0) fail(EINVAL);
     return (this.pos = Math.min(offset, 2 ** 53 - 1));
   }
+  protected get end(): number | null {
+    return this.inode.sb.directoryEnd;
+  }
   /** Entries from the current position on. Positions 0 and 1 are '.' and '..'. */
   list(parentIno: number, emit: EntryEmit): void {
+    this.each(this.inode.ino, parentIno, emit, (give) => this.inode.iterate(this.pos, give));
+  }
+  /** Give '.' and '..', then let `rest` go on from the current position. */
+  protected each(ino: number, parentIno: number, emit: EntryEmit, rest: (give: EntryEmit) => void): void {
     let open = true;
     const give: EntryEmit = (name, ino, type, next) => {
       if (!open) return false;
@@ -284,9 +291,9 @@ export class DirectoryFile extends OpenFile {
       return open;
     };
     if (this.path && (this.path.dentry as { gone?: boolean }).gone) return;
-    if (this.pos === 0) give('.', this.inode.ino, 4, 1);
+    if (this.pos === 0) give('.', ino, 4, 1);
     if (open && this.pos === 1) give('..', parentIno, 4, 2);
-    if (open) this.inode.iterate(this.pos, give);
+    if (open) rest(give);
   }
   override sync(dataOnly: boolean): void {
     this.inode.sync(dataOnly);

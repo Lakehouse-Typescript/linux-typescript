@@ -42,6 +42,9 @@ export const IN_ALL_EVENTS = 0xfff;
 export const IN_SAME_DIR = 0x100000;
 /** The low bits of an event mean the same in inotify(7) and fanotify(7), which knows one more: a program was started. */
 const SHARED_EVENTS = 0x1fff;
+const IN_CLOSE = IN_CLOSE_WRITE | IN_CLOSE_NOWRITE;
+/** What somebody did with a file, whatever its name is. */
+const USE_EVENTS = IN_ACCESS | IN_MODIFY | IN_ATTRIB | IN_OPEN | IN_CLOSE;
 
 /** Who gets the events of a watch. */
 interface Listener {
@@ -95,6 +98,16 @@ export class Notifier {
    */
   event(d: Named, mask: number, mount: MountNode | null = null): void {
     if (this.total === 0) return;
+    const behind = mask & USE_EVENTS ? d.inode.behind : null;
+    if (behind) {
+      const last = (mask & IN_CLOSE) !== 0;
+      if (last) this.report(d, mask, mount);
+      this.event(behind.dentry as DentryNode, mask, behind.mount as MountNode);
+      if (last) return;
+    }
+    this.report(d, mask, mount);
+  }
+  private report(d: Named, mask: number, mount: MountNode | null): void {
     if (this.marks.count > 0) {
       this.marks.happened({
         mask: mask & SHARED_EVENTS, inode: d.inode, dir: d.parent?.inode ?? null, name: d.name, path: mount && { mount, dentry: d as DentryNode },
@@ -130,7 +143,7 @@ export class Notifier {
   }
   /** Only watchers hold on to this file. */
   unused(inode: Inode): void {
-    if (inode.nlink === 0 || (isDir(inode.mode) && inode.nlink < 2)) {
+    if (inode.removed) {
       if (inode.departed) return;
       inode.departed = true;
       this.toMarks(FAN_DELETE_SELF, inode, null, '');
