@@ -125,6 +125,12 @@ export class Xattrs {
     return extra > 0 && start + 8 <= this.inode.raw.length ? start : -1;
   }
 
+  /** Position in the inode record, if any attributes are kept there. */
+  get startInRecord(): number | null {
+    const start = this.bodyStart;
+    return start >= 0 && this.inode.view.getUint32(start, true) === XATTR_MAGIC ? start : null;
+  }
+
   private decode(area: Uint8Array, start: number, base: number): Attribute[] {
     const fs = this.inode.fs;
     const bad = (what: string): never => fs.corrupt(`inode ${this.inode.ino}: ${what} in extended attributes`, this.inode);

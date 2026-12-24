@@ -178,7 +178,7 @@ export class Process {
   /** autogroup and similar knobs of /proc/PID that only store a value */
   readonly notes = new Map<string, string>();
   /** Bytes, for /proc/PID/io. */
-  readonly io = { readChars: 0, writeChars: 0, readCalls: 0, writeCalls: 0, readBytes: 0, writeBytes: 0 };
+  readonly io = { readChars: 0, writeChars: 0, readCalls: 0, writeCalls: 0, readBytes: 0, writeBytes: 0, cancelledWriteBytes: 0 };
   coreDumping = false;
 
   constructor(kernel: Kernel, pid: Pid, parent: Process | null, group: Pid, session: Pid, limits: Limit[], exitSignal: number) {

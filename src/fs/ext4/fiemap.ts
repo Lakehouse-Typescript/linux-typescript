@@ -27,6 +27,16 @@ function waiting(inode: Ext4Inode): Ranges {
   return out;
 }
 
+/** Where the extended attributes are. Only the first place counts: the inode record, else the extra block. */
+export function attributeExtentsOf(inode: Ext4Inode, startInRecord: number | null): StoredExtent[] {
+  const { fs, xattrBlock, raw } = inode;
+  if (startInRecord !== null) {
+    const { nr, at } = fs.place(inode.ino);
+    return [{ logical: 0, physical: nr * fs.geo.blockSize + at + startInRecord, length: raw.length - startInRecord, flags: LAST | NOT_ALIGNED | INLINE }];
+  }
+  return xattrBlock === 0 ? [] : [{ logical: 0, physical: xattrBlock * fs.geo.blockSize, length: fs.geo.blockSize, flags: LAST }];
+}
+
 /**
  * The first `most` extents in [from, to), in bytes. As on Linux they are cut
  * to whole blocks of that range, and the last one of the range is marked as

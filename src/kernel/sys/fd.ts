@@ -336,8 +336,8 @@ function mapExtents(t: Task, f: OpenFile, arg: number): number {
     fail(EBADR);
   }
   if (flags & FIEMAP_SYNC) f.sync(true);
-  const found = flags & FIEMAP_XATTR ? [] : inode.extents(start, start + length, room === 0 ? Infinity : room);
-  t.mem.writeU32(arg + 16, flags & ~FIEMAP_CACHE);
+  const found = flags & FIEMAP_XATTR ? (start === 0 ? (inode.attributeExtents?.() ?? []) : []) : inode.extents(start, start + length, room === 0 ? Infinity : room);
+  t.mem.writeU32(arg + 16, flags & ~(FIEMAP_CACHE | FIEMAP_XATTR));
   t.mem.writeU32(arg + 20, found.length);
   if (room > 0) {
     const w = new StructWriter(found.length * 56);

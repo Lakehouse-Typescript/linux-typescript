@@ -12,7 +12,7 @@ import { convertMap } from './convert.ts';
 import type { Directory } from './directory.ts';
 import { ExtentTree, LOGICAL_LIMIT } from './extents.ts';
 import type { BlockMap, MapRun } from './extents.ts';
-import { extentsOf } from './fiemap.ts';
+import { attributeExtentsOf, extentsOf } from './fiemap.ts';
 import type { Ext4Super } from './filesystem.ts';
 import type { Window, WindowOwner } from './groups.ts';
 import { IndirectMap } from './indirect.ts';
@@ -894,6 +894,9 @@ export class Ext4Inode extends Inode implements WindowOwner {
   override extents(from: number, to: number, most = Infinity): StoredExtent[] {
     return extentsOf(this, from, to, most);
   }
+  override attributeExtents(): StoredExtent[] {
+    return attributeExtentsOf(this, this.xattrs.startInRecord);
+  }
 
   override sync(dataOnly: boolean): void {
     this.fs.syncInode(this, dataOnly);
@@ -968,7 +971,7 @@ export class Ext4Inode extends Inode implements WindowOwner {
     return (this.fs.geo.roCompat & RO_COMPAT.PROJECT) !== 0 && this.has(INO.project);
   }
   /** Nobody counts what a project uses: images with quota files are never written to. */
-  setProject(project: number): void {
+  override setProject(project: number): void {
     this.fs.mustBeWritable();
     if (!this.keepsProject) fail(EOPNOTSUPP);
     this.fs.atomic(() => {

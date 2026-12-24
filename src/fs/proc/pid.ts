@@ -717,7 +717,7 @@ function schedText(who: Subject): string {
 }
 
 const io = (p: Process): string =>
-  `rchar: ${p.io.readChars}\nwchar: ${p.io.writeChars}\nsyscr: ${p.io.readCalls}\nsyscw: ${p.io.writeCalls}\nread_bytes: ${p.io.readBytes}\nwrite_bytes: ${p.io.writeBytes}\ncancelled_write_bytes: 0\n`;
+  `rchar: ${p.io.readChars}\nwchar: ${p.io.writeChars}\nsyscr: ${p.io.readCalls}\nsyscw: ${p.io.writeCalls}\nread_bytes: ${p.io.readBytes}\nwrite_bytes: ${p.io.writeBytes}\ncancelled_write_bytes: ${p.io.cancelledWriteBytes}\n`;
 
 // ---------------------------------------------------------------------------
 // The directory

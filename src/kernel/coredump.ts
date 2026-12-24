@@ -1,5 +1,6 @@
 /** The file that remains of a crashed program, see core(5) and elf(5). */
 import { PAGE_SIZE } from '../cpu/layout.ts';
+import { ownerOfFile } from '../fs/mount.ts';
 import { isReg, O_CREAT, O_LARGEFILE, O_NOFOLLOW, O_NONBLOCK, O_WRONLY } from '../fs/vfs.ts';
 import { pathString } from '../fs/walk.ts';
 import type { Place } from '../fs/walk.ts';
@@ -117,8 +118,8 @@ export function writeCore(t: Task, info: SigInfo): boolean {
     if (isBlocking(file)) return false;
     try {
       const { inode } = file;
-      if (!isReg(inode.mode) || inode.nlink !== 1 || inode.uid !== t.cred.fsuid || (inode.mode & 0o777) !== 0o600) return false;
-      if (inode.size > 0) kernel.files.truncate(t, file.path as Place, 0);
+      if (!isReg(inode.mode) || inode.nlink !== 1 || ownerOfFile(file).uid !== t.cred.fsuid || (inode.mode & 0o777) !== 0o600) return false;
+      if (inode.size > 0) kernel.files.setSize(t, inode, 0, ownerOfFile(file));
       let at = 0;
       const put = (data: Uint8Array): void => {
         const room = Math.min(data.length, limit - at);
@@ -164,7 +165,7 @@ export function writeCore(t: Task, info: SigInfo): boolean {
         }
       }
       const end = Math.min(next, limit);
-      if (inode.size < end) kernel.files.truncate(t, file.path as Place, end);
+      if (inode.size < end) kernel.files.setSize(t, inode, end, ownerOfFile(file));
       kernel.log(6, `core file ${path} written for ${t.comm}[${t.pid}]`);
       return true;
     } finally {

@@ -242,6 +242,9 @@ export abstract class Inode {
   get project(): number {
     return 0;
   }
+  setProject(project: number): void {
+    fail(EOPNOTSUPP);
+  }
   /** chattr(1). */
   setFlags(flags: number): void {
     fail(ENOTTY);
@@ -262,6 +265,8 @@ export abstract class Inode {
    * extents that touch [from, to), and not more than `most`.
    */
   extents?(from: number, to: number, most?: number): StoredExtent[];
+  /** The same for its extended attributes. */
+  attributeExtents?(): StoredExtent[];
   /** Change the length. Cached pages beyond the new end are gone already. Sets `size`. */
   resize(size: number): void {
     this.size = size;

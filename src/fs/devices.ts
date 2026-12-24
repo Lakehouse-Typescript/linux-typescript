@@ -520,7 +520,9 @@ export class Disk implements BlockDevice {
     // The disk counts it as well.
     if (this.whole) return;
     const { cgroups, scheduler } = this.kernel;
-    (scheduler.current?.cgroup ?? cgroups.root).transfer(this.dev, kind, bytes);
+    const task = scheduler.current;
+    if (kind === 'r' && task) task.process.io.readBytes += bytes;
+    (task?.cgroup ?? cgroups.root).transfer(this.dev, kind, bytes);
   }
   read(offset: number, dst: Uint8Array): void {
     this.count('r', dst.length);

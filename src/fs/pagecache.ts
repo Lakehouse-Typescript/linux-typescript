@@ -76,7 +76,9 @@ export class PageCache {
   }
 
   markDirty(index: number): void {
-    if (!this.permanent) this.dirtyPages.add(index);
+    if (this.permanent || this.dirtyPages.has(index)) return;
+    this.dirtyPages.add(index);
+    this.phys.onDirty?.(1);
   }
   isDirty(index: number): boolean {
     return this.dirtyPages.has(index);
@@ -100,7 +102,7 @@ export class PageCache {
     const forget = (index: number, frame: number): void => {
       for (const u of this.users) u.unmapPage(index, false);
       this.remove(index);
-      this.dirtyPages.delete(index);
+      if (this.dirtyPages.delete(index)) this.phys.onDirty?.(-1);
       this.phys.put(frame);
     };
     if (to - from < this.frames.size) {

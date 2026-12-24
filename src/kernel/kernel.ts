@@ -5,6 +5,7 @@ import {
   EXIT_FUEL,
   EXIT_ILLEGAL,
   EXIT_STEP,
+  PAGE_SIZE,
   STATE_FAULT_ADDR,
   STATE_FUEL,
 } from '../cpu/layout.ts';
@@ -154,6 +155,12 @@ export class Kernel implements KernelServices, Machine, CpuHost {
     this.cpu = createCpu(this.phys.memory, this, { interpretOnly: options.interpretOnly });
     this.phys.onFree = this.phys.onWrite = (frame) => {
       if (this.cpu.codeFrames[frame] !== 0) this.cpu.dropCode(frame);
+    };
+    this.phys.onDirty = (pages) => {
+      const io = this.scheduler.current?.process.io;
+      if (!io) return;
+      if (pages > 0) io.writeBytes += pages * PAGE_SIZE;
+      else io.cancelledWriteBytes -= pages * PAGE_SIZE;
     };
     this.idleSince = this.now();
     const sample = (): void => {

@@ -46,10 +46,10 @@ export function changeAttributes(t: Task, place: Place, want: FileAttributes): v
   if (want.extentSize === 0) flags &= ~(EXTENT_SIZE | EXTENT_SIZE_INHERIT);
   if (want.copyExtentSize === 0) flags &= ~COPY_EXTENT_SIZE;
   const foreign = (flags & ~COMMON_WIDE) !== 0 || want.extentSize !== 0 || want.copyExtentSize !== 0;
-  if (foreign && !inode.sb.ignoresAttributes) fail(EOPNOTSUPP);
-  if (want.project !== inode.project) fail(EOPNOTSUPP);
+  if ((foreign || want.project !== inode.project) && !inode.sb.ignoresAttributes) fail(EOPNOTSUPP);
   const next = COMMON.reduce((n, [chattr, wide]) => (flags & wide ? n | chattr : n & ~chattr), inode.attributes);
   t.kernel.files.setFlags(t, place, next);
+  if (want.project !== inode.project) inode.setProject(want.project);
 }
 
 function target(t: Task, dirfd: number, path: number, flags: number): { inode: Inode; place: Place | null } {

@@ -2,7 +2,7 @@
 import { PAGE_SIZE } from '../../cpu/layout.ts';
 import { IN_MODIFY } from '../../fs/inotify.ts';
 import { PipeFile } from '../../fs/pipe.ts';
-import { DirectoryFile } from '../../fs/regular.ts';
+import { DirectoryFile, Limited } from '../../fs/regular.ts';
 import { FALLOC_FL_COLLAPSE_RANGE, FALLOC_FL_INSERT_RANGE, FALLOC_FL_KEEP_SIZE, FALLOC_FL_PUNCH_HOLE, FALLOC_FL_UNSHARE_RANGE, FALLOC_FL_ZERO_RANGE } from '../../fs/tmpfs.ts';
 import {
   isDir, isReg, O_APPEND, O_DSYNC, O_PATH, O_SYNC, S_IFBLK, S_IFIFO, S_IFMT, SEEK_HOLE,
@@ -120,14 +120,31 @@ function vectored(t: Task, fd: number, vecs: number, count: number, at: number |
   return transfer(t, f, new UserBuf(t.mem, readVecs(t.mem, vecs, count)), at, flags, write);
 }
 
+/** RWF_NOWAIT: only what is in memory already, see preadv2(2). */
+function readyPart(f: OpenFile, buf: UserBuf, at: number): IoBuf {
+  const { inode } = f;
+  if (isDir(inode.mode)) fail(EOPNOTSUPP);
+  if (!isReg(inode.mode)) return buf;
+  const { pages } = inode;
+  if (!pages || pages.permanent) return fail(EOPNOTSUPP);
+  const end = Math.min(inode.size, at + buf.left);
+  if (at >= end) return buf;
+  let ready = Math.floor(at / PAGE_SIZE);
+  while (ready * PAGE_SIZE < end && pages.peek(ready) !== undefined) ready++;
+  const n = Math.min(end, ready * PAGE_SIZE) - at;
+  return n <= 0 ? fail(EAGAIN) : new Limited(buf, n);
+}
+
 /** Read or write with RWF_* flags. */
 export function transfer(t: Task, f: OpenFile, buf: UserBuf, at: number | null, flags: number, write: boolean): Maybe<number> {
   if (flags & ~RWF_ALL) fail(EOPNOTSUPP);
   const noWait = (flags & RWF_NOWAIT) !== 0;
   if (!write) {
     if (flags & (RWF_APPEND | RWF_NOAPPEND)) fail(EOPNOTSUPP);
-    return guarded(t, f, true, at, buf.left, () => readFile(t, f, buf, at, noWait));
+    const from: IoBuf = noWait ? readyPart(f, buf, at ?? f.pos) : buf;
+    return guarded(t, f, true, at, buf.left, () => readFile(t, f, from, at, noWait));
   }
+  if (noWait && isReg(f.inode.mode)) fail(EOPNOTSUPP);
   const before = f.flags;
   let extra = 0;
   if (flags & RWF_DSYNC) extra |= O_DSYNC;
@@ -220,9 +237,9 @@ function* sendfile(t: Task, outFd: number, inFd: number, offset: number, count: 
     yield* bothAllowed(t, from, to, state, Math.min(count, MAX_RW));
     return yield* pump(t, from, to, state, Math.min(count, MAX_RW), false);
   } finally {
-    if (start !== null) t.mem.writeU64(offset, state.from!);
     from.drop();
     to.drop();
+    if (start !== null) t.mem.writeU64(offset, state.from!);
   }
 }
 
@@ -413,8 +430,11 @@ function fallocate(t: Task, fd: number, mode: number, offset: number, length: nu
   if (offset < 0 || length <= 0) fail(EINVAL);
   const known = FALLOC_FL_KEEP_SIZE | FALLOC_FL_PUNCH_HOLE | FALLOC_FL_COLLAPSE_RANGE | FALLOC_FL_ZERO_RANGE | FALLOC_FL_INSERT_RANGE | FALLOC_FL_UNSHARE_RANGE;
   if (mode & ~known) fail(EOPNOTSUPP);
-  if (mode & FALLOC_FL_PUNCH_HOLE && !(mode & FALLOC_FL_KEEP_SIZE)) fail(EOPNOTSUPP);
-  if (mode & (FALLOC_FL_COLLAPSE_RANGE | FALLOC_FL_INSERT_RANGE) && mode & (mode - 1)) fail(EINVAL);
+  // One operation at a time. Punching always keeps the size, collapsing and inserting never do.
+  const operation = mode & ~FALLOC_FL_KEEP_SIZE;
+  if (operation & (operation - 1)) fail(EOPNOTSUPP);
+  if (operation === FALLOC_FL_PUNCH_HOLE && mode === operation) fail(EOPNOTSUPP);
+  if (operation & (FALLOC_FL_COLLAPSE_RANGE | FALLOC_FL_INSERT_RANGE) && mode !== operation) fail(EOPNOTSUPP);
   if (!f.writable) fail(EBADF);
   const { inode } = f;
   if (inode.attributes & FS_IMMUTABLE_FL || (inode.attributes & FS_APPEND_FL && mode & ~FALLOC_FL_KEEP_SIZE)) fail(EPERM);
@@ -572,14 +592,14 @@ export const rwCalls: Table = {
   },
 };
 
-/** At most this much is read ahead of its use. */
-const MOST_AHEAD = 512;
 function readAhead(f: OpenFile, offset: number, length: number): void {
   const { inode } = f;
   if (!inode.pages || offset < 0) return;
   const first = Math.floor(offset / PAGE_SIZE);
   const last = Math.ceil(Math.min(inode.size, length === 0 ? Infinity : offset + length) / PAGE_SIZE);
-  for (let i = first; i < Math.min(last, first + MOST_AHEAD); i++) {
+  // Never so much that it pushes out what others need.
+  const most = Math.floor(inode.pages.phys.free / 4);
+  for (let i = first; i < Math.min(last, first + most); i++) {
     try {
       inode.pages.load(i);
     } catch (e) {

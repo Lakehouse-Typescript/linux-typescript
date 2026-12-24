@@ -32,6 +32,8 @@ export class PhysMem {
   reclaim: (() => boolean) | null = null;
   /** Called before a frame that held program code goes back to the free list. */
   onFree: ((frame: number) => void) | null = null;
+  /** Pages of files that will have to be written to storage, negative when that turned out unnecessary. */
+  onDirty: ((pages: number) => void) | null = null;
   /** Called after the kernel wrote to a frame that may hold program code. */
   onWrite: ((frame: number) => void) | null = null;
 

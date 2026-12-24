@@ -219,7 +219,7 @@ export class RegularFile extends OpenFile {
 }
 
 /** At most `left` bytes of another buffer. */
-class Limited implements IoBuf {
+export class Limited implements IoBuf {
   private readonly inner: IoBuf;
   left: number;
   constructor(inner: IoBuf, left: number) {

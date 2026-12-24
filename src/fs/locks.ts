@@ -266,7 +266,12 @@ export class FileLocks {
     const l = this.of(inode);
     const have = l.leases.find((x) => x.file === file);
     if (have) {
-      if (have.breakTo !== null) fail(EAGAIN);
+      if (have.breakTo !== null) {
+        // Someone waits to read: a read lease is as good as none.
+        if (type !== F_RDLCK || have.breakTo !== F_RDLCK) fail(EAGAIN);
+        have.breakTo = null;
+        l.released.wakeAll();
+      }
       have.write = type === F_WRLCK;
       return 0;
     }

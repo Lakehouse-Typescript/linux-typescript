@@ -5,7 +5,7 @@ import { DentryNode } from '../../fs/dentry.ts';
 import { fileHandle, HANDLE_SIZE, HANDLE_TYPE } from '../../fs/handle.ts';
 import type { TimeChange } from '../../fs/ops.ts';
 import {
-  devMajor, devMinor, FS_APPEND_FL, FS_COMPR_FL, FS_IMMUTABLE_FL, FS_NODUMP_FL, isDir, isLink, O_CLOEXEC, O_CREAT, O_LARGEFILE, O_PATH, O_TMPFILE, O_TRUNC, S_IFBLK, S_IFMT,
+  devMajor, devMinor, FS_APPEND_FL, FS_COMPR_FL, FS_IMMUTABLE_FL, FS_NODUMP_FL, isDir, isLink, isReg, O_CLOEXEC, O_CREAT, O_LARGEFILE, O_PATH, O_TMPFILE, O_TRUNC, S_IFBLK, S_IFMT,
 } from '../../fs/vfs.ts';
 import type { Inode, OpenFile, Owner, SuperBlock } from '../../fs/vfs.ts';
 import {
@@ -20,7 +20,7 @@ import {
   E2BIG, EACCES, EAGAIN, EINVAL, ENAMETOOLONG, ENOENT, ENOTDIR, EOPNOTSUPP, EOVERFLOW, EPERM, ERANGE, ESTALE, fail,
 } from '../errno.ts';
 import type { Task } from '../task.ts';
-import { after, isBlocking } from '../wait.ts';
+import { after, isBlocking, settle } from '../wait.ts';
 import type { Maybe } from '../wait.ts';
 import {
   AT_EACCESS, AT_EMPTY_PATH, AT_FDCWD, AT_NO_AUTOMOUNT, AT_REMOVEDIR, AT_SYMLINK_FOLLOW, AT_SYMLINK_NOFOLLOW, baseOf, checkFlags, filePlace, inodeAt, NS,
@@ -77,10 +77,14 @@ export function statBytes(t: Task, inode: Inode, owner: Owner): Uint8Array {
 const floorDiv = (ns: bigint): bigint => (ns >= 0n ? ns / NS : -((-ns + NS - 1n) / NS));
 
 const STATX_BASIC = 0x7ff;
+const STATX_CHANGED = 0xc0;
 const STATX_BTIME = 0x800;
 const STATX_MNT_ID = 0x1000;
 const STATX_DIOALIGN = 0x2000;
 const STATX_MNT_ID_UNIQUE = 0x4000;
+const STATX_WRITE_ATOMIC = 0x10000;
+const STATX_ATTR_VERITY = 0x100000;
+const STATX_ATTR_WRITE_ATOMIC = 0x400000;
 
 function statx(t: Task, dirfd: number, addr: number, flags: number, mask: number, out: number): number {
   if (mask & 0x80000000 || (flags & 0x6000) === 0x6000) fail(EINVAL);
@@ -89,7 +93,10 @@ function statx(t: Task, dirfd: number, addr: number, flags: number, mask: number
   const { userns } = t.cred;
   const owner = place ? place.mount.ownerOf(inode) : inode;
   const { sb } = inode;
-  let have = STATX_BASIC | (sb.birthTimes ? STATX_BTIME : 0);
+  // Filesystems that store files only tell the times of changes to who asks for them.
+  const born = sb.birthTimes && (mask & STATX_BTIME) !== 0;
+  const changed = !sb.birthTimes || (mask & STATX_CHANGED) !== 0;
+  let have = (changed ? STATX_BASIC : STATX_BASIC & ~STATX_CHANGED) | (born ? STATX_BTIME : 0);
   const mount = place?.mount as MountNode | undefined;
   if (mount) have |= mask & STATX_MNT_ID_UNIQUE ? STATX_MNT_ID_UNIQUE : STATX_MNT_ID;
   let attributes = 0;
@@ -102,10 +109,16 @@ function statx(t: Task, dirfd: number, addr: number, flags: number, mask: number
   const disk = (inode.mode & S_IFMT) === S_IFBLK ? t.kernel.devices.blockDevice(inode.rdev) : undefined;
   const direct = (mask & STATX_DIOALIGN) !== 0 && (disk !== undefined || (inode.pages !== null && !inode.pages.permanent));
   if (direct) have |= STATX_DIOALIGN;
+  let known = sb.statxAttributes | 0x203000;
+  if (mask & STATX_WRITE_ATOMIC && isReg(inode.mode) && known & STATX_ATTR_VERITY) {
+    // It can say how much is written in one piece: nothing is promised.
+    have |= STATX_WRITE_ATOMIC;
+    known |= STATX_ATTR_WRITE_ATOMIC;
+  }
   const w = new StructWriter(256);
   w.u32(have).u32(inode.sb.blockSize).u64(attributes).u32(inode.nlink).u32(userns.showUid(owner.uid)).u32(userns.showGid(owner.gid));
-  w.u16(inode.mode).u16(0).u64(inode.ino).u64(inode.size).u64(inode.blocks).u64(sb.statxAttributes | 0x203000);
-  for (const time of [inode.atime, sb.birthTimes ? inode.btime : 0n, inode.ctime, inode.mtime]) {
+  w.u16(inode.mode).u16(0).u64(inode.ino).u64(inode.size).u64(inode.blocks).u64(known);
+  for (const time of [inode.atime, born ? inode.btime : 0n, changed ? inode.ctime : 0n, changed ? inode.mtime : 0n]) {
     const seconds = floorDiv(time);
     w.u64(seconds).u32(Number(time - seconds * NS)).u32(0);
   }
@@ -428,15 +441,12 @@ export const pathCalls: Table = {
   truncate: (t, path, size) => {
     if (size < 0) fail(EINVAL);
     const place = walk(t, pathArg(t, path));
-    const asked = t.kernel.files.guardPlace(t, place, false, size, 0);
-    if (!asked) {
-      t.kernel.files.truncate(t, place, size);
-      return 0;
-    }
+    const { files } = t.kernel;
+    const asked = files.guardPlace(t, place, false, size, 0);
+    if (!asked) return files.truncate(t, place, size);
     return (function* () {
       yield* asked;
-      t.kernel.files.truncate(t, place, size);
-      return 0;
+      return yield* settle(files.truncate(t, place, size));
     })();
   },
   umask: (t, mask) => {

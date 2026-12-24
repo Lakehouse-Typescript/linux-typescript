@@ -772,7 +772,7 @@ export class FileOps {
     this.touchTimes(inode, true);
   }
 
-  truncate(t: Task, place: Place, size: number): void {
+  truncate(t: Task, place: Place, size: number): Maybe<number> {
     const { inode } = place.dentry;
     if (isDir(inode.mode)) fail(EISDIR);
     if (!isReg(inode.mode)) fail(EINVAL);
@@ -780,8 +780,23 @@ export class FileOps {
     if (this.frozen(inode)) fail(EPERM);
     if (writersOf(inode) < 0) fail(ETXTBSY);
     t.cred.domain?.demand(place, FS_TRUNCATE);
-    this.setSize(t, inode, size, place.mount.ownerOf(inode));
-    this.notifier.event(place.dentry, 2);
+    const { mount, dentry } = place;
+    const cut = (): number => {
+      this.setSize(t, inode, size, mount.ownerOf(inode));
+      this.notifier.event(dentry, IN_MODIFY);
+      return 0;
+    };
+    const leases = this.kernel.filesystems.locks.breakLeases(t, inode, true, 0);
+    if (!leases) return cut();
+    const held = new PathRef(mount, dentry);
+    return (function* () {
+      try {
+        yield* leases;
+        return cut();
+      } finally {
+        held.release();
+      }
+    })();
   }
 
   // -------------------------------------------------------------------------
