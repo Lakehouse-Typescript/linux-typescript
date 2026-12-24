@@ -366,10 +366,7 @@ export class Processes {
       p.exiting = true;
       p.exitStatus = status;
     }
-    if (last) {
-      p.pastUsage.maxRss = Math.max(p.pastUsage.maxRss, (t.space?.peakRss ?? 0) * 4);
-      if (t.process.parent && !p.hidden) this.kernel.log(7, `${t.comm}[${t.pid}] ended with status ${p.exitStatus}`);
-    }
+    if (last) p.pastUsage.maxRss = Math.max(p.pastUsage.maxRss, (t.space?.peakRss ?? 0) * 4);
     // The last process of a pid namespace takes everybody else along.
     if (last && p.isInit && p.pid.ns.parent) yield* this.emptyNamespace(t, p.pid.ns);
 
@@ -595,8 +592,8 @@ export class Processes {
   badness(p: Process): number {
     const space = [...p.tasks][0]?.space;
     if (!space || p.oomScoreAdj === -1000) return 0;
-    const used = space.rss + space.tableBytes / 4096;
-    return Math.max(1, Math.round((used * 1000) / this.kernel.phys.total) + p.oomScoreAdj);
+    const used = space.rss + space.swapped + space.tableBytes / 4096;
+    return Math.max(1, Math.round((used * 1000) / (this.kernel.phys.total + this.kernel.phys.swap.total)) + p.oomScoreAdj);
   }
   pickVictim(among: Process[]): Process | null {
     let best: Process | null = null;
