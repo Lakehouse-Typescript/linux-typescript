@@ -19,6 +19,7 @@ import { NetNamespace } from '../../../src/net/namespace.ts';
 import { procNetFiles } from '../../../src/net/procfs.ts';
 import { SocketInode } from '../../../src/net/sockfs.ts';
 import { netSysctls } from '../../../src/net/sysctl.ts';
+import type { NetSysctl } from '../../../src/net/sysctl.ts';
 import { openTun } from '../../../src/net/tun.ts';
 import { socketSyscalls } from '../../../src/net/syscalls.ts';
 import { RealKernel } from './realtime.ts';
@@ -153,8 +154,8 @@ class ForeignFile extends OpenFile {
 /** A text of /proc or /sys, or a setting that can be written. */
 class TextFile extends OpenFile {
   private text: string;
-  private readonly store: ((s: string) => void) | null;
-  constructor(inode: Inode, text: string, store: ((s: string) => void) | null) {
+  private readonly store: NetSysctl['set'];
+  constructor(inode: Inode, text: string, store: NetSysctl['set']) {
     super(inode, null, 2);
     this.text = text;
     this.store = store;
@@ -167,8 +168,7 @@ class TextFile extends OpenFile {
   override write(_task: TaskContext, buf: IoBuf): number {
     const b = buf.takeAll();
     if (!this.store) return -EINVAL;
-    this.store(fromBytes(b));
-    return b.length;
+    return b.length === 0 ? 0 : ((this.store(fromBytes(b)) as number | undefined) ?? b.length);
   }
 }
 
@@ -279,7 +279,7 @@ export class RealWorld {
   private readonly identities = new Map<number, ProcessIdentity>();
   private nextInum = 4026532000;
   /** Files of /proc/net and /proc/sys/net. */
-  textFile(ns: NetNamespace, path: string): { text: string; store?: (s: string) => void } | null {
+  textFile(ns: NetNamespace, path: string): { text: string; store?: NetSysctl['set'] } | null {
     const name = /^\/proc\/(?:self\/|thread-self\/|\d+\/)?net\/([\w/]+)$/.exec(path)?.[1];
     const file = name && procNetFiles(ns)[name];
     if (file) return { text: file() };

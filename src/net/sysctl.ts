@@ -2,6 +2,7 @@
  * The settings under /proc/sys/net, see "ip-sysctl" in the documentation of the
  * kernel, tcp(7), ip(7) and socket(7). Defaults are those of a real system.
  */
+import { takeNumbers } from '../fs/virtual.ts';
 import { EINVAL, ENOENT, fail } from '../kernel/errno.ts';
 import { loggersOf, NeighbourConf } from './conf.ts';
 import type { DeviceConf4, DeviceConf6, NetSettings } from './conf.ts';
@@ -13,7 +14,10 @@ export interface NetSysctl {
   path: string;
   /** Text without the final newline. */
   get: () => string;
-  /** Takes what a program wrote. Fails with EINVAL and the like. Null for read-only settings. */
+  /**
+   * Takes what a program wrote, and may return how many bytes of it were used.
+   * Fails with EINVAL and the like. Null for read-only settings.
+   */
   set: ((text: string) => void) | null;
 }
 
@@ -55,7 +59,7 @@ type Scalars<T> = { [K in keyof T]: T[K] extends number ? K : never }[keyof T] &
 /** Settings that are one number, by directory. */
 const CORE: Scalars<NetSettings>[] = ['somaxconn', 'rmem_default', 'rmem_max', 'wmem_default', 'wmem_max', 'optmem_max'];
 const IPV4: Scalars<NetSettings>[] = [
-  'ip_default_ttl', 'ip_nonlocal_bind', 'ip_no_pmtu_disc', 'ip_unprivileged_port_start', 'ipfrag_time', 'ipfrag_high_thresh', 'icmp_echo_ignore_all',
+  'ip_default_ttl', 'ip_nonlocal_bind', 'ip_no_pmtu_disc', 'ipfrag_time', 'ipfrag_high_thresh', 'icmp_echo_ignore_all',
   'icmp_echo_ignore_broadcasts', 'icmp_ratelimit', 'icmp_ratemask', 'igmp_max_memberships', 'igmp_max_msf', 'igmp_qrv',
   'igmp_link_local_mcast_reports', 'fwmark_reflect', 'fib_multipath_hash_policy', 'tcp_window_scaling',
   'tcp_timestamps', 'tcp_sack', 'tcp_dsack', 'tcp_comp_sack_delay_ns', 'tcp_comp_sack_nr', 'tcp_ecn', 'tcp_ecn_fallback', 'tcp_fastopen', 'tcp_fin_timeout', 'tcp_keepalive_time', 'tcp_keepalive_intvl', 'tcp_keepalive_probes',
@@ -72,25 +76,58 @@ const NETFILTER: Scalars<NetSettings>[] = [
   'nf_conntrack_tcp_timeout_close', 'nf_conntrack_tcp_timeout_max_retrans', 'nf_conntrack_tcp_timeout_unacknowledged', 'nf_conntrack_tcp_loose',
   'nf_conntrack_tcp_be_liberal', 'nf_conntrack_acct', 'nf_conntrack_timestamp', 'nf_conntrack_checksum', 'nf_conntrack_tcp_max_retrans',
 ];
-const RANGES: Record<string, [number, number]> = {
-  igmp_qrv: [1, 2147483647], mld_qrv: [1, 2147483647], igmp_link_local_mcast_reports: [0, 255],
-  somaxconn: [0, 65535], ip_default_ttl: [1, 255], ip_unprivileged_port_start: [0, 65535], tcp_syn_retries: [1, 127], tcp_retries1: [0, 255], tcp_retries2: [8, 255],
-  tcp_tw_reuse: [0, 2], tcp_comp_sack_nr: [0, 255], tcp_ecn_fallback: [0, 1], tcp_min_snd_mss: [48, 65535], tcp_early_retrans: [0, 4], tcp_window_scaling: [0, 255], tcp_timestamps: [0, 255], tcp_sack: [0, 255],
-  tcp_keepalive_probes: [0, 255], tcp_notsent_lowat: [0, 4294967295], rmem_max: [2304, 2147483647], wmem_max: [4608, 2147483647], rmem_default: [2304, 2147483647],
-  wmem_default: [4608, 2147483647], udp_rmem_min: [4096, 2147483647], udp_wmem_min: [4096, 2147483647],
+type Limits = readonly [min: number, max: number];
+const INT: Limits = [-2147483648, 2147483647];
+/** Of 64 bits, as near as a number can get. */
+const BIGGEST = 2 ** 64 - 2048;
+const each = (limits: Limits, names: string): Record<string, Limits> => Object.fromEntries(names.split(' ').map((n) => [n, limits]));
+/** The smallest and the largest number that a real system takes, by the last part of the name. Without an entry it is any int. */
+const LIMITS: Record<string, Limits> = {
+  ...each([0, 1], 'tstamp_allow_data txrehash fib_multipath_use_neigh icmp_echo_enable_probe icmp_echo_ignore_all icmp_echo_ignore_broadcasts '
+    + 'icmp_errors_use_inbound_ifaddr icmp_ignore_bogus_error_responses ip_autobind_reuse ip_forward_update_priority nexthop_compat_mode raw_l3mdev_accept '
+    + 'tcp_autocorking tcp_ecn_fallback tcp_l3mdev_accept tcp_no_ssthresh_metrics_save tcp_reflect_tos tcp_shrink_window udp_l3mdev_accept nf_conntrack_acct '
+    + 'nf_conntrack_checksum nf_conntrack_tcp_be_liberal nf_conntrack_tcp_ignore_invalid_rst nf_conntrack_tcp_loose nf_conntrack_timestamp'),
+  ...each([0, 2], 'fib_notify_on_flag_change tcp_ecn tcp_tw_reuse nf_conntrack_events'),
+  ...each([0, 255], 'fwmark_reflect igmp_link_local_mcast_reports ip_dynaddr ip_early_demux ip_forward_use_pmtu ip_no_pmtu_disc ip_nonlocal_bind '
+    + 'tcp_abort_on_overflow tcp_comp_sack_nr tcp_dsack tcp_early_demux tcp_fack tcp_frto tcp_fwmark_accept tcp_keepalive_probes tcp_moderate_rcvbuf '
+    + 'tcp_mtu_probing tcp_no_metrics_save tcp_orphan_retries tcp_recovery tcp_retrans_collapse tcp_retries1 tcp_retries2 tcp_rfc1337 tcp_sack '
+    + 'tcp_slow_start_after_idle tcp_stdurg tcp_synack_retries tcp_syncookies tcp_thin_linear_timeouts tcp_timestamps tcp_tso_win_divisor '
+    + 'tcp_window_scaling tcp_workaround_signed_windows udp_early_demux nf_conntrack_log_invalid nf_conntrack_tcp_max_retrans'),
+  // Seconds, which become ticks of a clock in an int.
+  ...each([-8589934, 8589934], 'ipfrag_time ip6frag_time base_reachable_time delay_first_probe_time gc_stale_time mtu_expires tcp_fin_timeout tcp_keepalive_intvl '
+    + 'tcp_keepalive_time nf_conntrack_generic_timeout nf_conntrack_icmp_timeout nf_conntrack_icmpv6_timeout nf_conntrack_udp_timeout nf_conntrack_udp_timeout_stream '
+    + 'nf_conntrack_tcp_timeout_syn_sent nf_conntrack_tcp_timeout_syn_recv nf_conntrack_tcp_timeout_established nf_conntrack_tcp_timeout_fin_wait '
+    + 'nf_conntrack_tcp_timeout_close_wait nf_conntrack_tcp_timeout_last_ack nf_conntrack_tcp_timeout_time_wait nf_conntrack_tcp_timeout_close '
+    + 'nf_conntrack_tcp_timeout_max_retrans nf_conntrack_tcp_timeout_unacknowledged'),
+  ...each([0, INT[1]], 'optmem_max somaxconn icmp_msgs_burst icmp_msgs_per_sec ipfrag_max_dist app_solicit mcast_solicit ucast_solicit mcast_resolicit proxy_qlen '
+    + 'unres_qlen_bytes tcp_fastopen_blackhole_timeout_sec icmp_ratelimit ratelimit base_reachable_time_ms retrans_time_ms tcp_invalid_ratelimit anycast_delay '
+    + 'locktime proxy_delay retrans_time'),
+  ...each([1, INT[1]], 'igmp_qrv mld_qrv tcp_max_reordering tcp_rto_min_us udp_rmem_min udp_wmem_min interval_probe_time_ms'),
+  ...each([1, 255], 'ip_default_ttl tcp_min_tso_segs'),
+  ...each([48, 65535], 'tcp_min_snd_mss tcp_mtu_probe_floor'),
+  ...each([0, 1000], 'tcp_pacing_ca_ratio tcp_pacing_ss_ratio'),
+  ...each([0, BIGGEST], 'tcp_comp_sack_delay_ns tcp_comp_sack_slack_ns'),
+  ...each([2304, INT[1]], 'rmem_default rmem_max'), ...each([4608, INT[1]], 'wmem_default wmem_max'),
+  fib_multipath_hash_policy: [0, 3], fib_multipath_hash_fields: [1, 4095], ipfrag_low_thresh: [0, 4194304], ipfrag_high_thresh: [3145728, BIGGEST],
+  min_pmtu: [68, INT[1]], tcp_adv_win_scale: [-31, 31], tcp_app_win: [0, 31], tcp_early_retrans: [0, 4], tcp_min_rtt_wlen: [0, 86400],
+  ip_unprivileged_port_start: [0, 65535], tcp_notsent_lowat: [0, 2 ** 32 - 1], tcp_probe_interval: [0, 17179869], tcp_reordering: [1, 300], tcp_rto_max_ms: [1000, 120000],
+  tcp_syn_linear_timeouts: [0, 127], tcp_syn_retries: [1, 127], tcp_tw_reuse_delay: [1, 60000], unres_qlen: [0, 1027504],
 };
+/** Only the first namespace can change these. */
+const GLOBAL = new Set(['rmem_default', 'rmem_max', 'wmem_default', 'wmem_max', 'tcp_allowed_congestion_control', 'nf_conntrack_max', 'nf_conntrack_expect_max']);
+/** A write is used up to the end of the number, except here and where a number fits into a byte: there it is used whole, whatever follows. */
+const USED_WHOLE = new Set(['fib_multipath_hash_fields', 'tcp_notsent_lowat', 'tcp_probe_interval', 'tcp_tw_reuse_delay']);
 
-/** Numbers separated by blanks. Fewer than asked for leave the rest unchanged. */
-function numbers(text: string, most: number, min = -2147483648, max = 2147483647): number[] {
-  const words = text.trim().split(/\s+/);
-  if (words[0] === '') return [];
-  if (words.length > most) fail(EINVAL);
-  return words.map((w) => {
-    if (!/^-?(0x[0-9a-f]+|\d+)$/i.test(w)) fail(EINVAL);
-    const v = w.startsWith('-') ? -Number(w.slice(1)) : Number(w);
-    return v < min || v > max ? fail(EINVAL) : v;
-  });
+/** The number at the start of a text, and how much of the text is used. */
+function takeNumber(text: string, name: string): [value: number, used: number] {
+  const { values, used } = takeNumbers(text, 1);
+  const [min, max] = LIMITS[name] ?? INT;
+  const v = Number(values[0] ?? fail(EINVAL));
+  if (v < min || v > max) fail(EINVAL);
+  return [v, (min >= 0 && max <= 255) || USED_WHOLE.has(name) ? text.length : used];
 }
+/** The first line, or what stands before a zero byte. */
+const line = (text: string): string => text.replace(/[\0\n].*$/s, '');
 
 function scalar<T extends object>(path: string, object: T, key: Scalars<T>, changed?: (v: number, before: number) => void): NetSysctl {
   const o = object as Record<string, number>;
@@ -98,25 +135,67 @@ function scalar<T extends object>(path: string, object: T, key: Scalars<T>, chan
     path,
     get: () => String(o[key]),
     set: (text) => {
-      const [v] = numbers(text, 1, ...(RANGES[key] ?? []));
-      if (v === undefined) return;
+      const [v, used] = takeNumber(text, key);
       const before = o[key]!;
       o[key] = v;
       changed?.(v, before);
+      return used;
     },
   };
 }
-function list(path: string, object: number[], order = false): NetSysctl {
+/** Several numbers. One that is missing or wrong leaves its place and those behind it as they are. */
+function list(path: string, object: number[], min: number): NetSysctl {
   return {
     path,
     get: () => object.join('\t'),
     set: (text) => {
-      const next = object.slice();
-      numbers(text, object.length, 0).forEach((v, i) => (next[i] = v));
-      if (order && next[0]! > next[1]!) fail(EINVAL);
-      next.forEach((v, i) => (object[i] = v));
+      const { values, used, error } = takeNumbers(text, object.length);
+      for (const [i, v] of values.entries()) object[i] = v >= min && v <= INT[1] ? Number(v) : fail(EINVAL);
+      return error || values.length === 0 ? fail(EINVAL) : used;
     },
   };
+}
+/** Two numbers that only make sense together. */
+function range(path: string, object: number[], check: (from: number, to: number) => [number, number]): NetSysctl {
+  return {
+    path,
+    get: () => object.join('\t'),
+    set: (text) => {
+      const { values, used, error } = takeNumbers(text, 2);
+      if (error || values.length === 0) fail(EINVAL);
+      const [from, to] = check(Number(values[0]), values.length > 1 ? Number(values[1]) : object[1]!);
+      object[0] = from;
+      object[1] = to;
+      return used;
+    },
+  };
+}
+/** A list of ports like "80,8000-8080". Neighbours are shown as a range. */
+function ports(text: string): string {
+  text = text.replace(/\n+$/, '');
+  const taken: boolean[] = [];
+  const next = /(\w+)(?:-(\w+))?(?:[,\n]|$)/y;
+  while (next.lastIndex < text.length) {
+    const m = next.exec(text) ?? fail(EINVAL);
+    const [from, to] = [m[1]!, m[2] ?? m[1]!].map((n) => Number(takeNumbers(n, 1).values[0] ?? fail(EINVAL))) as [number, number];
+    if (to < from || to > 65535) fail(EINVAL);
+    for (let i = from; i <= to; i++) taken[i] = true;
+  }
+  const out: string[] = [];
+  for (let i = 0; i < taken.length; i++) {
+    if (!taken[i]) continue;
+    const from = i;
+    while (taken[i + 1]) i++;
+    out.push(from === i ? String(i) : `${from}-${i}`);
+  }
+  return out.join(',');
+}
+/** Keys as groups of hexadecimal digits: one, or a second one for the time of a change. */
+function fastOpenKeys(text: string): string {
+  const key = Array(4).fill('([0-9a-f]+)').join('-');
+  const m = new RegExp(`^\\s*${key}(?:,\\s*${key}|(?!,))`, 'i').exec(text) ?? fail(EINVAL);
+  const digits = m.slice(1).filter(Boolean).map((d) => d.toLowerCase().slice(-8).padStart(8, '0'));
+  return [digits.slice(0, 4), digits.slice(4)].filter((k) => k.length > 0).map((k) => k.join('-')).join(',');
 }
 
 export function netSysctls(ns: NetNamespace): NetSysctl[] {
@@ -152,15 +231,14 @@ export function netSysctls(ns: NetNamespace): NetSysctl[] {
       path: `net/netfilter/nf_log/${family}`,
       get: () => s.loggers[family]!,
       set: (text: string) => {
-        const name = text.trim();
-        if (name === '') return;
-        s.loggers[family] = name === 'NONE' || loggersOf(family).includes(name) ? name : fail(ENOENT);
+        const wanted = line(text);
+        s.loggers[family] = wanted === 'NONE' ? wanted : (loggersOf(family).find((l) => wanted.toLowerCase().startsWith(l)) ?? fail(ENOENT));
       },
     })),
     scalar('net/unix/max_dgram_qlen', s, 'max_dgram_qlen'),
-    scalar('net/bridge/bridge-nf-call-iptables', s, 'bridge_nf_call_iptables'),
-    scalar('net/bridge/bridge-nf-call-ip6tables', s, 'bridge_nf_call_ip6tables'),
-    scalar('net/bridge/bridge-nf-call-arptables', s, 'bridge_nf_call_arptables'),
+    scalar('net/bridge/bridge-nf-call-iptables', s, 'bridge_nf_call_iptables', (v) => void (s.bridge_nf_call_iptables = v === 0 ? 0 : 1)),
+    scalar('net/bridge/bridge-nf-call-ip6tables', s, 'bridge_nf_call_ip6tables', (v) => void (s.bridge_nf_call_ip6tables = v === 0 ? 0 : 1)),
+    scalar('net/bridge/bridge-nf-call-arptables', s, 'bridge_nf_call_arptables', (v) => void (s.bridge_nf_call_arptables = v === 0 ? 0 : 1)),
     scalar('net/ipv4/ip_forward', s.all4, 'forwarding', forward4),
     scalar('net/ipv4/route/mtu_expires', s, 'mtu_expires'),
     scalar('net/ipv4/route/min_pmtu', s, 'min_pmtu'),
@@ -170,23 +248,25 @@ export function netSysctls(ns: NetNamespace): NetSysctl[] {
     scalar('net/ipv6/icmp/ratelimit', s, 'icmp6_ratelimit'),
     scalar('net/ipv6/icmp/echo_ignore_all', s, 'icmp6_echo_ignore_all'),
     { path: 'net/ipv6/route/flush', get: () => '', set: () => ns.routes.lessons.forgetAll() },
-    list('net/ipv4/ip_local_port_range', s.ip_local_port_range, true),
-    list('net/ipv4/ping_group_range', s.ping_group_range),
-    list('net/ipv4/tcp_rmem', s.tcp_rmem),
-    list('net/ipv4/tcp_wmem', s.tcp_wmem),
+    scalar('net/ipv4/ip_unprivileged_port_start', s, 'ip_unprivileged_port_start', (v, before) => {
+      if (v <= s.ip_local_port_range[0]!) return;
+      s.ip_unprivileged_port_start = before;
+      fail(EINVAL);
+    }),
+    range('net/ipv4/ip_local_port_range', s.ip_local_port_range, (from, to) => (from >= Math.max(1, s.ip_unprivileged_port_start) && from <= to && to <= 65535 ? [from, to] : fail(EINVAL))),
+    // An empty range is written as "1 0".
+    range('net/ipv4/ping_group_range', s.ping_group_range, (from, to) => (from < 0 || from > INT[1] || to < 0 || to >= 2 ** 32 - 1 ? fail(EINVAL) : from > to ? [1, 0] : [from, to])),
+    list('net/ipv4/tcp_rmem', s.tcp_rmem, 4096),
+    list('net/ipv4/tcp_wmem', s.tcp_wmem, 1),
     {
       path: 'net/ipv4/ip_local_reserved_ports',
       get: () => s.ip_local_reserved_ports,
-      set: (text) => {
-        text = text.trim();
-        if (text !== '' && !/^\d+(-\d+)?(,\d+(-\d+)?)*$/.test(text)) fail(EINVAL);
-        s.ip_local_reserved_ports = text;
-      },
+      set: (text) => void (s.ip_local_reserved_ports = ports(text)),
     },
     {
       path: 'net/ipv4/tcp_congestion_control',
       get: () => s.tcp_congestion_control,
-      set: (text) => void (s.tcp_congestion_control = CONGESTION_NAMES.includes(text.trim()) ? text.trim() : fail(ENOENT)),
+      set: (text) => void (s.tcp_congestion_control = CONGESTION_NAMES.includes(line(text)) ? line(text) : fail(ENOENT)),
     },
     { path: 'net/ipv4/tcp_available_congestion_control', get: () => CONGESTION_NAMES.join(' '), set: null },
     {
@@ -197,7 +277,7 @@ export function netSysctls(ns: NetNamespace): NetSysctl[] {
   );
   for (const [path, value] of Object.entries(WITHOUT_EFFECT)) {
     const { others } = s;
-    out.push({ path: `net/${path}`, get: () => others.get(path) ?? value, set: (text) => void others.set(path, text.trim()) });
+    out.push(kept(`net/${path}`, others, path, value));
   }
 
   const conf4 = (name: string, c: DeviceConf4, forwarding?: (v: number, before: number) => void): void => {
@@ -219,7 +299,37 @@ export function netSysctls(ns: NetNamespace): NetSysctl[] {
     conf6(d.name, d.conf6, { disable_ipv6: (v) => ns.addresses.switch6(d, v !== 0), mtu: (v) => void (d.conf6.mtu = Math.min(v, d.mtu)) });
     neighbours(out, d.name, s);
   }
+  for (const o of out) {
+    const name = o.path.slice(o.path.lastIndexOf('/') + 1);
+    if (name === 'mc_forwarding' || (GLOBAL.has(name) && ns !== ns.stack.first)) o.set = null;
+  }
   return out;
+}
+
+/** A setting that is only remembered, in the form that it is shown in. */
+function kept(path: string, others: Map<string, string>, key: string, value: string): NetSysctl {
+  const get = (): string => others.get(key) ?? value;
+  const name = path.slice(path.lastIndexOf('/') + 1);
+  return {
+    path,
+    get,
+    set: (text) => {
+      if (name === 'tcp_fastopen_key') return void others.set(key, fastOpenKeys(text));
+      if (!/^-?\d/.test(value)) return void others.set(key, line(text));
+      const old = value.includes('\t') ? get().split('\t').map(Number) : null;
+      if (old === null) {
+        const [v, used] = takeNumber(text, name);
+        others.set(key, String(name.startsWith('bridge-nf-') && v !== 0 ? 1 : v));
+        return used;
+      }
+      const several = list(path, old, 0);
+      try {
+        return several.set!(text);
+      } finally {
+        others.set(key, several.get());
+      }
+    },
+  };
 }
 
 /** All devices share one set, so a change through one name shows everywhere. */
@@ -231,13 +341,16 @@ function neighbours(out: NetSysctl[], name: string, s: NetSettings): void {
       if (!global || name === 'default') out.push(scalar(`${dir}/${k}`, c, k));
     }
     // Older names in other units.
-    out.push(
-      { path: `${dir}/base_reachable_time`, get: () => String(Math.round(c.base_reachable_time_ms / 1000)), set: (t) => void (c.base_reachable_time_ms = (numbers(t, 1)[0] ?? 30) * 1000) },
-      { path: `${dir}/retrans_time`, get: () => String(c.retrans_time_ms / 10), set: (t) => void (c.retrans_time_ms = (numbers(t, 1)[0] ?? 100) * 10) },
-    );
+    for (const [old, now, factor] of [['base_reachable_time', 'base_reachable_time_ms', 1000], ['retrans_time', 'retrans_time_ms', 10]] as const) {
+      const set = (text: string): number => {
+        const [v, used] = takeNumber(text, old);
+        c[now] = v * factor;
+        return used;
+      };
+      out.push({ path: `${dir}/${old}`, get: () => String(Math.round(c[now] / factor)), set });
+    }
     for (const [k, v] of [['anycast_delay', '100'], ['locktime', '100'], ['proxy_delay', '80'], ['proxy_qlen', '64'], ['unres_qlen_bytes', '212992'], ['interval_probe_time_ms', '5000']]) {
-      const key = `${family}/neigh/${k}`;
-      out.push({ path: `${dir}/${k}`, get: () => s.others.get(key) ?? v!, set: (t) => void s.others.set(key, t.trim()) });
+      out.push(kept(`${dir}/${k}`, s.others, `${family}/neigh/${k}`, v!));
     }
   }
 }

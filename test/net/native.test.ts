@@ -43,7 +43,7 @@ suite('as on Linux', { skip, concurrency: 2 }, () => {
   // The slow ones first, so that they do not end alone.
   const scripts = [
     'tcp_segments', 'link_news', 'ip_packets', 'netfilter', 'tcp_states', 'own_addresses', 'icmp_errors', 'tcp_ports',
-    'udp_sockets', 'netlink_dumps', 'unix_sockets', 'descriptors', 'udp_lite', 'router_news', 'group_sources', 'socket_filters', 'unix_shutdown',
+    'udp_sockets', 'netlink_dumps', 'unix_sockets', 'descriptors', 'udp_lite', 'router_news', 'group_sources', 'socket_filters', 'unix_shutdown', 'net_settings',
   ];
   for (const script of scripts) {
     test(script, () => compare(script, [], script));
