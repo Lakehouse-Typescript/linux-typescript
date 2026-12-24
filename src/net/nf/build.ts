@@ -7,6 +7,7 @@ import { ACCEPT, BREAK, CONTINUE, DROP, GOTO, JUMP, QUEUE, REGISTER_BYTES, RETUR
 import type { Eval, Expression, Verdict } from './eval.ts';
 import { flowHash } from '../fanout.ts';
 import type { PacketFilter } from './filter.ts';
+import type { BatchNames } from './numbers.ts';
 import type { NftObject } from './objects.ts';
 import type { Chain, Flowtable, Table } from './ruleset.ts';
 import type { NftSet } from './sets.ts';
@@ -43,12 +44,6 @@ export function writeExpression(w: Writer, type: number, x: Expression): void {
     w.text(1, x.name);
     w.nest(2, () => x.describe(w));
   });
-}
-
-/** Names that were given within the same batch, by number. */
-export interface BatchNames {
-  sets: Map<number, NftSet>;
-  chains: Map<number, Chain>;
 }
 
 export class Builder {
@@ -115,7 +110,7 @@ export class Builder {
       case JUMP: case GOTO: {
         const name = nested.get(2);
         const id = nested.get(3);
-        const chain = name ? this.table.chains.get(name.text) : id ? this.names.chains.get(id.be32) : fail(EINVAL);
+        const chain = name ? this.table.chains.get(name.text) : id ? this.names.chain(this.table, id) : fail(EINVAL);
         if (!chain) return fail(ENOENT);
         if (chain.base) fail(EOPNOTSUPP);
         return { code, chain };
@@ -127,8 +122,7 @@ export class Builder {
   // ---- other parts of the table
 
   set(name: Attribute | undefined, id: Attribute | undefined): NftSet {
-    const s = (name && this.table.sets.get(name.text)) ?? (id && this.names.sets.get(id.be32));
-    return s && s.table === this.table ? s : fail(ENOENT);
+    return (name && this.table.sets.get(name.text)) ?? (id && this.names.set(this.table, id)) ?? fail(ENOENT);
   }
   object(type: number, name: string): NftObject {
     return this.table.objects.get(`${type}:${name}`) ?? fail(ENOENT);

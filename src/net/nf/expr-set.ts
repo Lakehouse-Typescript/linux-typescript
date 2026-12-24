@@ -42,7 +42,7 @@ class Lookup extends UsesSet implements Expression {
   private readonly inverted: boolean;
 
   constructor(a: Attributes, b: Builder) {
-    super(b.set(a.get(1), a.get(4)));
+    super(b.set(a.need(1), a.get(4)));
     const { shape } = this.set;
     this.sreg = b.load(a.need(2), shape.keyLength);
     const flags = a.get(5)?.be32 ?? 0;

@@ -321,3 +321,127 @@
     2 meta 2:00000010 1:00000001, cmp 1:00000001 2:00000000 3:0500010011000000, payload 1:00000001 2:00000002 3:00000002 4:00000002, cmp 1:00000001 2:00000000 3:06000100270f0000, limit 1:0000000000000001 2:0000000000000e10 3:00000003 4:00000000 5:00000000, counter 3 87
     3 meta 2:00000010 1:00000001, cmp 1:00000001 2:00000000 3:0500010011000000, payload 1:00000001 2:00000002 3:00000002 4:00000002, cmp 1:00000001 2:00000000 3:06000100270f0000, counter 6 174, immediate 1:00000000 2:0c0002000800010000000000
   delete: 0
+# numbers that only count within one batch
+  tables: 0 0 0 0
+  jump by number: 0 0
+  chain here
+    3 immediate 1:00000000 2:1400020008000100fffffffc07000200746f0000
+  delete: 0 0
+  tables: 0 0 0 0
+  jump to a chain of another table: 0 ENOENT
+  delete: 0 0
+  tables: 0 0 0 0
+  jump to a chain that is gone: 0 0 ENOENT
+  delete: 0 0
+  tables: 0 0 0 0
+  jump to a chain that came back: 0 0 0 ENOENT
+  delete: 0 0
+  tables: 0 0 0 0
+  jump to one of two with this number: 0 0 0 0
+  chain here
+    4 immediate 1:00000000 2:1800020008000100fffffffc0a0002006f74686572000000
+  delete: 0 0
+  tables: 0 0 0 0
+  the other of the two: 0 0 0 0
+  chain here
+    4 immediate 1:00000000 2:1400020008000100fffffffc07000200746f0000
+  delete: 0 0
+  tables: 0 0 0 0
+  jump to nothing: ENOENT
+  delete: 0 0
+  tables: 0 0 0 0
+  a number for an old chain: 0 0 ENOENT
+  delete: 0 0
+  tables: 0 0 0 0
+  rule by number: 0 0
+  chain to
+    3 
+  delete: 0 0
+  tables: 0 0 0 0
+  rule in another table: 0 ENOENT
+  delete: 0 0
+  tables: 0 0 0 0
+  rule in a chain that is gone: 0 0 ENOENT
+  delete: 0 0
+  tables: 0 0 0 0
+  look up by number: 0 EINVAL
+  delete: 0 0
+  tables: 0 0 0 0
+  look up in another table: 0 EINVAL
+  delete: 0 0
+  tables: 0 0 0 0
+  look up in a set that is gone: 0 0 EINVAL
+  delete: 0 0
+  tables: 0 0 0 0
+  a wrong name with a good number: 0 ENODATA
+  delete: 0 0
+  tables: 0 0 0 0
+  elements by number: 0 0
+  delete: 0 0
+  tables: 0 0 0 0
+  elements by the second number of a set: 0 0 ENOENT
+  delete: 0 0
+  tables: 0 0 0 0
+  one number for two sets: 0 0 0 0
+  delete: 0 0
+  tables: 0 0 0 0
+  elements in another table: 0 ENOENT
+  delete: 0 0
+  tables: 0 0 0 0
+  elements of a set that is gone: 0 0 ENOENT
+  delete: 0 0
+  tables: 0 0 0 0
+  next to a rule: 0 0
+  chain here
+    2 
+    3 
+  delete: 0 0
+  tables: 0 0 0 0
+  next to a rule elsewhere: 0 ENOENT
+  delete: 0 0
+  tables: 0 0 0 0
+  next to a rule in another chain: 0 0 ENOENT
+  delete: 0 0
+  tables: 0 0 0 0
+  next to a rule that is gone: 0 0 0
+  chain here
+    3 
+  delete: 0 0
+  tables: 0 0 0 0
+  next to one that was in the middle: 0 0 0 0 0 0
+  chain here
+    2 
+    6 
+    5 
+    4 
+  delete: 0 0
+  tables: 0 0 0 0
+  next to several that are gone: 0 0 0 0 0 0 0 0
+  chain here
+    2 
+    7 
+    6 
+    5 
+  delete: 0 0
+  tables: 0 0 0 0
+  one number for two rules: 0 0 0 0 0
+  chain here
+    5 
+    3 
+    4 
+  delete: 0 0
+  tables: 0 0 0 0
+  delete by number: 0 0
+  delete: 0 0
+  tables: 0 0 0 0
+  delete twice: 0 0 ENOENT
+  delete: 0 0
+  tables: 0 0 0 0
+  delete a rule elsewhere: 0 ENOENT
+  delete: 0 0
+  tables: 0 0 0 0
+  delete a rule of another chain: 0 0 ENOENT
+  delete: 0 0
+  tables: 0 0 0 0
+  a table that is gone: 0 0 0 ENOENT
+  delete: 0 0

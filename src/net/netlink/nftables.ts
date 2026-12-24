@@ -5,7 +5,7 @@ import {
 import { fromBytes, toBytes } from '../../lib/bytes.ts';
 import type { ByteString } from '../../lib/bytes.ts';
 import { Builder, checkFrom, writeExpression, writeVerdict } from '../nf/build.ts';
-import type { BatchNames } from '../nf/build.ts';
+import { BatchNames, Numbered } from '../nf/numbers.ts';
 import { ACCEPT } from '../nf/eval.ts';
 import type { Expression } from '../nf/eval.ts';
 import { VERDICT_TYPE } from '../nf/expr-set.ts';
@@ -213,8 +213,10 @@ export class Transaction {
   readonly filter: PacketFilter;
   readonly events: Event[] = [];
   private readonly undo: (() => void)[] = [];
-  private readonly names: BatchNames = { sets: new Map(), chains: new Map() };
-  private readonly rules = new Map<number, Rule>();
+  private readonly names = new BatchNames();
+  private readonly rules = new Numbered<Rule>();
+  /** What stood before a rule that this batch deleted. */
+  private readonly before = new Map<Rule, Rule | undefined>();
   private readonly handles: [{ handles: number }, number][];
   /** Look at the whole table after every step that could spoil it. */
   private readonly careful: boolean;
@@ -379,7 +381,7 @@ export class Transaction {
     c.base = base;
     c.flags = wanted;
     c.userdata = userdata(a.get(12));
-    if (a.has(11)) this.names.chains.set(a.get(11)!.be32, c);
+    if (a.has(11)) this.names.chains.add(a.get(11)!, c);
     this.change(() => t.chains.set(n, c), () => t.chains.delete(n));
     this.tell(step, describeChain(this.filter, c));
   }
@@ -462,7 +464,7 @@ export class Transaction {
   private newRule(step: Step): void {
     const { attributes: a, flags } = step;
     const t = this.table(step);
-    const c = a.has(2) ? this.chain(t, a.get(2), undefined) : a.has(11) ? this.names.chains.get(a.get(11)!.be32) ?? missing(a.get(11)) : fail(EINVAL);
+    const c = a.has(2) ? this.chain(t, a.get(2), undefined) : a.has(11) ? this.names.chain(t, a.get(11)!) ?? missing(a.get(11)) : fail(EINVAL);
     const find = (h: Attribute): Rule => c.rules.find((r) => r.handle === Number(h.be64)) ?? missing(h);
     let replaced: Rule | null = null;
     let beside: Rule | null = null;
@@ -473,7 +475,7 @@ export class Transaction {
     } else {
       if (!(flags & NLM_F_CREATE) || flags & NLM_F_REPLACE) fail(EINVAL);
       if (a.has(6)) beside = find(a.get(6)!);
-      else if (a.has(10)) beside = this.rules.get(a.get(10)!.be32) ?? missing(a.get(10));
+      else if (a.has(10)) beside = this.rules.find(a.get(10)!, (r) => r.chain === c) ?? missing(a.get(10));
     }
     const data = userdata(a.get(7));
     const b = new Builder(this.filter, t, this.names);
@@ -489,13 +491,16 @@ export class Transaction {
     }
     // What takes the place of a rule also takes its number.
     const rule = new Rule(c, replaced?.handle ?? t.nextHandle(), exprs, data);
-    if (a.has(9)) this.rules.set(a.get(9)!.be32, rule);
+    if (a.has(9)) this.rules.add(a.get(9)!, rule);
     let at: number;
     if (replaced) {
       at = c.rules.indexOf(replaced);
       this.dropRule(step, replaced);
-    } else if (beside) at = c.rules.indexOf(beside) + (flags & NLM_F_APPEND ? 1 : 0);
-    else at = flags & NLM_F_APPEND ? c.rules.length : 0;
+    } else if (beside) {
+      let after = (flags & NLM_F_APPEND) !== 0;
+      for (; beside && !c.rules.includes(beside); after = true) beside = this.before.get(beside) ?? null;
+      at = beside ? c.rules.indexOf(beside) + (after ? 1 : 0) : 0;
+    } else at = flags & NLM_F_APPEND ? c.rules.length : 0;
     this.change(() => {
       c.rules.splice(at, 0, rule);
       rule.attach();
@@ -516,13 +521,14 @@ export class Transaction {
     }
     const c = this.chain(t, a.get(2), undefined);
     if (a.has(3)) this.dropRule(step, c.rules.find((r) => r.handle === Number(a.get(3)!.be64)) ?? missing(a.get(3)));
-    else if (a.has(9)) this.dropRule(step, this.rules.get(a.get(9)!.be32) ?? missing(a.get(9)));
+    else if (a.has(9)) this.dropRule(step, this.rules.find(a.get(9)!, (r) => r.chain === c && c.rules.includes(r)) ?? missing(a.get(9)));
     else for (const r of [...c.rules]) this.dropRule(step, r);
   }
   private dropRule(step: Step, r: Rule): void {
     const { rules } = r.chain;
     const at = rules.indexOf(r);
     if (at < 0) return;
+    this.before.set(r, rules[at - 1]);
     this.tell(step, describeRule(this.filter, r, undefined, DELRULE));
     const own = r.exprs.map((x) => (x as { set?: NftSet }).set).filter((s) => s && s.shape.flags & SET_ANONYMOUS).map((s) => describeSet(this.filter, s!, DELSET));
     this.change(() => {
@@ -542,7 +548,7 @@ export class Transaction {
       for (const s of t.sets.values()) if (s.handle === Number(handle.be64)) return s;
       return missing(handle);
     }
-    return (n && t.sets.get(n.text)) ?? (id && this.names.sets.get(id.be32)) ?? missing(n);
+    return (n && t.sets.get(n.text)) ?? (id && this.names.set(t, id)) ?? missing(n);
   }
   private newSet(step: Step): void {
     const { attributes: a, flags } = step;
@@ -577,7 +583,7 @@ export class Transaction {
       if (flags & NLM_F_REPLACE) fail(EOPNOTSUPP);
       const { shape } = old;
       if (shape.flags !== wanted || shape.keyLength !== keyLength || shape.dataType !== dataType || shape.dataLength !== dataLength) refuse(EEXIST, '', a.get(2)!.offset);
-      this.names.sets.set(a.get(10)!.be32, old);
+      // It keeps the name it has, and gets no number.
       return;
     }
     if (!(flags & NLM_F_CREATE)) missing(a.get(2));
@@ -592,7 +598,7 @@ export class Transaction {
       const made = b.expression(x);
       return made.copy ? made : fail(EOPNOTSUPP);
     });
-    this.names.sets.set(a.get(10)!.be32, s);
+    this.names.sets.add(a.get(10)!, s);
     this.change(() => s.appear(), () => s.vanish());
     this.tell(step, describeSet(this.filter, s));
   }

@@ -542,3 +542,61 @@ for _ in range(6):
     S.socket(S.AF_INET, S.SOCK_DGRAM).sendto(b'x', ('127.0.0.1', 9999))
 t.show('l', INET)
 t.batch('delete', t.nf(DELTABLE, text(1, 'l'), family=INET))
+
+title('numbers that only count within one batch')
+
+
+def goto_id(n):
+    return attribute(4, expression('immediate', number(1, 0), attribute(2, attribute(2, number(1, GOTO) + number(3, n)))))
+
+
+def lookup_id(n, name=None):
+    return attribute(4, expression('lookup', *([text(1, name)] if name else []), number(2, 1), number(4, n)))
+
+
+numbered = lambda table, name, n: t.nf(NEWCHAIN, text(1, table), text(3, name), number(11, n))
+in_chain = lambda table, n, *more: t.nf(NEWRULE, text(1, table), number(11, n), *more, flags=CREATE | APPEND)
+in_named = lambda table, name, *more, flags=CREATE | APPEND: t.nf(NEWRULE, text(1, table), text(2, name), *more, flags=flags)
+drop = lambda kind, table, n, *more: t.nf(kind, text(1, table), text(3 if kind == DELCHAIN else 2, n), *more)
+two = lambda: [t.table('a'), t.table('b'), t.chain('a', 'here'), t.chain('b', 'there')]
+marks = lambda table, id: t.set(table, 'marks%d' % id, id, 0, 4)
+NOTHING = attribute(4)
+for words, *steps in (
+        ('jump by number', numbered('a', 'to', 7), in_named('a', 'here', goto_id(7))),
+        ('jump to a chain of another table', numbered('b', 'to', 7), in_named('a', 'here', goto_id(7))),
+        ('jump to a chain that is gone', numbered('a', 'to', 7), drop(DELCHAIN, 'a', 'to'), in_named('a', 'here', goto_id(7))),
+        ('jump to a chain that came back', numbered('a', 'to', 7), drop(DELCHAIN, 'a', 'to'), t.chain('a', 'to'), in_named('a', 'here', goto_id(7))),
+        ('jump to one of two with this number', numbered('a', 'to', 7), numbered('a', 'other', 7), drop(DELCHAIN, 'a', 'to'), in_named('a', 'here', goto_id(7))),
+        ('the other of the two', numbered('a', 'to', 7), numbered('a', 'other', 7), drop(DELCHAIN, 'a', 'other'), in_named('a', 'here', goto_id(7))),
+        ('jump to nothing', in_named('a', 'here', goto_id(7))),
+        ('a number for an old chain', numbered('a', 'here', 7), t.chain('a', 'x'), in_named('a', 'x', goto_id(7))),
+        ('rule by number', numbered('a', 'to', 7), in_chain('a', 7, NOTHING)),
+        ('rule in another table', numbered('b', 'to', 7), in_chain('a', 7, NOTHING)),
+        ('rule in a chain that is gone', numbered('a', 'to', 7), drop(DELCHAIN, 'a', 'to'), in_chain('a', 7, NOTHING)),
+        ('look up by number', marks('a', 5), in_named('a', 'here', lookup_id(5))),
+        ('look up in another table', marks('b', 5), in_named('a', 'here', lookup_id(5))),
+        ('look up in a set that is gone', marks('a', 5), drop(DELSET, 'a', 'marks5'), in_named('a', 'here', lookup_id(5))),
+        ('a wrong name with a good number', marks('a', 5), in_named('a', 'here', lookup_id(5, 'nowhere'))),
+        ('elements by number', marks('a', 5), t.nf(NEWELEM, text(1, 'a'), number(4, 5), attribute(3))),
+        ('elements by the second number of a set', marks('a', 5), t.set('a', 'marks5', 6, 0, 4), t.nf(NEWELEM, text(1, 'a'), number(4, 6), attribute(3))),
+        ('one number for two sets', marks('a', 5), t.set('a', 'more', 5, 0, 8), drop(DELSET, 'a', 'marks5'), t.nf(NEWELEM, text(1, 'a'), number(4, 5), attribute(3))),
+        ('elements in another table', marks('b', 5), t.nf(NEWELEM, text(1, 'a'), number(4, 5), attribute(3))),
+        ('elements of a set that is gone', marks('a', 5), drop(DELSET, 'a', 'marks5'), t.nf(NEWELEM, text(1, 'a'), number(4, 5), attribute(3))),
+        ('next to a rule', in_named('a', 'here', number(9, 3), NOTHING), in_named('a', 'here', number(10, 3), NOTHING)),
+        ('next to a rule elsewhere', in_named('b', 'there', number(9, 3), NOTHING), in_named('a', 'here', number(10, 3), NOTHING)),
+        ('next to a rule in another chain', t.chain('a', 'x'), in_named('a', 'x', number(9, 3), NOTHING), in_named('a', 'here', number(10, 3), NOTHING)),
+        ('next to a rule that is gone', in_named('a', 'here', number(9, 3), NOTHING), drop(DELRULE, 'a', 'here', number(9, 3)), in_named('a', 'here', number(10, 3), NOTHING)),
+        ('next to one that was in the middle', *(in_named('a', 'here', number(9, n), NOTHING) for n in range(3)), drop(DELRULE, 'a', 'here', number(9, 1)),
+         in_named('a', 'here', number(10, 1), NOTHING), in_named('a', 'here', number(10, 1), NOTHING, flags=CREATE)),
+        ('next to several that are gone', *(in_named('a', 'here', number(9, n), NOTHING) for n in range(4)), *(drop(DELRULE, 'a', 'here', number(9, n)) for n in (1, 2)),
+         in_named('a', 'here', number(10, 2), NOTHING), in_named('a', 'here', number(10, 1), NOTHING, flags=CREATE)),
+        ('one number for two rules', *(in_named('a', 'here', number(9, 1), NOTHING) for n in range(3)), in_named('a', 'here', number(10, 1), NOTHING), drop(DELRULE, 'a', 'here', number(9, 1))),
+        ('delete by number', in_named('a', 'here', number(9, 3), NOTHING), drop(DELRULE, 'a', 'here', number(9, 3))),
+        ('delete twice', in_named('a', 'here', number(9, 3), NOTHING), drop(DELRULE, 'a', 'here', number(9, 3)), drop(DELRULE, 'a', 'here', number(9, 3))),
+        ('delete a rule elsewhere', in_named('b', 'there', number(9, 3), NOTHING), drop(DELRULE, 'a', 'here', number(9, 3))),
+        ('delete a rule of another chain', t.chain('a', 'x'), in_named('a', 'x', number(9, 3), NOTHING), drop(DELRULE, 'a', 'here', number(9, 3))),
+        ('a table that is gone', numbered('b', 'to', 7), t.nf(DELTABLE, text(1, 'b')), t.table('b'), in_chain('b', 7, NOTHING))):
+    t.batch('tables', *two())
+    t.batch(words, *steps)
+    t.show('a')
+    t.batch('delete', *(t.nf(DELTABLE, text(1, n)) for n in 'ab'))
