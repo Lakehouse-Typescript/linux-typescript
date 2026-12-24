@@ -191,7 +191,7 @@ export class SysFs extends VirtualFs {
     };
     const set = (get: () => Value, max: number, put: (n: number) => void): Attribute => [get, (t, text) => {
       admin(t);
-      put(parseNumber(text, 0, max));
+      put(parseNumber(text, { min: 0, max }));
       d.ns.deviceChanged(d);
     }];
     attributes(dir, {

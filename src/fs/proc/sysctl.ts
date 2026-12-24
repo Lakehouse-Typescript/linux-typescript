@@ -12,7 +12,7 @@ import { netSysctls } from '../../net/sysctl.ts';
 import type { NetSysctl } from '../../net/sysctl.ts';
 import { dirType } from '../vfs.ts';
 import type { DirEmit, Inode } from '../vfs.ts';
-import { parseNumber, TextInode, VirtualDir } from '../virtual.ts';
+import { beforeZero, parseNumber, takeNumbers, TextInode, VirtualDir } from '../virtual.ts';
 import type { TextSpec } from '../virtual.ts';
 import type { ProcFs } from './index.ts';
 
@@ -43,11 +43,27 @@ function strict(spec: Sysctl, settings: Settings): Sysctl {
 
 type NumberField<T> = { [K in keyof T]: T[K] extends number ? K : never }[keyof T];
 
+/** At least one number. */
+function some(text: string, most: number): { values: bigint[]; used: number } {
+  const taken = takeNumbers(text, most);
+  return taken.error || taken.values.length === 0 ? fail(EINVAL) : taken;
+}
+/** The first line of what was written. */
+const line = (text: string): string => beforeZero(text).replace(/\n.*$/s, '');
+
 /** One number that somebody keeps. */
 function number(get: (t: Task) => number, set: ((v: number, t: Task) => void) | null, min = 0, max = 0x7fffffff): Sysctl {
   return {
     read: (t) => `${get(t)}\n`,
-    write: set ? (t, text) => set(parseNumber(text.trimStart().replace(/[\s\0].*$/s, ''), min, max), t) : undefined,
+    write: set
+      ? (t, text) => {
+          const { values, used } = some(text, 1);
+          const n = Number(values[0]);
+          if (n < min || n > max) fail(EINVAL);
+          set(n, t);
+          return used;
+        }
+      : undefined,
     mode: set ? 0o644 : 0o444,
   };
 }
@@ -60,11 +76,11 @@ function kept(initial: string | number): Sysctl {
     words: !numeric,
     read: () => `${value}\n`,
     write: (_t, text) => {
-      const s = text.replace(/\n$/, '');
-      if (!numeric) return void (value = s);
-      const parts = s.trim().split(/\s+/);
-      if (!parts.every((p) => /^-?\d+$/.test(p))) fail(EINVAL);
-      value = value.split('\t').map((old, i) => parts[i] ?? old).join('\t');
+      if (!numeric) return void (value = line(text));
+      const old = value.split('\t');
+      const { values, used } = some(text, old.length);
+      value = old.map((v, i) => values[i] ?? v).join('\t');
+      return used;
     },
   };
 }
@@ -72,8 +88,11 @@ const list = (get: (t: Task) => number[], set: (v: number[], t: Task) => void): 
   read: (t) => `${get(t).join('\t')}\n`,
   write: (t, text) => {
     const next = [...get(t)];
-    text.trim().split(/\s+/).forEach((p, i) => i < next.length && (next[i] = parseNumber(p)));
-    set(next, t);
+    // Those before a mistake count.
+    const { values, used, error } = takeNumbers(text, next.length);
+    values.forEach((v, i) => (next[i] = Number(v)));
+    if (values.length > 0) set(next, t);
+    return error || values.length === 0 ? fail(EINVAL) : used;
   },
 });
 const admin = (t: Task): void => {
@@ -102,14 +121,19 @@ function table(fs: ProcFs): Record<string, Sysctl> {
     read: (t) => `${t.ns.uts[name]}\n`,
     write: (t, text) => {
       if (!t.cred.capable(CAP_SYS_ADMIN, t.ns.uts.userns)) fail(EPERM);
-      t.ns.uts[name] = text.replace(/\n.*$/s, '').slice(0, 64);
+      t.ns.uts[name] = line(text).slice(0, 64);
     },
   });
   const ipc = (name: 'shmMni' | 'shmRmidForced' | 'msgMax' | 'msgMnb' | 'msgMni' | 'mqQueuesMax' | 'mqMsgMax' | 'mqMsgSizeMax' | 'mqMsgDefault' | 'mqMsgSizeDefault', min = 0, max = 0x7fffffff): Sysctl =>
     number((t) => t.ns.ipc[name], (v, t) => void (t.ns.ipc[name] = v), min, max);
   const big = (name: 'shmMax' | 'shmAll'): Sysctl => ({
     read: (t) => `${t.ns.ipc[name]}\n`,
-    write: (t, text) => void (t.ns.ipc[name] = /^\s*\d{1,20}\s*$/.test(text) ? BigInt.asUintN(64, BigInt(text)) : fail(EINVAL)),
+    write: (t, text) => {
+      const { values, used } = some(text, 1);
+      if (values[0]! < 0n || values[0]! >> 64n) fail(EINVAL);
+      t.ns.ipc[name] = values[0]!;
+      return used;
+    },
   });
   const nextId = (table: 'msgs' | 'sems' | 'shm'): Sysctl => number((t) => t.ns.ipc[table].next, (v, t) => void (t.ns.ipc[table].next = v), 0);
   const bootId = uuid(kernel.random(16));
@@ -120,7 +144,7 @@ function table(fs: ProcFs): Record<string, Sysctl> {
     'kernel/cap_last_cap': fixed(40),
     'kernel/cad_pid': { ...kept(1), mode: 0o600 },
     'kernel/core_modes': fixed('file\npipe'),
-    'kernel/core_pattern': { words: true, read: () => `${s.corePattern}\n`, write: (_t, v) => void (s.corePattern = v.replace(/\n.*$/s, '').slice(0, 127)) },
+    'kernel/core_pattern': { words: true, read: () => `${s.corePattern}\n`, write: (_t, v) => void (s.corePattern = line(v).slice(0, 127)) },
     'kernel/core_pipe_limit': kept(0),
     'kernel/core_uses_pid': setting('coreUsesPid', 0, 1),
     'kernel/ctrl-alt-del': kept(0),
@@ -146,7 +170,7 @@ function table(fs: ProcFs): Record<string, Sysctl> {
       write: (t, v) => {
         const { ns } = t.pidRef;
         if (!t.cred.capable(CAP_SYS_ADMIN, ns.userns) && !t.cred.capable(CAP_CHECKPOINT_RESTORE, ns.userns)) fail(EPERM);
-        ns.last = parseNumber(v, 0, ns.max);
+        ns.last = parseNumber(v, { min: 0, max: ns.max });
       },
       mode: 0o666,
     },
@@ -252,7 +276,7 @@ function table(fs: ProcFs): Record<string, Sysctl> {
     'fs/overflowuid': kept(65534),
     'fs/pipe-max-size': {
       read: () => `${pipes.maxSize}\n`,
-      write: (_t, v) => void (pipes.maxSize = Math.max(4096, 2 ** Math.ceil(Math.log2(parseNumber(v, 1, 2 ** 31))))),
+      write: (_t, v) => void (pipes.maxSize = Math.max(4096, 2 ** Math.ceil(Math.log2(parseNumber(v, { min: 1, max: 2 ** 31 }))))),
     },
     'fs/pipe-user-pages-hard': number(() => pipes.hard, (v) => void (pipes.hard = v)),
     'fs/pipe-user-pages-soft': number(() => pipes.soft, (v) => void (pipes.soft = v)),
@@ -265,7 +289,7 @@ function table(fs: ProcFs): Record<string, Sysctl> {
     'user/max_user_namespaces': setting('maxUserNamespaces'),
 
     'vm/admin_reserve_kbytes': kept(8192),
-    'vm/compact_memory': { write: (_t, v) => void parseNumber(v, 1, 1), mode: 0o200 },
+    'vm/compact_memory': { write: (_t, v) => void parseNumber(v, { min: 1, max: 1 }), mode: 0o200 },
     'vm/dirty_background_bytes': kept(0),
     'vm/dirty_background_ratio': kept(10),
     'vm/dirty_bytes': kept(0),
@@ -274,7 +298,7 @@ function table(fs: ProcFs): Record<string, Sysctl> {
     'vm/dirty_writeback_centisecs': setting('dirtyWritebackCentisecs'),
     'vm/drop_caches': {
       write: (_t, v) => {
-        const what = parseNumber(v, 1, 4);
+        const what = parseNumber(v, { min: 1, max: 4 });
         if (what & 3) kernel.filesystems.dropCaches((what & 1) !== 0, (what & 2) !== 0);
       },
       mode: 0o200,

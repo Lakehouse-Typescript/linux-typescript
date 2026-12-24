@@ -29,7 +29,7 @@ import { readPages, RegularFile } from '../regular.ts';
 import { MemFs } from '../tmpfs.ts';
 import { devMajor, devMinor, dirType, O_CLOEXEC, OpenFile, SEEK_CUR, SEEK_SET } from '../vfs.ts';
 import type { DirEmit, Inode, Path } from '../vfs.ts';
-import { LinkInode, parseNumber, TextInode, VirtualDir, VirtualInode } from '../virtual.ts';
+import { beforeZero, LinkInode, parseNumber, TextInode, VirtualDir, VirtualInode } from '../virtual.ts';
 import type { TextSpec } from '../virtual.ts';
 import { pathString } from '../walk.ts';
 import type { Place } from '../walk.ts';
@@ -777,6 +777,8 @@ const mountTable = (mode: number, make: (root: Place) => string): Maker =>
     watch: { queue: who.task.ns.mount.queue, version: () => who.find()?.ns.mount.version ?? 0 },
   }));
 
+/** More of a write is not looked at. */
+const OOM_BYTES = 12;
 function setOomAdj(t: Task, who: Subject, value: number): void {
   const p = who.process;
   if (value < p.oomScoreAdj && value < p.oomScoreAdjMin && !t.capable(CAP_SYS_RESOURCE)) fail(EACCES);
@@ -796,8 +798,8 @@ const PER_THREAD: Record<string, Maker> = {
   cgroup: show(0o444, (who, t) => `0::${who.task.cgroup.path(t.ns.cgroup.root)}${who.task.cgroup.removed ? ' (deleted)' : ''}\n`),
   clear_refs: text(0o200, (who) => ({
     write: (_t, v) => {
-      parseNumber(v, 1, 5);
-      if (v.trim() === '5' && who.space) who.space.peakRss = who.space.rss;
+      const what = parseNumber(v, { min: 1, max: 5, decimal: true });
+      if (what === 5 && who.space) who.space.peakRss = who.space.rss;
     },
   })),
   cmdline: show(0o444, (who) => (who.space ? commandLine(who.space) : '')),
@@ -818,11 +820,11 @@ const PER_THREAD: Record<string, Maker> = {
   fdinfo: (who) => new FdInfoDir(who),
   gid_map: text(0o644, (who) => ({
     read: (t) => showMap(who.task.cred.userns, 'gid', t.cred.userns),
-    write: (t, v) => writeMap(who.task.cred.userns, 'gid', t.cred, v),
+    write: (t, v) => writeMap(who.task.cred.userns, 'gid', t.cred, beforeZero(v)),
   })),
   io: secret(0o400, EACCES, (who) => io(who.process)),
   limits: text(0o644, (who) => ({ read: () => limits(who.process) })),
-  loginuid: note(0o644, 'loginuid', '4294967295', (v) => String(parseNumber(v, 0, 0xffffffff))),
+  loginuid: note(0o644, 'loginuid', '4294967295', (v) => String(parseNumber(v, { max: 0xffffffff, decimal: true, bare: true }))),
   maps: text(0o444, (who) => ({
     open: (t) => who.survey(t),
     read: (t) => (who.space ? maps(who.space, t.fs.root) : ''),
@@ -845,14 +847,18 @@ const PER_THREAD: Record<string, Maker> = {
   oom_adj: text(0o644, (who) => ({
     read: () => `${who.process.oomScoreAdj === 1000 ? 15 : Math.trunc((who.process.oomScoreAdj * 17) / 1000)}\n`,
     write: (t, v) => {
-      const n = parseNumber(v, -17, 15);
+      const n = parseNumber(v.slice(0, OOM_BYTES), { min: -17, max: 15 });
       setOomAdj(t, who, n === 15 ? 1000 : Math.trunc((n * 1000) / 17));
+      return Math.min(v.length, OOM_BYTES);
     },
   })),
   oom_score: show(0o444, (who) => `${who.fs.kernel.processes.badness(who.process)}\n`),
   oom_score_adj: text(0o644, (who) => ({
     read: () => `${who.process.oomScoreAdj}\n`,
-    write: (t, v) => setOomAdj(t, who, parseNumber(v, -1000, 1000)),
+    write: (t, v) => {
+      setOomAdj(t, who, parseNumber(v.slice(0, OOM_BYTES), { min: -1000, max: 1000 }));
+      return Math.min(v.length, OOM_BYTES);
+    },
   })),
   pagemap: (who) => new PageMapInode(who),
   personality: secret(0o400, EPERM, (who) => `${hex(who.task.personality)}\n`),
@@ -863,7 +869,7 @@ const PER_THREAD: Record<string, Maker> = {
   sessionid: show(0o444, () => '4294967295'),
   setgroups: text(0o644, (who) => ({
     read: () => (who.task.cred.userns.setgroupsAllowed ? 'allow\n' : 'deny\n'),
-    write: (t, v) => writeSetgroups(who.task.cred.userns, t.cred, v),
+    write: (t, v) => writeSetgroups(who.task.cred.userns, t.cred, beforeZero(v)),
   })),
   smaps: memory(0o444, (who, t) => (who.space ? smaps(who.space, t.fs.root) : '')),
   smaps_rollup: memory(0o444, (who) => (who.space ? smapsRollup(who.space) : fail(ESRCH))),
@@ -891,14 +897,14 @@ const PER_THREAD: Record<string, Maker> = {
   }),
   uid_map: text(0o644, (who) => ({
     read: (t) => showMap(who.task.cred.userns, 'uid', t.cred.userns),
-    write: (t, v) => writeMap(who.task.cred.userns, 'uid', t.cred, v),
+    write: (t, v) => writeMap(who.task.cred.userns, 'uid', t.cred, beforeZero(v)),
   })),
   wchan: show(0o444, () => '0'),
 };
 
 const PER_PROCESS: Record<string, Maker> = {
-  autogroup: text(0o644, () => ({ read: () => '/autogroup-1 nice 0\n', write: (_t, v) => void parseNumber(v, -20, 19) })),
-  coredump_filter: note(0o644, 'coredump_filter', '00000033\n', (v) => `${hex(parseNumber(v, 0, 0xffffffff) & 0x1ff)}\n`),
+  autogroup: text(0o644, () => ({ read: () => '/autogroup-1 nice 0\n', write: (_t, v) => void parseNumber(v, { min: -20, max: 19 }) })),
+  coredump_filter: note(0o644, 'coredump_filter', '00000033\n', (v) => `${hex(parseNumber(v, { max: 0xffffffff, bare: true }) & 0x1ff)}\n`),
   map_files: (who) => new MapFilesDir(who, 0o500),
   mountstats: mountTable(0o400, mountStats),
   task: (who) => new TaskDir(who),
@@ -921,7 +927,7 @@ const PER_PROCESS: Record<string, Maker> = {
     },
     write: (t, v) => {
       if (t.process !== who.process && !t.capable(CAP_SYS_NICE, who.task.cred.userns)) fail(EPERM);
-      who.task.timerSlack = parseNumber(v, 0) || who.task.defaultSlack;
+      who.task.timerSlack = parseNumber(v, { decimal: true, bare: true }) || who.task.defaultSlack;
     },
   })),
 };

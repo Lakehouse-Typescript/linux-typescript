@@ -91,8 +91,8 @@ export class VirtualDir extends VirtualInode {
 
 export interface TextSpec {
   read?(t: Task): string | Uint8Array;
-  /** Gets each write(2) as a whole, and where in the file it goes. */
-  write?(t: Task, text: ByteString, at: number): Maybe<void>;
+  /** Gets each write(2) as a whole, and where in the file it goes. Returns how much of it was used, if not all. */
+  write?(t: Task, text: ByteString, at: number): Maybe<void | number>;
   /** Checked when it is opened, on top of the permission bits. */
   open?(t: Task, flags: number): void;
   /** For files that poll(2) can watch for changes: the queue, and a number that grows with each change. */
@@ -141,7 +141,7 @@ export class TextFile extends OpenFile {
     if (buf.left > MAX_WRITE) fail(EINVAL);
     const data = buf.takeAll();
     this.content = null;
-    return after(this.spec.write(task as Task, fromBytes(data), at), () => data.length);
+    return after(this.spec.write(task as Task, fromBytes(data), at), (used) => used ?? data.length);
   }
   override seek(_task: TaskContext, offset: number, whence: number): number {
     if (whence === SEEK_CUR) offset += this.pos;
@@ -185,11 +185,44 @@ export class LinkInode extends VirtualInode {
   }
 }
 
-/** Numbers in files written with echo. */
-export function parseNumber(text: ByteString, min = -Infinity, max = Infinity): number {
-  const s = text.trim();
-  if (!/^[-+]?(0x[0-9a-f]+|\d+)$/i.test(s)) fail(EINVAL);
-  const n = s.startsWith('-') ? -Number(s.slice(1)) : Number(s);
+/** What was written ends at the first zero byte. */
+export const beforeZero = (text: ByteString): ByteString => text.replace(/\0.*$/s, '');
+
+/** 0x and a leading zero name other bases, as in C. */
+function fromDigits(digits: string): bigint {
+  return BigInt(/^0[0-7]+$/.test(digits) ? `0o${digits.slice(1)}` : digits);
+}
+export interface NumberStyle {
+  min?: number;
+  max?: number;
+  /** Only digits of base ten. */
+  decimal?: boolean;
+  /** Nothing around it but one newline at the end, and no minus. */
+  bare?: boolean;
+}
+/** The number that was written to a file. */
+export function parseNumber(text: ByteString, { min = -Infinity, max = Infinity, decimal = false, bare = false }: NumberStyle = {}): number {
+  const s = beforeZero(text);
+  const m = (bare ? /^(\+?)(0x[0-9a-f]+|\d+)\n?$/i : /^\s*([-+]?)(0x[0-9a-f]+|\d+)\s*$/i).exec(s) ?? fail(EINVAL);
+  const digits = m[2]!;
+  if (decimal ? !/^\d+$/.test(digits) : /^0\d*[89]/.test(digits)) fail(EINVAL);
+  const n = Number(decimal ? digits : fromDigits(digits)) * (m[1] === '-' ? -1 : 1);
   return n < min || n > max ? fail(EINVAL) : n;
 }
-
+/**
+ * Up to `most` numbers from the start of a text, and how much of it they are.
+ * With white space between them, and anything behind that.
+ */
+export function takeNumbers(text: ByteString, most: number): { values: bigint[]; used: number; error: boolean } {
+  const values: bigint[] = [];
+  const next = /\s*(-?)(0x[0-9a-f]+|0[0-7]*|[1-9]\d*)(?:\s+|$)/iy;
+  let used = 0;
+  while (values.length < most && used < text.length) {
+    next.lastIndex = used;
+    const m = next.exec(text);
+    if (!m) return { values, used, error: true };
+    values.push(fromDigits(m[2]!) * (m[1] ? -1n : 1n));
+    used = next.lastIndex;
+  }
+  return { values, used, error: false };
+}
