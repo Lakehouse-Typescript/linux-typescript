@@ -96,8 +96,6 @@ export class Ext4Super extends SuperBlock {
   private lastCommit: number;
   private countedBytes = 0;
   private recovered = false;
-  /** Error for those who wait for the disk, after the filesystem gave up. 0 as long as it works. */
-  private stopped = 0;
   /** Errors that were passed on, to notice whether a failure is known already. */
   private told = 0;
   /** The last user of the disk noted an error in the journal. */
@@ -189,7 +187,7 @@ export class Ext4Super extends SuperBlock {
 
   /** Let programs know that watch for errors, see FAN_FS_ERROR in fanotify_mark(2). After giving up there is no more news. */
   private tell(errno: number, inode: Inode | null): void {
-    if (this.stopped !== 0) return;
+    if (this.store.frozen) return;
     this.told++;
     this.keeper?.damaged(this, errno, inode);
   }
@@ -213,11 +211,10 @@ export class Ext4Super extends SuperBlock {
   }
 
   /** Nothing is written any more, not even what is waiting. The journal brings back the last good state. */
-  private freeze(why: string, errno = EIO): void {
+  private freeze(why: string): void {
     if (this.store.frozen) return;
     this.message(LOG_ERR, why);
     this.store.frozen = true;
-    this.stopped = errno;
     if (!this.readOnly) this.quietly(() => this.journal?.abort());
     this.readOnly = true;
   }
@@ -411,11 +408,11 @@ export class Ext4Super extends SuperBlock {
   override remount(readOnly: boolean, options: ByteString): void {
     const next = parseOptions(options, this.options);
     if (next.superBlock !== this.options.superBlock || next.noload !== this.options.noload) fail(EINVAL);
-    if (next.abort && this.stopped === 0) {
+    if (next.abort && !this.store.frozen) {
       // For tests of how programs cope with it.
       this.options = next;
       this.tell(ESHUTDOWN, null);
-      this.freeze('gives up, because the option "abort" asks for it', EROFS);
+      this.freeze('gives up, because the option "abort" asks for it');
       return;
     }
     if (readOnly) {
@@ -644,12 +641,13 @@ export class Ext4Super extends SuperBlock {
   }
 
   syncInode(inode: Ext4Inode, dataOnly: boolean): void {
-    if (this.stopped !== 0) fail(this.stopped);
+    // Whoever ran into the failure heard EIO. Observed on a real system: after that it is this one.
+    if (this.store.frozen) fail(EROFS);
     if (this.readOnly) return;
     inode.pages?.writeOut();
     if (dataOnly && inode.pages && inode.layoutChangedIn < this.transaction && inode.pending.empty && inode.shownSize === inode.size) this.disk.flush();
     else this.commit();
-    if (this.stopped !== 0) fail(this.stopped);
+    if (this.store.frozen) fail(EROFS);
   }
 
   override writeback(): void {

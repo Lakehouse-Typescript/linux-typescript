@@ -114,11 +114,12 @@ test('trouble with the disk is told once', { skip: noTools }, () => {
   const disk = makeImage(16 * MB);
   const fs = mount(disk);
   const heard = listen(fs);
-  fs.root.create('file', 0o100644, ROOT, 0);
+  const file = fs.root.create('file', 0o100644, ROOT, 0);
   disk.write = () => {
     throw new Errno(EIO);
   };
-  assert.throws(() => fs.sync(), { errno: EIO });
+  assert.throws(() => fsync(file), { errno: EIO });
+  assert.throws(() => fsync(file), { errno: EROFS });
   assert.throws(() => fs.root.create('late', 0o100644, ROOT, 0), { errno: EROFS });
   fs.shutdown();
   assert.deepEqual(heard, [`${EIO}`]);

@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict';
 import { MemoryDisk } from '../../src/fs/block.ts';
 import type { Ext4Super } from '../../src/fs/ext4/filesystem.ts';
+import { FL } from '../../src/fs/ext4/layout.ts';
 import { isDir, isLink } from '../../src/fs/vfs.ts';
 import type { Inode } from '../../src/fs/vfs.ts';
 import { EIO, Errno, fail } from '../../src/kernel/errno.ts';
@@ -98,7 +99,7 @@ function disturb(fs: Ext4Super, found: readonly Inode[], random: Random): void {
     const file = files.length > 0 ? random.pick(files) : null;
     const name = `new${serial++}`;
     attempt(() => {
-      switch (random.below(10)) {
+      switch (random.below(11)) {
         case 0: case 1: return void dir.create(name, 0o100600, ROOT, 0);
         case 2: return void dir.mkdir(name, 0o755, ROOT);
         case 3: return void (file && write(file, random.below(400_000), pattern(20_000, i)));
@@ -122,6 +123,10 @@ function disturb(fs: Ext4Super, found: readonly Inode[], random: Random): void {
             inode.unpin();
           }
           return;
+        }
+        case 9: {
+          const inode = random.pick(found);
+          return inode.setFlags(inode.attributes ^ FL.EXTENTS);
         }
         default: return void (file && random.chance(0.3) ? fsync(file) : fs.sync());
       }
