@@ -1,5 +1,6 @@
 /** All filesystems of the machine: types, mounted instances, and what they share. */
 import { PAGE_SIZE } from '../cpu/layout.ts';
+import { reclaimAny } from '../kernel/cgroup-reclaim.ts';
 import { CAP_SYS_ADMIN } from '../kernel/cred.ts';
 import type { UserNamespace } from '../kernel/cred.ts';
 import { EACCES, EBUSY, EINVAL, ENODEV, ENOENT, ENOTBLK, EPERM, Errno, fail } from '../kernel/errno.ts';
@@ -316,18 +317,14 @@ export class FileSystems implements Keeper {
   private reclaim(): boolean {
     const { phys } = this.kernel;
     const enough = 512;
-    let freed = 0;
-    const shrink = (): void => {
-      for (const c of [...phys.caches]) {
-        if (freed >= enough) return;
-        freed += c.shrink(enough - freed);
-      }
-      for (const v of [...phys.droppable]) {
-        if (freed >= enough) return;
-        freed += v.space.dropPages(v, enough - freed);
-      }
+    const free = (wanted?: (frame: number) => boolean): number => {
+      let n = 0;
+      for (const c of [...phys.caches]) if (n < enough) n += c.shrink(enough - n, 0, Infinity, wanted);
+      for (const v of [...phys.droppable]) if (n < enough) n += v.space.dropPages(v, enough - n, wanted);
+      return n;
     };
-    shrink();
+    const shrink = (): number => reclaimAny(this.kernel.cgroups, free);
+    let freed = shrink();
     if (freed === 0) {
       let wrote = false;
       for (const c of [...phys.caches]) {
@@ -339,7 +336,7 @@ export class FileSystems implements Keeper {
           if (!(e instanceof Errno)) throw e;
         }
       }
-      if (wrote) shrink();
+      if (wrote) freed = shrink();
     }
     return freed > 0;
   }

@@ -17,7 +17,7 @@ import type { Devices } from '../fs/devices.ts';
 import type { FileOps } from '../fs/ops.ts';
 import type { FileSystems } from '../fs/registry.ts';
 import { getU64 } from '../lib/struct.ts';
-import { FAULT_OOM, FAULT_WATCHED, SIGBUS as FAULT_BUS } from '../mm/address-space.ts';
+import { FAULT_LATER, FAULT_OOM, FAULT_WATCHED, SIGBUS as FAULT_BUS } from '../mm/address-space.ts';
 import type { AddressSpace, Machine } from '../mm/address-space.ts';
 import { PhysMem } from '../mm/phys.ts';
 import { PageNeeded } from '../mm/watch.ts';
@@ -251,7 +251,12 @@ export class Kernel implements KernelServices, Machine, CpuHost {
   // -------------------------------------------------------------------------
 
   pageFault(va: number, access: Access): boolean {
-    return this.activeSpace?.fault(va, access) ?? false;
+    const space = this.activeSpace;
+    if (!space?.fault(va, access)) return false;
+    // Page after page could take a whole time slice, far above the limits of the group.
+    if (!this.scheduler.current?.burdened) return true;
+    space.faultSignal = FAULT_LATER;
+    return false;
   }
   readTime(): bigint {
     return BigInt(Math.floor(this.now() / 100));
@@ -449,6 +454,7 @@ export class Kernel implements KernelServices, Machine, CpuHost {
       t.routine = (fault.watcher as Userfault).wait(t, fault, false);
       return;
     }
+    if (space.faultSignal === FAULT_LATER) return;
     const addr = this.phys.view.getBigUint64(STATE_FAULT_ADDR, true);
     if (space.faultSignal === FAULT_OOM) {
       this.processes.outOfMemory(t);

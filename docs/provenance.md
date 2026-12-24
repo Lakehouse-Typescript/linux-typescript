@@ -59,6 +59,7 @@ This table names the document behind each part.
 | Guard pages, reports about address ranges | madvise(2), the kernel document on proc (PROCMAP_QUERY), programs run on a real 6.18 system |
 | Core dumps | core(5), elf(5), the note types that gdb and readelf show for cores of a real system |
 | Control groups | cgroups(7), cgroup_namespaces(7), the kernel document "Control Group v2", files of a real 6.18 system |
+| Which cached pages go under memory.min and memory.low | the kernel document "Control Group v2": a parent's protection is shared by what the children use of theirs, and the overage decides how much each gives |
 | The sys filesystem | sysfs(5), the kernel's ABI documents, files of a real 6.18 system |
 | /proc/config.gz | proc(5), RFC 1951 and RFC 1952 for the compression |
 | Process descriptors: PIDFD_GET_INFO | pidfd_open(2), ioctl_pidfd(2), programs run on a real 6.18 system |

@@ -48,6 +48,8 @@ export const BUS_ADRERR = 2;
 export const FAULT_OOM = -1;
 /** A watcher in user space has to do something first. `waitsFor` tells more. */
 export const FAULT_WATCHED = -2;
+/** The page is there. The thread has something else to do before it goes on. */
+export const FAULT_LATER = -3;
 /** Not an address: the bytes are stored when the system call is over. */
 const LATER = -3;
 

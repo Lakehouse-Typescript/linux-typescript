@@ -9,6 +9,7 @@
  */
 import type { Attachments } from './bpf/cgroup.ts';
 import type { OpenFile } from '../fs/vfs.ts';
+import { reclaim } from './cgroup-reclaim.ts';
 import type { UserNamespace } from './cred.ts';
 import { EAGAIN, EBADF, EBUSY, EINVAL, ENODEV, ENOENT, EOPNOTSUPP, fail } from './errno.ts';
 import type { Kernel } from './kernel.ts';
@@ -544,20 +545,7 @@ export class Cgroup {
   }
   /** Give back cached file pages and what may be dropped. Returns the number of frames. */
   shrink(pages: number): number {
-    const { phys } = this.tree.kernel;
-    const ours = (frame: number): boolean => phys.payers[frame] !== 0 && this.tree.payerOf(phys.payers[frame]!).isBelow(this);
-    let freed = 0;
-    for (const cache of [...phys.caches]) {
-      if (freed >= pages) break;
-      if (cache.permanent) continue;
-      if (cache.dirtyCount > 0) cache.writeOut();
-      freed += cache.shrink(pages - freed, 0, Infinity, ours);
-    }
-    for (const v of [...phys.droppable]) {
-      if (freed >= pages) break;
-      freed += v.space.dropPages(v, pages - freed, ours);
-    }
-    return freed;
+    return reclaim(this, pages);
   }
   /** Over memory.max: make room, or end a process. */
   private *enforceMax(t: Task): Blocking<void> {
