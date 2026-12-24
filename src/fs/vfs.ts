@@ -65,6 +65,7 @@ export const FS_SYNC_FL = 0x8;
 export const FS_IMMUTABLE_FL = 0x10;
 export const FS_APPEND_FL = 0x20;
 export const FS_NODUMP_FL = 0x40;
+export const FS_COMPR_FL = 0x4;
 export const FS_NOATIME_FL = 0x80;
 
 export interface Owner {
@@ -332,6 +333,10 @@ export abstract class SuperBlock {
   maxFileSize = 2 ** 53 - 1;
   nameMax = 255;
   readOnly = false;
+  /** Files know when they were made. */
+  birthTimes = false;
+  /** Which STATX_ATTR_* bits its files can have. */
+  statxAttributes = 0;
   /** MS_SYNCHRONOUS, MS_DIRSYNC, MS_MANDLOCK and MS_LAZYTIME, as given to mount(2). */
   syncFlags = 0;
   /** Owner of the mount, decides about capabilities over it. */

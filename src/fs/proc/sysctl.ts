@@ -69,6 +69,7 @@ function uuid(bytes: Uint8Array): string {
 function table(fs: ProcFs): Record<string, Sysctl> {
   const { kernel } = fs;
   const s = kernel.settings;
+  const { pipes } = kernel.filesystems;
   const setting = (name: NumberField<Settings>, min = 0, max = 0x7fffffff): Sysctl => number(() => s[name], (v) => void (s[name] = v), min, max);
   const flag = (name: 'protectedSymlinks' | 'protectedHardlinks'): Sysctl => number(() => (s[name] ? 1 : 0), (v) => void (s[name] = v !== 0), 0, 1);
   /** For the few that only a privileged process may tighten or loosen. */
@@ -217,11 +218,11 @@ function table(fs: ProcFs): Record<string, Sysctl> {
     'fs/overflowgid': kept(65534),
     'fs/overflowuid': kept(65534),
     'fs/pipe-max-size': {
-      read: () => `${s.pipeMaxSize}\n`,
-      write: (_t, v) => void (s.pipeMaxSize = Math.max(4096, 2 ** Math.ceil(Math.log2(parseNumber(v, 1, 2 ** 31))))),
+      read: () => `${pipes.maxSize}\n`,
+      write: (_t, v) => void (pipes.maxSize = Math.max(4096, 2 ** Math.ceil(Math.log2(parseNumber(v, 1, 2 ** 31))))),
     },
-    'fs/pipe-user-pages-hard': kept(0),
-    'fs/pipe-user-pages-soft': setting('pipeUserPagesSoft'),
+    'fs/pipe-user-pages-hard': number(() => pipes.hard, (v) => void (pipes.hard = v)),
+    'fs/pipe-user-pages-soft': number(() => pipes.soft, (v) => void (pipes.soft = v)),
     'fs/protected_fifos': setting('protectedFifos', 0, 2),
     'fs/protected_hardlinks': flag('protectedHardlinks'),
     'fs/protected_regular': setting('protectedRegular', 0, 2),

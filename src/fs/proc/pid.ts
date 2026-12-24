@@ -444,12 +444,13 @@ function vmFlags(space: AddressSpace, v: Vma): string {
   if (v.dontFork) out.push('dc');
   if (v.accounted) out.push('ac');
   if (v.noReserve) out.push('nr');
-  if (v.dontDump) out.push('dd');
   if (v.wipeOnFork) out.push('wf');
+  if (v.dontDump) out.push('dd');
   if (v.huge > 0) out.push('hg');
   if (v.huge < 0) out.push('nh');
   if (space.guards?.some(v.start, v.end)) out.push('gu');
   if (v.sealed) out.push('sl');
+  if (v.droppable) out.push('dp');
   return `VmFlags: ${out.join(' ')} \n`;
 }
 function smaps(space: AddressSpace, root: Place): string {

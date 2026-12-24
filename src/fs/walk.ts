@@ -20,7 +20,7 @@ import { checkAcl } from './acl.ts';
 import type { DentryNode } from './dentry.ts';
 import { MS_NOEXEC, MS_NOSYMFOLLOW } from './mount.ts';
 import type { MountNode } from './mount.ts';
-import { FS_IMMUTABLE_FL, isDir, isLink, S_IFMT, S_ISVTX } from './vfs.ts';
+import { FS_IMMUTABLE_FL, isDir, isLink, isReg, S_ISVTX } from './vfs.ts';
 import type { Inode } from './vfs.ts';
 
 export const MAY_EXEC = 1;
@@ -75,13 +75,13 @@ export function permittedFor(cred: Cred, inode: Inode, mask: number): boolean {
 /** Fail unless `mask` is allowed. */
 export function demand(task: Task, place: Place, mask: number): void {
   const { inode } = place.dentry;
-  if (mask & MAY_WRITE) {
-    const type = inode.mode & S_IFMT;
-    if (place.mount.readOnly && (type === 0o100000 || type === 0o040000 || type === 0o120000)) fail(EROFS);
-    if (inode.attributes & FS_IMMUTABLE_FL) fail(EPERM);
-  }
+  // Pipes, sockets and devices store nothing in the filesystem.
+  const stored = (mask & MAY_WRITE) !== 0 && (isReg(inode.mode) || isDir(inode.mode) || isLink(inode.mode));
+  if (stored && place.mount.sb.readOnly) fail(EROFS);
+  if (mask & MAY_WRITE && inode.attributes & FS_IMMUTABLE_FL) fail(EPERM);
   if (mask & MAY_EXEC && !isDir(inode.mode) && (place.mount.flags & MS_NOEXEC) !== 0) fail(EACCES);
   if (!permitted(task, inode, mask)) fail(EACCES);
+  if (stored && place.mount.readOnly) fail(EROFS);
 }
 
 /** The top mount on a directory. */

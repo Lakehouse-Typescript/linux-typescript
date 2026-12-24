@@ -76,6 +76,7 @@ export interface MapRequest {
   pageOffset?: number;
   growsDown?: boolean;
   noReserve?: boolean;
+  droppable?: boolean;
   label?: string;
   segment?: Vma['segment'];
 }
@@ -86,7 +87,7 @@ export const pageUp = (a: number): number => Math.ceil(a / PAGE_SIZE) * PAGE_SIZ
 /** The memory of a program: its mappings, its page table, and the kernel's access to it. */
 export class AddressSpace implements UserMemory {
   readonly machine: Machine;
-  private readonly phys: PhysMem;
+  readonly phys: PhysMem;
   /** Sorted by address, never overlapping. */
   vmas: Vma[] = [];
   private lastHit: Vma | null = null;
@@ -428,9 +429,10 @@ export class AddressSpace implements UserMemory {
     v.pageOffset = r.pageOffset ?? 0;
     v.growsDown = r.growsDown ?? false;
     v.noReserve = r.noReserve ?? false;
+    v.droppable = v.wipeOnFork = v.dontDump = r.droppable ?? false;
     v.label = r.label ?? '';
     v.segment = r.segment ?? null;
-    if (this.lockFuture) {
+    if (this.lockFuture && !v.droppable) {
       v.locked = true;
       v.lockOnFault = this.lockFutureOnFault;
     }
@@ -439,7 +441,7 @@ export class AddressSpace implements UserMemory {
     this.insert(v);
     this.join(r.start, end);
     const result = this.find(r.start)!;
-    if (result.locked && !result.lockOnFault) this.populate(r.start, end, false);
+    if (this.lockFuture && !this.lockFutureOnFault) this.populate(r.start, end, false);
     return result;
   }
 
@@ -512,7 +514,7 @@ export class AddressSpace implements UserMemory {
   remap(old: number, oldLength: number, newLength: number, target: number | null, mayMove: boolean, keepOld: boolean): number {
     const v = this.find(old);
     if (!v) return fail(EFAULT);
-    if (v.sealed) fail(EPERM);
+    if (v.sealed || this.overlapping(old, old + oldLength).some((o) => o.sealed)) fail(EPERM);
     if (oldLength === 0) {
       // A second view of shared memory.
       if (!v.shared) fail(EINVAL);
@@ -573,6 +575,18 @@ export class AddressSpace implements UserMemory {
   /** Forget the content of private pages, and the view of shared ones (MADV_DONTNEED). */
   discard(start: number, end: number): void {
     for (const v of this.overlapping(start, end)) this.release(Math.max(v.start, start), Math.min(v.end, end));
+  }
+
+  /** Throw away up to `most` pages of a droppable mapping. Returns how many went. */
+  dropPages(v: Vma, most: number, wanted?: (frame: number) => boolean): number {
+    let n = 0;
+    for (let va = v.start; va < v.end && n < most; va += PAGE_SIZE) {
+      const page = this.inspect(va);
+      if (!page || (wanted && !wanted(page.frame))) continue;
+      this.release(va, va + PAGE_SIZE);
+      n++;
+    }
+    return n;
   }
 
   /** madvise(MADV_GUARD_INSTALL): the content goes, and every access is an error. */

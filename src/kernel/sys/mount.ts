@@ -374,7 +374,8 @@ class ConfigFile extends AnonFile {
   source: ByteString | null = null;
   readonly options: ByteString[] = [];
   readOnly = false;
-  made: SuperBlock | null = null;
+  /** A mount that waits for fsmount(2). It keeps the filesystem in use. */
+  made: MountNode | null = null;
   /** The mount was taken, or making it failed. */
   spent = false;
   private readonly messages: string[] = [];
@@ -401,6 +402,7 @@ class ConfigFile extends AnonFile {
   }
   protected override release(): void {
     this.target?.release();
+    if (this.made) removeTree(this.made);
   }
 }
 
@@ -480,7 +482,7 @@ function configure(t: Task, fd: number, cmd: number, keyAt: number, value: numbe
     checkVisible(t, c.type);
     const sb = t.kernel.filesystems.open(t, c.type, c.source, options, c.readOnly);
     if (cmd === 8 && sb.mounts > 0) fail(EBUSY);
-    c.made = sb;
+    c.made = t.kernel.filesystems.mountOf(sb, 0, t);
   } catch (e) {
     c.spent = true;
     if (e instanceof Errno) c.complain(`${c.type}: Can't open: error ${e.errno}`);
@@ -573,10 +575,12 @@ export const mountCalls: Table = {
     if (attributes & ~(ATTR_ALL & ~ATTR.IDMAP)) fail(EINVAL);
     const mode = attrToFlags(attributes);
     const c = configArg(t, fd | 0);
-    const sb = c.made ?? fail(EINVAL);
     if (c.spent) fail(EBUSY);
+    const mount = c.made ?? fail(EINVAL);
+    mount.flags = mode;
     c.spent = true;
-    return install(t, new DetachedFile(t, t.kernel.filesystems.mountOf(sb, mode, t), 0), (flags & 1) !== 0);
+    c.made = null;
+    return install(t, new DetachedFile(t, mount, 0), (flags & 1) !== 0);
   },
   mount_setattr: (t, dirfd, path, flags, attr, size) => setAttributes(t, dirfd | 0, path, flags | 0, attr, size),
 };

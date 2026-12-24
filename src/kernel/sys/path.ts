@@ -5,11 +5,11 @@ import { DentryNode } from '../../fs/dentry.ts';
 import { fileHandle, HANDLE_SIZE, HANDLE_TYPE } from '../../fs/handle.ts';
 import type { TimeChange } from '../../fs/ops.ts';
 import {
-  devMajor, devMinor, FS_APPEND_FL, FS_IMMUTABLE_FL, FS_NODUMP_FL, isDir, isLink, O_CLOEXEC, O_CREAT, O_LARGEFILE, O_PATH, O_TMPFILE, O_TRUNC, S_IFBLK, S_IFCHR, S_IFMT,
+  devMajor, devMinor, FS_APPEND_FL, FS_COMPR_FL, FS_IMMUTABLE_FL, FS_NODUMP_FL, isDir, isLink, O_CLOEXEC, O_CREAT, O_LARGEFILE, O_PATH, O_TMPFILE, O_TRUNC, S_IFBLK, S_IFMT,
 } from '../../fs/vfs.ts';
 import type { Inode, OpenFile, SuperBlock } from '../../fs/vfs.ts';
 import {
-  demand, MAY_EXEC, MAY_WRITE, PATH_MAX, pathString, permitted, RESOLVE_BENEATH, RESOLVE_CACHED, RESOLVE_IN_ROOT, walk,
+  demand, MAY_EXEC, PATH_MAX, pathString, permitted, RESOLVE_BENEATH, RESOLVE_CACHED, RESOLVE_IN_ROOT, walk,
 } from '../../fs/walk.ts';
 import type { Place, WalkOptions } from '../../fs/walk.ts';
 import { toBytes } from '../../lib/bytes.ts';
@@ -17,7 +17,7 @@ import type { ByteString } from '../../lib/bytes.ts';
 import { StructReader, StructWriter } from '../../lib/struct.ts';
 import { CAP_DAC_READ_SEARCH, CAP_SYS_CHROOT, CAPS_NONE } from '../cred.ts';
 import {
-  E2BIG, EACCES, EAGAIN, EINVAL, ENAMETOOLONG, ENOENT, ENOTDIR, EOPNOTSUPP, EOVERFLOW, EPERM, ERANGE, EROFS, ESTALE, fail,
+  E2BIG, EACCES, EAGAIN, EINVAL, ENAMETOOLONG, ENOENT, ENOTDIR, EOPNOTSUPP, EOVERFLOW, EPERM, ERANGE, ESTALE, fail,
 } from '../errno.ts';
 import type { Task } from '../task.ts';
 import { after, isBlocking } from '../wait.ts';
@@ -87,21 +87,24 @@ function statx(t: Task, dirfd: number, addr: number, flags: number, mask: number
   checkFlags(flags, AT_SYMLINK_NOFOLLOW | AT_NO_AUTOMOUNT | AT_EMPTY_PATH | 0x6000);
   const { inode, place } = inodeAt(t, dirfd, addr, flags);
   const { userns } = t.cred;
-  let have = STATX_BASIC | STATX_BTIME;
+  const { sb } = inode;
+  let have = STATX_BASIC | (sb.birthTimes ? STATX_BTIME : 0);
   const mount = place?.mount as MountNode | undefined;
   if (mount) have |= mask & STATX_MNT_ID_UNIQUE ? STATX_MNT_ID_UNIQUE : STATX_MNT_ID;
   let attributes = 0;
   if (inode.attributes & FS_IMMUTABLE_FL) attributes |= 0x10;
   if (inode.attributes & FS_APPEND_FL) attributes |= 0x20;
   if (inode.attributes & FS_NODUMP_FL) attributes |= 0x40;
+  if (inode.attributes & FS_COMPR_FL) attributes |= 4;
+  attributes &= sb.statxAttributes;
   if (place && place.dentry === place.mount.root) attributes |= 0x2000;
   const disk = (inode.mode & S_IFMT) === S_IFBLK ? t.kernel.devices.blockDevice(inode.rdev) : undefined;
   const direct = (mask & STATX_DIOALIGN) !== 0 && (disk !== undefined || (inode.pages !== null && !inode.pages.permanent));
   if (direct) have |= STATX_DIOALIGN;
   const w = new StructWriter(256);
   w.u32(have).u32(inode.sb.blockSize).u64(attributes).u32(inode.nlink).u32(userns.showUid(inode.uid)).u32(userns.showGid(inode.gid));
-  w.u16(inode.mode).u16(0).u64(inode.ino).u64(inode.size).u64(inode.blocks).u64(0x2070);
-  for (const time of [inode.atime, inode.btime, inode.ctime, inode.mtime]) {
+  w.u16(inode.mode).u16(0).u64(inode.ino).u64(inode.size).u64(inode.blocks).u64(sb.statxAttributes | 0x203000);
+  for (const time of [inode.atime, sb.birthTimes ? inode.btime : 0n, inode.ctime, inode.mtime]) {
     const seconds = floorDiv(time);
     w.u64(seconds).u32(Number(time - seconds * NS)).u32(0);
   }
@@ -142,13 +145,8 @@ function access(t: Task, dirfd: number, addr: number, mode: number, flags: numbe
   try {
     const { inode, place } = inodeAt(t, dirfd, addr, flags);
     if (mode === 0) return 0;
-    if (mode & MAY_EXEC && place && !isDir(inode.mode) && place.mount.flags & MS_NOEXEC) fail(EACCES);
-    if (mode & MAY_WRITE && place) {
-      const type = inode.mode & S_IFMT;
-      if (place.mount.readOnly && type !== S_IFCHR && type !== S_IFBLK && type !== 0o010000 && type !== 0o140000) fail(EROFS);
-      if (inode.attributes & FS_IMMUTABLE_FL) fail(EPERM);
-    }
-    if (!permitted(t, inode, mode)) fail(EACCES);
+    if (place) demand(t, place, mode);
+    else if (!permitted(t, inode, mode)) fail(EACCES);
     return 0;
   } finally {
     t.cred = own;

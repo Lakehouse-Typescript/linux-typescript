@@ -538,7 +538,7 @@ export class Cgroup {
     this.memoryEvents.local.add(name);
     for (let g: Cgroup = this; g.parent; g = g.parent) g.memoryEvents.all.add(name);
   }
-  /** Give back cached file pages. Returns the number of frames. */
+  /** Give back cached file pages and what may be dropped. Returns the number of frames. */
   shrink(pages: number): number {
     const { phys } = this.tree.kernel;
     const ours = (frame: number): boolean => phys.payers[frame] !== 0 && this.tree.payerOf(phys.payers[frame]!).isBelow(this);
@@ -548,6 +548,10 @@ export class Cgroup {
       if (cache.permanent) continue;
       if (cache.dirtyCount > 0) cache.writeOut();
       freed += cache.shrink(pages - freed, 0, Infinity, ours);
+    }
+    for (const v of [...phys.droppable]) {
+      if (freed >= pages) break;
+      freed += v.space.dropPages(v, pages - freed, ours);
     }
     return freed;
   }

@@ -1,6 +1,7 @@
 /** Pipes and FIFOs, see pipe(7) and fifo(7). */
 import type { TaskContext } from '../kernel/context.ts';
-import { EAGAIN, EBUSY, EINVAL, ENOTTY, ENXIO, EPERM, EPIPE, fail, RESTART_IF_ALLOWED } from '../kernel/errno.ts';
+import { CAP_SYS_ADMIN, CAP_SYS_RESOURCE } from '../kernel/cred.ts';
+import { EAGAIN, EBUSY, EINVAL, ENFILE, ENOTTY, ENXIO, EPERM, EPIPE, fail, RESTART_IF_ALLOWED } from '../kernel/errno.ts';
 import type { IoBuf } from '../kernel/iobuf.ts';
 import { SIGPIPE } from '../kernel/signals.ts';
 import { POLLERR, POLLHUP, POLLIN, POLLOUT, POLLRDNORM, POLLWRNORM, WaitQueue } from '../kernel/wait.ts';
@@ -27,7 +28,7 @@ const spare: Uint8Array[] = [];
 
 export class Pipe {
   private slots: Slot[] = [];
-  private limit = DEFAULT_SLOTS;
+  private limit: number;
   /** Open ends. */
   readers = 0;
   writers = 0;
@@ -38,6 +39,19 @@ export class Pipe {
   readonly roomQueue = new WaitQueue();
   readonly openQueue = new WaitQueue();
 
+  private readonly quota: PipeQuota;
+  private readonly owner: number;
+
+  constructor(quota: PipeQuota, owner: number, slots: number) {
+    this.quota = quota;
+    this.owner = owner;
+    this.limit = slots;
+    quota.add(owner, slots);
+  }
+  /** Both ends are closed. */
+  end(): void {
+    this.quota.add(this.owner, -this.limit);
+  }
   get size(): number {
     let n = 0;
     for (const s of this.slots) n += s.end - s.start;
@@ -138,17 +152,49 @@ export class Pipe {
   }
 
   /** F_SETPIPE_SZ */
-  resize(bytes: number): number {
+  resize(t: TaskContext, bytes: number): number {
     if (bytes > 2 ** 31) fail(EINVAL);
     const slots = 2 ** Math.ceil(Math.log2(Math.max(1, Math.ceil(bytes / SLOT))));
+    if (slots > this.limit && !this.quota.mayGrow(t, this.owner, slots, slots - this.limit)) fail(EPERM);
     if (slots < this.slots.length) fail(EBUSY);
+    this.quota.add(this.owner, slots - this.limit);
     this.limit = slots;
     this.roomQueue.wakeAll(POLLOUT | POLLWRNORM);
     return this.capacity;
   }
-  mayResize(task: TaskContext, bytes: number, max: number, privileged: boolean): void {
-    void task;
-    if (bytes > max && !privileged && bytes > this.capacity) fail(EPERM);
+}
+
+/** How much room every user has in pipes, with the limits of pipe(7). */
+export class PipeQuota {
+  /** In /proc/sys/fs, sizes in bytes and pages. */
+  maxSize = 1048576;
+  soft = 16384;
+  hard = 0;
+  private readonly pages = new Map<number, number>();
+
+  add(user: number, pages: number): void {
+    const n = (this.pages.get(user) ?? 0) + pages;
+    if (n > 0) this.pages.set(user, n);
+    else this.pages.delete(user);
+  }
+  private static unlimited(t: TaskContext): boolean {
+    return t.capable(CAP_SYS_RESOURCE) || t.capable(CAP_SYS_ADMIN);
+  }
+  create(t: TaskContext): Pipe {
+    const user = t.cred.uid;
+    let slots = t.capable(CAP_SYS_RESOURCE) ? DEFAULT_SLOTS : Math.min(DEFAULT_SLOTS, Math.floor(this.maxSize / SLOT));
+    if (!PipeQuota.unlimited(t)) {
+      const have = this.pages.get(user) ?? 0;
+      if (this.soft > 0 && have + slots > this.soft) slots = Math.min(slots, 2);
+      if (this.hard > 0 && have + slots > this.hard) fail(ENFILE);
+    }
+    return new Pipe(this, user, slots);
+  }
+  mayGrow(t: TaskContext, user: number, slots: number, more: number): boolean {
+    if (slots * SLOT > this.maxSize && !t.capable(CAP_SYS_RESOURCE)) return false;
+    if (PipeQuota.unlimited(t)) return true;
+    const all = (this.pages.get(user) ?? 0) + more;
+    return !(this.soft > 0 && all > this.soft) && !(this.hard > 0 && all > this.hard);
   }
 }
 
@@ -272,31 +318,36 @@ export class PipeFile extends OpenFile {
     if (this.writable) pipe.writers--;
     if (pipe.readers === 0) pipe.roomQueue.wakeAll(POLLERR | POLLOUT);
     if (pipe.writers === 0) pipe.dataQueue.wakeAll(POLLHUP | POLLIN);
+    if (pipe.readers > 0 || pipe.writers > 0) return;
     // The content of a FIFO is gone when nobody has it open.
-    if (this.named && pipe.readers === 0 && pipe.writers === 0) this.inode.attached.delete(fifoPipe);
+    if (this.named) this.inode.attached.delete(fifoPipe);
+    pipe.end();
   }
 }
 
 const fifoPipe = Symbol('pipe of a FIFO');
 
 /** pipe2(2) */
-export function makePipe(fs: HiddenFs, now: bigint, owner: { uid: number; gid: number }, flags: number): [PipeFile, PipeFile] {
-  const inode = new HiddenInode(fs, S_IFIFO | 0o600, now);
-  inode.uid = owner.uid;
-  inode.gid = owner.gid;
-  const pipe = new Pipe();
+export function makePipe(t: TaskContext, fs: HiddenFs, quota: PipeQuota, flags: number): [PipeFile, PipeFile] {
+  const pipe = quota.create(t);
+  const inode = new HiddenInode(fs, S_IFIFO | 0o600, t.kernel.realtime());
+  inode.uid = t.cred.fsuid;
+  inode.gid = t.cred.fsgid;
   const read = new PipeFile(inode, null, O_RDONLY | (flags & ~O_DIRECT), pipe);
   const write = new PipeFile(inode, null, O_WRONLY | flags, pipe);
   return [read, write];
 }
 
 /** Opening a FIFO waits for the other side, see fifo(7). */
-export function openFifo(task: TaskContext, inode: Inode, path: Path, flags: number): Maybe<PipeFile> {
+export function openFifo(task: TaskContext, inode: Inode, path: Path, flags: number, quota: PipeQuota): Maybe<PipeFile> {
   let pipe = inode.attached.get(fifoPipe) as Pipe | undefined;
-  if (!pipe) inode.attached.set(fifoPipe, (pipe = new Pipe()));
+  if (!pipe) inode.attached.set(fifoPipe, (pipe = quota.create(task)));
   const mode = flags & O_ACCMODE;
   if (mode === O_WRONLY && pipe.readers === 0 && flags & 0o4000) {
-    if (pipe.writers === 0) inode.attached.delete(fifoPipe);
+    if (pipe.writers === 0) {
+      inode.attached.delete(fifoPipe);
+      pipe.end();
+    }
     fail(ENXIO);
   }
   const file = new PipeFile(inode, path, flags, pipe);

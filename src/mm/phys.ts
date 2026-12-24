@@ -1,6 +1,7 @@
 import { ENOMEM, fail } from '../kernel/errno.ts';
 import type { PageCache } from '../fs/pagecache.ts';
 import { FIRST_FRAME, PAGE_SHIFT, PAGE_SIZE } from '../cpu/layout.ts';
+import type { Vma } from './vma.ts';
 
 /**
  * The machine's memory, handed out in 4 KiB frames with a use count each.
@@ -25,6 +26,8 @@ export class PhysMem {
   private freeCount = 0;
   /** All page caches that hold frames, oldest first. */
   readonly caches = new Set<PageCache>();
+  /** Mappings whose content may be thrown away. */
+  readonly droppable = new Set<Vma>();
   /** Asked to release memory when frames run out. Returns true if it freed something. */
   reclaim: (() => boolean) | null = null;
   /** Called before a frame that held program code goes back to the free list. */

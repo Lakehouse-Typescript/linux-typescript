@@ -19,6 +19,7 @@ import { IN_ACCESS, IN_CLOSE_NOWRITE, IN_CLOSE_WRITE, IN_MODIFY, IN_UNMOUNT } fr
 import { FileLocks } from './locks.ts';
 import { MountNode, MS_NODEV, PathRef } from './mount.ts';
 import { NsFs } from './nsfs.ts';
+import { PipeQuota } from './pipe.ts';
 import { RegularFile } from './regular.ts';
 import { MemFs, memoryFile, TmpFsType } from './tmpfs.ts';
 import type { MemInode } from './tmpfs.ts';
@@ -55,6 +56,7 @@ export class FileSystems implements Keeper {
   aioCount = 0;
 
   readonly pipeFs: HiddenFs;
+  readonly pipes = new PipeQuota();
   readonly anonFs: HiddenFs;
   readonly nsFs: NsFs;
   readonly pidFs: HiddenFs;
@@ -293,6 +295,10 @@ export class FileSystems implements Keeper {
       for (const c of [...phys.caches]) {
         if (freed >= enough) return;
         freed += c.shrink(enough - freed);
+      }
+      for (const v of [...phys.droppable]) {
+        if (freed >= enough) return;
+        freed += v.space.dropPages(v, enough - freed);
       }
     };
     shrink();

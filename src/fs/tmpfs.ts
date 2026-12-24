@@ -300,6 +300,8 @@ export class MemFs extends SuperBlock {
 
   constructor(type: FileSystemType, kernel: KernelServices, options: MemFsOptions = {}) {
     super(type);
+    this.birthTimes = true;
+    this.statxAttributes = 0x70;
     this.kernel = kernel;
     this.maxPages = options.size === undefined ? 0 : Math.ceil(options.size / PAGE_SIZE);
     this.maxInodes = options.inodes ?? 0;

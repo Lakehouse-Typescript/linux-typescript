@@ -13,8 +13,6 @@ export class Settings {
   /** /proc/sys/fs/file-max, nr_open */
   fileMax = 100000;
   nrOpen = 1048576;
-  pipeMaxSize = 1048576;
-  pipeUserPagesSoft = 16384;
   corePattern = 'core';
   coreUsesPid = 0;
   suidDumpable = 0;

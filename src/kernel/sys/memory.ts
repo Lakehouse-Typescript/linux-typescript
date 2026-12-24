@@ -58,7 +58,7 @@ function mmap(t: Task, addr: number, length: number, prot: number, flags: number
   if (offset % PAGE_SIZE !== 0) fail(EINVAL);
   const file = flags & MAP_ANONYMOUS ? null : t.files.get(fd);
   if (length <= 0) return length === 0 ? fail(EINVAL) : fail(ENOMEM);
-  if (flags & MAP_HUGETLB) fail(file ? EINVAL : ENOMEM);
+  if (flags & MAP_HUGETLB) fail(file || (flags & MAP_TYPE) === MAP_DROPPABLE ? EINVAL : ENOMEM);
   const size = pageUp(length);
   if (size > TASK_SIZE) fail(ENOMEM);
   if (offset < 0 || offset + size > 2 ** 63) fail(EOVERFLOW);
@@ -69,10 +69,12 @@ function mmap(t: Task, addr: number, length: number, prot: number, flags: number
   const type = flags & MAP_TYPE;
   if (type !== MAP_SHARED && type !== MAP_PRIVATE && type !== MAP_SHARED_VALIDATE && !(type === MAP_DROPPABLE && !file)) fail(EINVAL);
   if (type === MAP_SHARED_VALIDATE && !file) fail(EINVAL);
+  const droppable = type === MAP_DROPPABLE;
+  if (droppable && flags & (MAP_LOCKED | MAP_GROWSDOWN | MAP_HUGETLB)) fail(EINVAL);
   const shared = type === MAP_SHARED || type === MAP_SHARED_VALIDATE;
 
   if (flags & MAP_LOCKED && !mayLock(t)) fail(EPERM);
-  const lock = (flags & MAP_LOCKED) !== 0 || space.lockFuture;
+  const lock = !droppable && ((flags & MAP_LOCKED) !== 0 || space.lockFuture);
   if (lock) checkLock(t, space, size / PAGE_SIZE, EAGAIN);
 
   let pages: PageCache | null = null;
@@ -108,7 +110,7 @@ function mmap(t: Task, addr: number, length: number, prot: number, flags: number
     pages = backing.inode.pages;
     offset = 0;
   }
-  const noReserve = (flags & MAP_NORESERVE) !== 0 && t.kernel.settings.overcommitMemory !== 2;
+  const noReserve = (droppable || (flags & MAP_NORESERVE) !== 0) && t.kernel.settings.overcommitMemory !== 2;
   try {
     space.map({
       start,
@@ -121,6 +123,7 @@ function mmap(t: Task, addr: number, length: number, prot: number, flags: number
       pageOffset: offset / PAGE_SIZE,
       growsDown: (flags & MAP_GROWSDOWN) !== 0,
       noReserve,
+      droppable,
     });
   } finally {
     if (backing !== own) backing!.drop();
@@ -296,6 +299,7 @@ function mlock(t: Task, addr: number, length: number, onFault: boolean): number 
   const space = t.space!;
   checkLock(t, space, space.wouldLock(start, end), ENOMEM);
   space.update(start, end, (v) => {
+    if (v.droppable) return;
     v.locked = true;
     v.lockOnFault = onFault;
   });
@@ -385,11 +389,13 @@ function adviseOne(t: Task, space: AddressSpace, v: Vma, from: number, to: numbe
     case MADV.DONTDUMP:
       return change((m) => (m.dontDump = true));
     case MADV.DODUMP:
+      if (v.droppable) fail(EINVAL);
       return change((m) => (m.dontDump = false));
     case MADV.WIPEONFORK:
       if (v.pages || v.shared) fail(EINVAL);
       return change((m) => (m.wipeOnFork = true));
     case MADV.KEEPONFORK:
+      if (v.droppable) fail(EINVAL);
       return change((m) => (m.wipeOnFork = false));
     case MADV.COLD:
     case MADV.PAGEOUT:
@@ -501,6 +507,7 @@ export const memoryCalls: Table = {
       if (space.totalPages * PAGE_SIZE > t.limit(RLIMIT_MEMLOCK) && !t.capable(CAP_IPC_LOCK)) fail(ENOMEM);
       for (const v of [...space.vmas]) {
         space.update(v.start, v.end, (m) => {
+          if (m.droppable) return;
           m.locked = true;
           m.lockOnFault = (flags & MCL_ONFAULT) !== 0;
         });

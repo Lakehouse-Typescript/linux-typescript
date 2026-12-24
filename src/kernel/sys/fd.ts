@@ -15,7 +15,7 @@ import type { OpenFile } from '../../fs/vfs.ts';
 import { permitted, MAY_READ } from '../../fs/walk.ts';
 import { StructReader, StructWriter } from '../../lib/struct.ts';
 import { PROT_WRITE, Vma } from '../../mm/vma.ts';
-import { CAP_FOWNER, CAP_SYS_ADMIN, CAP_SYS_RAWIO, CAP_SYS_RESOURCE } from '../cred.ts';
+import { CAP_FOWNER, CAP_SYS_ADMIN, CAP_SYS_RAWIO } from '../cred.ts';
 import { EpollFile, EPOLL_CTL_DEL } from '../epoll.ts';
 import {
   EACCES, EBADF, EBADR, EBUSY, EFAULT, EFBIG, EINVAL, EMFILE, ENODEV, ENOTDIR, ENOTTY, EOPNOTSUPP, EOVERFLOW, EPERM, ESRCH, fail, EINTR, RESTART_UNLESS_HANDLED,
@@ -280,8 +280,7 @@ function fcntl(t: Task, fd: number, cmd: number, arg: number): Maybe<number> {
       if (!(f instanceof PipeFile)) return fail(EBADF);
       const size = arg >>> 0;
       if (size > 0x80000000) fail(EINVAL);
-      f.pipe.mayResize(t, size, t.kernel.settings.pipeMaxSize, t.capable(CAP_SYS_RESOURCE));
-      return f.pipe.resize(size);
+      return f.pipe.resize(t, size);
     }
     case 1032:
       return f instanceof PipeFile ? f.pipe.capacity : fail(EBADF);
@@ -668,7 +667,7 @@ export const fdCalls: Table = {
   pipe2: (t, addr, flags) => {
     if (flags & ~(O_CLOEXEC | O_NONBLOCK | O_DIRECT)) fail(EINVAL);
     const { filesystems } = t.kernel;
-    const [r, w] = makePipe(filesystems.pipeFs, t.kernel.realtime(), { uid: t.cred.fsuid, gid: t.cred.fsgid }, flags & ~O_CLOEXEC);
+    const [r, w] = makePipe(t, filesystems.pipeFs, filesystems.pipes, flags & ~O_CLOEXEC);
     const cloexec = (flags & O_CLOEXEC) !== 0;
     let a = -1;
     let b = -1;

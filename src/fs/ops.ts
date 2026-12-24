@@ -341,7 +341,7 @@ export class FileOps {
       case 0o040000:
         return new DirectoryFile(inode, path, keep);
       case S_IFIFO:
-        return openFifo(t, inode, path, keep);
+        return openFifo(t, inode, path, keep, this.kernel.filesystems.pipes);
       case S_IFCHR:
       case S_IFBLK:
         if (path.mount.flags & MS_NODEV || (inode.sb.userns !== null && !(inode.sb instanceof DevPts))) fail(EACCES);
@@ -356,6 +356,7 @@ export class FileOps {
   private openTmpfile(t: Task, dir: Place, flags: number, mode: number): OpenFile {
     const { inode } = dir.dentry;
     if (!isDir(inode.mode)) fail(ENOTDIR);
+    if (dir.mount.readOnly) fail(EROFS);
     demandDirWrite(t, dir);
     const made = this.ownerAndMode(t, inode, S_IFREG | (mode & 0o7777));
     const file = inode.tmpfile(made.mode, made.owner);
@@ -437,6 +438,7 @@ export class FileOps {
     const slot = walkSlot(t, path, options);
     if (slot.found || slot.special) fail(EEXIST);
     if (slot.mustBeDir) fail(ENOENT);
+    if (slot.dir.mount.readOnly) fail(EROFS);
     // Overlay whiteouts (0:0) are harmless.
     if ((type === S_IFCHR || type === S_IFBLK) && !(type === S_IFCHR && rdev === 0) && !t.capable(CAP_MKNOD)) fail(EPERM);
     this.create(t, slot, type | (mode & 0o7777), type === S_IFCHR || type === S_IFBLK ? rdev : 0);
@@ -474,6 +476,7 @@ export class FileOps {
     const slot = walkSlot(t, path, options);
     if (slot.found || slot.special) fail(EEXIST);
     if (slot.mustBeDir) fail(ENOENT);
+    if (slot.dir.mount.readOnly) fail(EROFS);
     if (slot.dir.mount !== source.mount && !(slot.dir.mount.sb === source.mount.sb && source.dentry.gone)) fail(EXDEV);
     if (isDir(inode.mode)) fail(EPERM);
     if (this.kernel.settings.protectedHardlinks && !this.mayLink(t, inode)) fail(EPERM);
@@ -513,9 +516,9 @@ export class FileOps {
   unlink(t: Task, path: ByteString, options: WalkOptions): void {
     const slot = walkSlot(t, path, options);
     if (slot.special) fail(EISDIR);
+    if (slot.dir.mount.readOnly) fail(EROFS);
     const victim = slot.found ?? fail(ENOENT);
     if (slot.mustBeDir) fail(isDir(victim.inode.mode) ? EISDIR : ENOTDIR);
-    if (slot.dir.mount.readOnly) fail(EROFS);
     this.mayDelete(t, slot.dir, victim, false);
     if (this.isMountpoint(victim)) fail(EBUSY);
     const dir = slot.dir.dentry.inode;
@@ -533,8 +536,8 @@ export class FileOps {
     if (slot.name === '.') fail(EINVAL);
     if (slot.name === '..') fail(ENOTEMPTY);
     if (slot.special) fail(EBUSY);
-    const victim = slot.found ?? fail(ENOENT);
     if (slot.dir.mount.readOnly) fail(EROFS);
+    const victim = slot.found ?? fail(ENOENT);
     this.mayDelete(t, slot.dir, victim, true);
     if (this.isMountpoint(victim)) fail(EBUSY);
     const dir = slot.dir.dentry.inode;
@@ -566,13 +569,13 @@ export class FileOps {
     // A directory cannot move below itself.
     if (b.dir.dentry.isBelow(source)) fail(EINVAL);
     if (target && a.dir.dentry.isBelow(target)) fail(flags & RENAME_EXCHANGE ? EINVAL : ENOTEMPTY);
+    if (target?.inode === source.inode) return;
     this.mayDelete(t, a.dir, source, null);
     if (target) {
       this.mayDelete(t, b.dir, target, flags & RENAME_EXCHANGE ? null : sourceIsDir);
     } else {
       demandDirWrite(t, b.dir);
     }
-    if (target?.inode === source.inode) return;
     if (this.isMountpoint(source) || (target && this.isMountpoint(target))) fail(EBUSY);
     // Moving a directory changes its "..", so it has to be writable itself.
     if (a.dir.dentry !== b.dir.dentry && sourceIsDir && !permitted(t, source.inode, MAY_WRITE)) fail(EACCES);
@@ -639,7 +642,7 @@ export class FileOps {
     const { inode } = place.dentry;
     const { cred } = t;
     if (place.mount.readOnly) fail(EROFS);
-    if (this.frozen(inode)) fail(EPERM);
+    if ((uid !== -1 || gid !== -1) && this.frozen(inode)) fail(EPERM);
     const may = t.capableOver(CAP_CHOWN, inode);
     if (uid !== -1 && !may && !(cred.fsuid === inode.uid && uid === inode.uid)) fail(EPERM);
     if (gid !== -1 && !may && !(cred.fsuid === inode.uid && (gid === inode.gid || cred.inGroup(gid)))) fail(EPERM);

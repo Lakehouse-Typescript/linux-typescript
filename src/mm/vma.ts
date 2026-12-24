@@ -32,6 +32,8 @@ export class Vma implements PageUser {
   dontDump = false;
   noReserve = false;
   sealed = false;
+  /** MAP_DROPPABLE: the content may go at any time when memory is short, and is zero then. */
+  droppable = false;
   /** madvise(MADV_HUGEPAGE / NOHUGEPAGE): 1 or -1. Only shown, there are no huge pages. */
   huge = 0;
   /** Label in /proc/PID/maps: [heap], [stack], [vdso] or [anon:NAME]. */
@@ -63,11 +65,13 @@ export class Vma implements PageUser {
     this.pages?.users.add(this);
     this.file?.hold();
     this.segment?.attach(this.space);
+    if (this.droppable) this.space.phys.droppable.add(this);
   }
   detach(): void {
     this.pages?.users.delete(this);
     this.file?.drop();
     this.segment?.detach(this.space);
+    if (this.droppable) this.space.phys.droppable.delete(this);
   }
 
   /** PageUser: the object gives up a page, or wants to notice the next store to it. */
@@ -92,6 +96,7 @@ export class Vma implements PageUser {
     v.dontDump = this.dontDump;
     v.noReserve = this.noReserve;
     v.sealed = this.sealed;
+    v.droppable = this.droppable;
     v.huge = this.huge;
     v.label = this.label;
     v.segment = this.segment;
@@ -116,6 +121,7 @@ export class Vma implements PageUser {
       this.dontDump === next.dontDump &&
       this.noReserve === next.noReserve &&
       this.sealed === next.sealed &&
+      this.droppable === next.droppable &&
       this.huge === next.huge &&
       this.label === next.label &&
       this.segment === null &&
