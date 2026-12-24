@@ -1,0 +1,318 @@
+/** Pipes and FIFOs, see pipe(7) and fifo(7). */
+import type { TaskContext } from '../kernel/context.ts';
+import { EAGAIN, EBUSY, EINVAL, ENOTTY, ENXIO, EPERM, EPIPE, fail, RESTART_IF_ALLOWED } from '../kernel/errno.ts';
+import type { IoBuf } from '../kernel/iobuf.ts';
+import { SIGPIPE } from '../kernel/signals.ts';
+import { POLLERR, POLLHUP, POLLIN, POLLOUT, POLLRDNORM, POLLWRNORM, WaitQueue } from '../kernel/wait.ts';
+import type { Blocking, Maybe } from '../kernel/wait.ts';
+import { HiddenInode } from './anon.ts';
+import type { HiddenFs } from './anon.ts';
+import { O_ACCMODE, O_DIRECT, O_RDONLY, O_RDWR, O_WRONLY, OpenFile, S_IFIFO } from './vfs.ts';
+import type { Inode, Path } from './vfs.ts';
+
+const SLOT = 4096;
+export const PIPE_BUF = 4096;
+const DEFAULT_SLOTS = 16;
+export const FIONREAD = 0x541b;
+
+interface Slot {
+  bytes: Uint8Array;
+  start: number;
+  end: number;
+  /** Packet mode: a read never goes past it. */
+  packet: boolean;
+}
+
+const spare: Uint8Array[] = [];
+
+export class Pipe {
+  private slots: Slot[] = [];
+  private limit = DEFAULT_SLOTS;
+  /** Open ends. */
+  readers = 0;
+  writers = 0;
+  /** Counts opens, so that a waiting open notices a partner that came and went. */
+  readerOpens = 0;
+  writerOpens = 0;
+  readonly dataQueue = new WaitQueue();
+  readonly roomQueue = new WaitQueue();
+  readonly openQueue = new WaitQueue();
+
+  get size(): number {
+    let n = 0;
+    for (const s of this.slots) n += s.end - s.start;
+    return n;
+  }
+  get capacity(): number {
+    return this.limit * SLOT;
+  }
+  get empty(): boolean {
+    return this.slots.length === 0;
+  }
+  get full(): boolean {
+    return this.slots.length >= this.limit;
+  }
+
+  /** Bytes that fit right now without waiting. */
+  private room(packet: boolean): number {
+    let n = (this.limit - this.slots.length) * SLOT;
+    const last = this.slots[this.slots.length - 1];
+    if (last && !packet && !last.packet) n += SLOT - last.end;
+    return Math.max(0, n);
+  }
+  fits(n: number, packet: boolean): boolean {
+    return this.room(packet) >= n;
+  }
+
+  /** Move as much as fits. */
+  push(buf: IoBuf, packet: boolean): number {
+    let done = 0;
+    while (buf.left > 0) {
+      let slot = this.slots[this.slots.length - 1];
+      const fresh = !slot || packet || slot.packet || slot.end === SLOT;
+      if (fresh) {
+        if (this.full) break;
+        slot = { bytes: spare.pop() ?? new Uint8Array(SLOT), start: 0, end: 0, packet };
+      }
+      const want = Math.min(buf.left, SLOT - slot!.end);
+      let got: number;
+      try {
+        got = buf.take(slot!.bytes.subarray(slot!.end, slot!.end + want));
+      } catch (e) {
+        if (fresh) spare.push(slot!.bytes);
+        if (done > 0) break;
+        throw e;
+      }
+      if (got > 0) {
+        slot!.end += got;
+        if (fresh) this.slots.push(slot!);
+        done += got;
+      }
+      if (got < want) break;
+    }
+    if (done > 0) this.dataQueue.wakeAll(POLLIN | POLLRDNORM);
+    return done;
+  }
+
+  private dropFirst(): void {
+    const s = this.slots.shift()!;
+    if (spare.length < 64) spare.push(s.bytes);
+  }
+
+  pull(buf: IoBuf): number {
+    let done = 0;
+    const wasFull = this.full;
+    while (buf.left > 0 && this.slots.length > 0) {
+      const s = this.slots[0]!;
+      const want = Math.min(buf.left, s.end - s.start);
+      let got: number;
+      try {
+        got = buf.put(s.bytes.subarray(s.start, s.start + want));
+      } catch (e) {
+        if (done > 0) break;
+        throw e;
+      }
+      s.start += got;
+      done += got;
+      if (s.start === s.end || s.packet) {
+        const { packet } = s;
+        this.dropFirst();
+        if (packet) break;
+      }
+      if (got < want) break;
+    }
+    if (done > 0 && (wasFull || !this.full)) this.roomQueue.wakeAll(POLLOUT | POLLWRNORM);
+    return done;
+  }
+
+  /** Copy without taking, for tee(2). */
+  peek(length: number): Uint8Array[] {
+    const out: Uint8Array[] = [];
+    for (const s of this.slots) {
+      if (length <= 0) break;
+      const n = Math.min(length, s.end - s.start);
+      out.push(s.bytes.slice(s.start, s.start + n));
+      length -= n;
+    }
+    return out;
+  }
+
+  /** F_SETPIPE_SZ */
+  resize(bytes: number): number {
+    if (bytes > 2 ** 31) fail(EINVAL);
+    const slots = 2 ** Math.ceil(Math.log2(Math.max(1, Math.ceil(bytes / SLOT))));
+    if (slots < this.slots.length) fail(EBUSY);
+    this.limit = slots;
+    this.roomQueue.wakeAll(POLLOUT | POLLWRNORM);
+    return this.capacity;
+  }
+  mayResize(task: TaskContext, bytes: number, max: number, privileged: boolean): void {
+    void task;
+    if (bytes > max && !privileged && bytes > this.capacity) fail(EPERM);
+  }
+}
+
+/** One end of a pipe, or an opened FIFO. */
+export class PipeFile extends OpenFile {
+  readonly pipe: Pipe;
+  private readonly named: boolean;
+  /** Writers seen when a reader opened a FIFO: before the first one arrives there is no hang-up. */
+  private readonly opensBefore: number;
+
+  constructor(inode: Inode, path: Path | null, flags: number, pipe: Pipe) {
+    super(inode, path, flags);
+    this.pipe = pipe;
+    this.named = path !== null;
+    if (this.readable) {
+      pipe.readers++;
+      pipe.readerOpens++;
+    }
+    if (this.writable) {
+      pipe.writers++;
+      pipe.writerOpens++;
+    }
+    this.opensBefore = this.named && pipe.writers === 0 ? pipe.writerOpens : -1;
+    pipe.openQueue.wakeAll();
+  }
+
+  override get label(): string {
+    return this.named ? '' : `pipe:[${this.inode.ino}]`;
+  }
+
+  override read(task: TaskContext, buf: IoBuf, _at: number, nonBlocking: boolean): Maybe<number> {
+    const { pipe } = this;
+    if (buf.left === 0) return 0;
+    if (!pipe.empty) return this.took(task, pipe.pull(buf));
+    if (pipe.writers === 0) return 0;
+    if (nonBlocking || this.nonBlocking) return fail(EAGAIN);
+    return this.waitForData(task, buf);
+  }
+  private took(task: TaskContext, n: number): number {
+    this.inode.atime = task.kernel.realtime();
+    return n;
+  }
+  private *waitForData(task: TaskContext, buf: IoBuf): Blocking<number> {
+    const { pipe } = this;
+    while (pipe.empty) {
+      if (pipe.writers === 0) return 0;
+      if ((yield* task.sleep(pipe.dataQueue)) === 'signal') return pipe.empty ? -RESTART_IF_ALLOWED : this.took(task, pipe.pull(buf));
+    }
+    return this.took(task, pipe.pull(buf));
+  }
+
+  override write(task: TaskContext, buf: IoBuf, _at: number, nonBlocking: boolean): Maybe<number> {
+    const { pipe } = this;
+    if (pipe.readers === 0) return this.broken(task);
+    const total = buf.left;
+    if (total === 0) return 0;
+    const packet = (this.flags & O_DIRECT) !== 0;
+    this.inode.mtime = this.inode.ctime = task.kernel.realtime();
+    const wait = !(nonBlocking || this.nonBlocking);
+    if (total <= PIPE_BUF) {
+      if (pipe.fits(total, packet)) return pipe.push(buf, packet);
+      return wait ? this.waitForRoom(task, buf, total, packet) : fail(EAGAIN);
+    }
+    if (pipe.fits(1, packet)) {
+      const n = pipe.push(buf, packet);
+      if (n === total || !wait || (n > 0 && pipe.fits(1, packet))) return n;
+    } else if (!wait) {
+      return fail(EAGAIN);
+    }
+    return this.waitForRoom(task, buf, total, packet);
+  }
+  private broken(task: TaskContext): number {
+    task.raise(SIGPIPE);
+    return fail(EPIPE);
+  }
+  private *waitForRoom(task: TaskContext, buf: IoBuf, total: number, packet: boolean): Blocking<number> {
+    const { pipe } = this;
+    while (buf.left > 0) {
+      const done = total - buf.left;
+      if (pipe.readers === 0) return done > 0 ? done : this.broken(task);
+      // Small writes stay in one piece.
+      const need = total <= PIPE_BUF ? total : 1;
+      if (pipe.fits(need, packet)) {
+        const before = buf.left;
+        pipe.push(buf, packet);
+        if (buf.left === before) break;
+        continue;
+      }
+      if ((yield* task.sleep(pipe.roomQueue)) === 'signal') return total - buf.left > 0 ? total - buf.left : -RESTART_IF_ALLOWED;
+    }
+    return total - buf.left;
+  }
+
+  override poll(): number {
+    const { pipe } = this;
+    let mask = 0;
+    if (this.readable) {
+      if (!pipe.empty) mask |= POLLIN | POLLRDNORM;
+      if (pipe.writers === 0 && pipe.writerOpens !== this.opensBefore) mask |= POLLHUP;
+    }
+    if (this.writable) {
+      if (!pipe.full) mask |= POLLOUT | POLLWRNORM;
+      if (pipe.readers === 0) mask |= POLLERR;
+    }
+    return mask;
+  }
+  override pollQueues(): readonly WaitQueue[] {
+    const { dataQueue, roomQueue } = this.pipe;
+    const mode = this.flags & O_ACCMODE;
+    return mode === O_RDONLY ? [dataQueue] : mode === O_WRONLY ? [roomQueue] : [dataQueue, roomQueue];
+  }
+  override ioctl(task: TaskContext, request: number, arg: number): number {
+    if (request !== FIONREAD) return fail(ENOTTY);
+    task.mem.writeU32(arg, this.pipe.size);
+    return 0;
+  }
+
+  protected override release(): void {
+    const { pipe } = this;
+    if (this.readable) pipe.readers--;
+    if (this.writable) pipe.writers--;
+    if (pipe.readers === 0) pipe.roomQueue.wakeAll(POLLERR | POLLOUT);
+    if (pipe.writers === 0) pipe.dataQueue.wakeAll(POLLHUP | POLLIN);
+    // The content of a FIFO is gone when nobody has it open.
+    if (this.named && pipe.readers === 0 && pipe.writers === 0) this.inode.attached.delete(fifoPipe);
+  }
+}
+
+const fifoPipe = Symbol('pipe of a FIFO');
+
+/** pipe2(2) */
+export function makePipe(fs: HiddenFs, now: bigint, owner: { uid: number; gid: number }, flags: number): [PipeFile, PipeFile] {
+  const inode = new HiddenInode(fs, S_IFIFO | 0o600, now);
+  inode.uid = owner.uid;
+  inode.gid = owner.gid;
+  const pipe = new Pipe();
+  const read = new PipeFile(inode, null, O_RDONLY | (flags & ~O_DIRECT), pipe);
+  const write = new PipeFile(inode, null, O_WRONLY | flags, pipe);
+  return [read, write];
+}
+
+/** Opening a FIFO waits for the other side, see fifo(7). */
+export function openFifo(task: TaskContext, inode: Inode, path: Path, flags: number): Maybe<PipeFile> {
+  let pipe = inode.attached.get(fifoPipe) as Pipe | undefined;
+  if (!pipe) inode.attached.set(fifoPipe, (pipe = new Pipe()));
+  const mode = flags & O_ACCMODE;
+  if (mode === O_WRONLY && pipe.readers === 0 && flags & 0o4000) {
+    if (pipe.writers === 0) inode.attached.delete(fifoPipe);
+    fail(ENXIO);
+  }
+  const file = new PipeFile(inode, path, flags, pipe);
+  if (mode === O_RDWR || flags & 0o4000) return file;
+  if (mode === O_RDONLY ? pipe.writers > 0 : pipe.readers > 0) return file;
+  return waitForPartner(task, file, mode === O_RDONLY);
+}
+
+function* waitForPartner(task: TaskContext, file: PipeFile, reading: boolean): Blocking<PipeFile> {
+  const { pipe } = file;
+  const before = reading ? pipe.writerOpens : pipe.readerOpens;
+  while ((reading ? pipe.writerOpens : pipe.readerOpens) === before) {
+    if ((yield* task.sleep(pipe.openQueue)) === 'signal') {
+      file.drop();
+      fail(RESTART_IF_ALLOWED);
+    }
+  }
+  return file;
+}

@@ -1,0 +1,300 @@
+/** Open regular files, directories and O_PATH handles. */
+import { PAGE_SIZE } from '../cpu/layout.ts';
+import type { TaskContext } from '../kernel/context.ts';
+import { EBADF, EFBIG, EINVAL, EISDIR, ENXIO, Errno, fail } from '../kernel/errno.ts';
+import type { IoBuf } from '../kernel/iobuf.ts';
+import { RLIMIT_FSIZE } from '../kernel/limits.ts';
+import { SIGXFSZ } from '../kernel/signals.ts';
+import type { Task } from '../kernel/task.ts';
+import type { Maybe } from '../kernel/wait.ts';
+import type { ByteString } from '../lib/bytes.ts';
+import { MS_SYNCHRONOUS } from './mount.ts';
+import type { PathRef } from './mount.ts';
+import {
+  O_APPEND,
+  O_DIRECT,
+  O_DSYNC,
+  O_NOATIME,
+  OpenFile,
+  SEEK_CUR,
+  SEEK_DATA,
+  SEEK_END,
+  SEEK_HOLE,
+  SEEK_SET,
+} from './vfs.ts';
+import type { Inode, Mappable, Path } from './vfs.ts';
+
+const writerCount = Symbol('writers');
+
+/** Writable descriptions of a file. Negative while it is being executed or must not be written. */
+export function writersOf(inode: Inode): number {
+  return (inode.attached.get(writerCount) as number | undefined) ?? 0;
+}
+export function countWriter(inode: Inode, by: number): void {
+  const n = writersOf(inode) + by;
+  if (n === 0) inode.attached.delete(writerCount);
+  else inode.attached.set(writerCount, n);
+}
+
+/** Read through the page cache. */
+export function readPages(inode: Inode, buf: IoBuf, at: number): number {
+  const cache = inode.pages!;
+  let done = 0;
+  while (buf.left > 0) {
+    const pos = at + done;
+    const n = Math.min(buf.left, inode.size - pos, PAGE_SIZE - (pos % PAGE_SIZE));
+    if (n <= 0) break;
+    const within = pos % PAGE_SIZE;
+    let frame: number;
+    try {
+      frame = cache.load(Math.floor(pos / PAGE_SIZE));
+    } catch (e) {
+      if (done > 0) break;
+      throw e;
+    }
+    // The copy may run into a page fault that evicts cached pages.
+    cache.phys.get(frame);
+    let got: number;
+    try {
+      got = buf.put(cache.phys.page(frame).subarray(within, within + n));
+    } catch (e) {
+      if (done > 0) break;
+      throw e;
+    } finally {
+      cache.phys.put(frame);
+    }
+    done += got;
+    if (got < n) break;
+  }
+  return done;
+}
+
+/** Write through the page cache. The caller has checked limits and permissions. */
+export function writePages(inode: Inode, buf: IoBuf, at: number): number {
+  const cache = inode.pages!;
+  const { phys } = cache;
+  let done = 0;
+  while (buf.left > 0) {
+    const pos = at + done;
+    const within = pos % PAGE_SIZE;
+    const n = Math.min(buf.left, PAGE_SIZE - within);
+    const index = Math.floor(pos / PAGE_SIZE);
+    let got: number;
+    try {
+      inode.prepareWrite(pos, n);
+      const whole = within === 0 && (n === PAGE_SIZE || pos + n >= inode.size);
+      const known = cache.peek(index) !== undefined;
+      const frame = whole || index * PAGE_SIZE >= inode.size ? cache.fresh(index) : cache.load(index);
+      phys.get(frame);
+      try {
+        const start = frame * PAGE_SIZE + within;
+        got = buf.take(phys.u8.subarray(start, start + n));
+      } catch (e) {
+        // Nothing was copied into a page that had no content yet: do not keep zeros in place of the real data.
+        if (!known && whole) cache.drop(index, index + 1);
+        throw e;
+      } finally {
+        phys.put(frame);
+      }
+      if (got < n && !known && whole && got < PAGE_SIZE && inode.size > pos + got) {
+        // A fault in the middle of a page we did not read before. Read it now and copy again next time.
+        cache.drop(index, index + 1);
+        got = 0;
+      } else {
+        phys.onWrite?.(frame);
+        cache.markDirty(index);
+      }
+    } catch (e) {
+      if (done > 0 && e instanceof Errno) break;
+      throw e;
+    }
+    done += got;
+    if (at + done > inode.size) inode.size = at + done;
+    if (got < n) break;
+  }
+  return done;
+}
+
+export function checkSeek(position: number, limit: number): number {
+  if (!(position >= 0)) return fail(EINVAL);
+  if (position > limit) return fail(EINVAL);
+  return position;
+}
+
+export class RegularFile extends OpenFile {
+  /** Shown in /proc/PID/maps and fd for files without a path. */
+  title = '';
+  override get label(): string {
+    return this.title;
+  }
+
+  constructor(inode: Inode, path: Path | null, flags: number) {
+    super(inode, path, flags);
+    if (this.writable) countWriter(inode, 1);
+  }
+  override get seekable(): boolean {
+    return true;
+  }
+  override get pollable(): boolean {
+    return false;
+  }
+
+  override read(task: TaskContext, buf: IoBuf, at: number): Maybe<number> {
+    if (this.flags & O_DIRECT) this.checkDirect(buf.left, at);
+    if (at >= this.inode.size) return 0;
+    const n = readPages(this.inode, buf, at);
+    if (n > 0 && !(this.flags & O_NOATIME) && this.path) (task as Task).touchAtime(this.path as PathRef);
+    return n;
+  }
+  private checkDirect(length: number, at: number): void {
+    if (this.inode.pages!.permanent) return;
+    if (length % 512 !== 0 || at % 512 !== 0) fail(EINVAL);
+  }
+
+  override write(task: TaskContext, buf: IoBuf, at: number): Maybe<number> {
+    const { inode } = this;
+    if (this.flags & O_APPEND) at = inode.size;
+    if (this.flags & O_DIRECT) this.checkDirect(buf.left, at);
+    if (buf.left === 0) return 0;
+    let room = inode.sb.maxFileSize - at;
+    const limit = task.limit(RLIMIT_FSIZE);
+    if (limit < Infinity && at + buf.left > limit) {
+      if (at >= limit) {
+        task.raise(SIGXFSZ);
+        fail(EFBIG);
+      }
+      room = Math.min(room, limit - at);
+    }
+    if (room <= 0) fail(EFBIG);
+    const target = buf.left > room ? new Limited(buf, room) : buf;
+    (task as Task).kernel.files.beforeWrite(task as Task, inode);
+    const n = writePages(inode, target, at);
+    if (n > 0) {
+      inode.mtime = inode.ctime = task.kernel.realtime();
+      inode.markDirty();
+      if (this.flags & O_DSYNC || (this.path && (this.path.mount.flags & MS_SYNCHRONOUS) !== 0)) {
+        inode.pages!.writeOut(Math.floor(at / PAGE_SIZE), Math.floor((at + n - 1) / PAGE_SIZE) + 1);
+        inode.sync(true);
+      }
+    }
+    return n;
+  }
+
+  override seek(_task: TaskContext, offset: number, whence: number): number {
+    const { inode } = this;
+    const max = inode.sb.maxFileSize;
+    switch (whence) {
+      case SEEK_SET:
+        return (this.pos = checkSeek(offset, max));
+      case SEEK_CUR:
+        return (this.pos = checkSeek(this.pos + offset, max));
+      case SEEK_END:
+        return (this.pos = checkSeek(inode.size + offset, max));
+      case SEEK_DATA:
+      case SEEK_HOLE: {
+        if (offset < 0 || offset >= inode.size) fail(ENXIO);
+        // The filesystem only knows about what was written out.
+        inode.pages!.writeOut();
+        const at = inode.seekHole(offset, whence === SEEK_HOLE);
+        if (at < 0) fail(ENXIO);
+        return (this.pos = Math.min(at, inode.size));
+      }
+      default:
+        return fail(EINVAL);
+    }
+  }
+
+  override mappable(): Mappable {
+    return { pages: this.inode.pages };
+  }
+  override sync(dataOnly: boolean): void {
+    this.inode.pages!.writeOut();
+    this.inode.sync(dataOnly);
+  }
+  protected override release(): void {
+    if (this.writable) countWriter(this.inode, -1);
+  }
+}
+
+/** At most `left` bytes of another buffer. */
+class Limited implements IoBuf {
+  private readonly inner: IoBuf;
+  left: number;
+  constructor(inner: IoBuf, left: number) {
+    this.inner = inner;
+    this.left = left;
+  }
+  put(src: Uint8Array): number {
+    const n = this.inner.put(src.length > this.left ? src.subarray(0, this.left) : src);
+    this.left -= n;
+    return n;
+  }
+  take(dst: Uint8Array): number {
+    const n = this.inner.take(dst.length > this.left ? dst.subarray(0, this.left) : dst);
+    this.left -= n;
+    return n;
+  }
+  skip(n: number): void {
+    this.inner.skip(n);
+    this.left -= n;
+  }
+  putZeros(n: number): number {
+    const done = this.inner.putZeros(Math.min(n, this.left));
+    this.left -= done;
+    return done;
+  }
+  takeAll(n = this.left): Uint8Array {
+    const out = this.inner.takeAll(Math.min(n, this.left));
+    this.left -= out.length;
+    return out;
+  }
+}
+
+export type EntryEmit = (name: ByteString, ino: number, type: number, next: number) => boolean;
+
+export class DirectoryFile extends OpenFile {
+  override get seekable(): boolean {
+    return true;
+  }
+  override get pollable(): boolean {
+    return false;
+  }
+  override read(): number {
+    return fail(EISDIR);
+  }
+  override write(): number {
+    return fail(EBADF);
+  }
+  override seek(_task: TaskContext, offset: number, whence: number): number {
+    if (whence === SEEK_CUR) offset += this.pos;
+    else if (whence === SEEK_END) offset += 2 ** 53 - 1;
+    else if (whence !== SEEK_SET) fail(EINVAL);
+    if (offset < 0) fail(EINVAL);
+    return (this.pos = Math.min(offset, 2 ** 53 - 1));
+  }
+  /** Entries from the current position on. Positions 0 and 1 are '.' and '..'. */
+  list(parentIno: number, emit: EntryEmit): void {
+    let open = true;
+    const give: EntryEmit = (name, ino, type, next) => {
+      if (!open) return false;
+      open = emit(name, ino, type, next);
+      if (open) this.pos = next;
+      return open;
+    };
+    if (this.path && (this.path.dentry as { gone?: boolean }).gone) return;
+    if (this.pos === 0) give('.', this.inode.ino, 4, 1);
+    if (open && this.pos === 1) give('..', parentIno, 4, 2);
+    if (open) this.inode.iterate(this.pos, give);
+  }
+  override sync(dataOnly: boolean): void {
+    this.inode.sync(dataOnly);
+  }
+}
+
+/** Only names a file (O_PATH), no access to its content. */
+export class PathFile extends OpenFile {
+  override get pollable(): boolean {
+    return false;
+  }
+}
+

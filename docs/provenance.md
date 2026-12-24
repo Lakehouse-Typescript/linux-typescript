@@ -16,3 +16,22 @@ This table names the document behind each part.
 | TCP | RFC 9293, 5681, 6298, 6582, 7323, 2018, 2883, 6675, 6937, 8985, 9438, 5961, 6528, 3522, tcp(7) |
 | Packet sockets, classic BPF | packet(7), McCanne and Jacobson: The BSD Packet Filter (1993) |
 | Unix sockets | unix(7), queue lengths and errors observed on a real system |
+| Mount tree, mount calls | mount(2), umount(2), pivot_root(2), mount_setattr(2), mount_namespaces(7), the kernel document on shared subtrees |
+| tmpfs, page cache, regular files | tmpfs(5), read(2), write(2), fallocate(2), mmap(2), posix_fadvise(2) |
+| Pipes, FIFOs, splice | pipe(7), fifo(7), splice(2), tee(2), vmsplice(2) |
+| File locks and leases | fcntl(2), flock(2) |
+| inotify, directory notices | inotify(7), fcntl(2) |
+| Memory: address spaces, faults, mapping calls | mmap(2), mremap(2), mprotect(2), madvise(2), mlock(2), brk(2), proc(5) on overcommit |
+| Processes, threads, waiting | clone(2), clone3 in clone(2), _exit(2), wait(2), credentials(7), pthreads(7), set_robust_list(2), pidfd_open(2) |
+| Program start | execve(2), elf(5), getauxval(3), vdso(7), System V ABI for ELF, RISC-V ELF psABI, the document on binfmt_misc |
+| Signals | signal(7), sigaction(2), sigaltstack(2), sigreturn(2), rt_sigqueueinfo(2), signalfd(2); register layout from musl headers |
+| Futexes | futex(2), get_robust_list(2) |
+| Scheduling | sched(7), sched_setattr(2), setpriority(2), ioprio_set(2). The run queue is designed here: weighted fair shares in a heap |
+| Clocks and timers | time(7), clock_getres(2), clock_nanosleep(2), timer_create(2), timerfd_create(2), adjtimex(2) |
+| Waiting for files | poll(2), select(2), epoll(7), eventfd(2) |
+| Tracing and filters | ptrace(2), seccomp(2), the kernel document on seccomp filters |
+| Namespaces | namespaces(7), pid_namespaces(7), user_namespaces(7), uts_namespaces(7), time_namespaces(7), setns(2), unshare(2), ioctl_ns(2) |
+| Terminals | termios(3), ioctl_tty(2), pty(7), credentials(7), POSIX.1-2017 chapter 11 |
+| Device files, loop devices | null(4), random(4), loop(4), tty(4), kmsg in the kernel's ABI documents |
+| Limits, machine information | getrlimit(2), sysinfo(2), syslog(2), reboot(2), uname(2), the kernel document on riscv hwprobe |
+| Archives | POSIX.1-2017 pax interchange format, the GNU tar manual |

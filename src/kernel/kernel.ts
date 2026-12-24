@@ -1,0 +1,517 @@
+import {
+  EXIT_BREAK,
+  EXIT_ECALL,
+  EXIT_FAULT,
+  EXIT_FUEL,
+  EXIT_ILLEGAL,
+  EXIT_STEP,
+  STATE_FAULT_ADDR,
+  STATE_FUEL,
+} from '../cpu/layout.ts';
+import type { Access } from '../cpu/layout.ts';
+import { createCpu } from '../cpu/cpu.ts';
+import type { Cpu, CpuHost } from '../cpu/types.ts';
+import type { Devices } from '../fs/devices.ts';
+import type { FileOps } from '../fs/ops.ts';
+import type { FileSystems } from '../fs/registry.ts';
+import { getU64 } from '../lib/struct.ts';
+import { FAULT_OOM, SIGBUS as FAULT_BUS } from '../mm/address-space.ts';
+import type { AddressSpace, Machine } from '../mm/address-space.ts';
+import { PhysMem } from '../mm/phys.ts';
+import type { CgroupTree } from './cgroup.ts';
+import { Clock } from './clock.ts';
+import type { TimeSource } from './clock.ts';
+import type { UserNamespace } from './cred.ts';
+import { ENOSYS, Errno } from './errno.ts';
+import type { Futexes } from './futex.ts';
+import type { PidNamespace } from './pid.ts';
+import type { Processes } from './processes.ts';
+import { Scheduler } from './scheduler.ts';
+import type { KernelServices, Timer } from './services.ts';
+import type { Settings } from './settings.ts';
+import { Signals } from './signal-delivery.ts';
+import {
+  BUS_ADRALN,
+  ILL_ILLOPC,
+  SIGBUS,
+  SIGILL,
+  SIGKILL,
+  SIGSEGV,
+  SIGTRAP,
+  TRAP_BRKPT,
+  TRAP_TRACE,
+} from './signals.ts';
+import type { SyscallHandler } from './syscall.ts';
+import type { Task } from './task.ts';
+import type { Vdso } from './vdso.ts';
+import { isBlocking, POLLIN, WaitQueue } from './wait.ts';
+import type { Blocking, Maybe } from './wait.ts';
+
+/** What the kernel needs from the program it is embedded in. */
+export interface Host extends TimeSource {
+  /** Run `fn` after the host had a chance to handle its own events. */
+  soon(fn: () => void): void;
+  /** Run `fn` after some milliseconds. Returns a way to cancel. */
+  later(ms: number, fn: () => void): () => void;
+  random(length: number): Uint8Array;
+  log(line: string): void;
+}
+
+export interface KernelOptions {
+  host: Host;
+  /** Size of the machine's memory. */
+  memoryMB?: number;
+  interpretOnly?: boolean;
+  /** Print kernel messages up to this level through host.log. */
+  logLevel?: number;
+}
+
+export interface LogRecord {
+  sequence: number;
+  /** Microseconds since boot. */
+  time: number;
+  /** Facility and level as in syslog(2). */
+  priority: number;
+  text: string;
+}
+
+/** Time in the host's event loop goes to other things after this many milliseconds. */
+const TURN_MS = 8;
+/** Instructions a thread may run before the kernel looks around. */
+const FUEL = 400_000;
+/** Below this distance (nanoseconds) a host timer would be too coarse. */
+const SPIN_NS = 1_500_000;
+
+export class Kernel implements KernelServices, Machine, CpuHost {
+  readonly host: Host;
+  readonly phys: PhysMem;
+  readonly cpu: Cpu;
+  readonly clock: Clock;
+  readonly scheduler = new Scheduler();
+  readonly signals = new Signals(this);
+  /** Filled in by boot.ts, which knows all parts. */
+  settings!: Settings;
+  processes!: Processes;
+  files!: FileOps;
+  filesystems!: FileSystems;
+  devices!: Devices;
+  futexes!: Futexes;
+  cgroups!: CgroupTree;
+  vdso!: Vdso;
+  initUserns!: UserNamespace;
+  initPidns!: PidNamespace;
+
+  activeSpace: AddressSpace | null = null;
+  readonly zeroFrame: number;
+  committed = 0;
+
+  /** By number. */
+  readonly syscalls: (SyscallHandler<Task> | undefined)[] = [];
+
+  private readonly cpuView: DataView;
+  private readonly posted: (() => void)[] = [];
+  private readonly deferred: (() => void)[] = [];
+  private turnPlanned = false;
+  private cancelAlarm: (() => void) | null = null;
+  private running = false;
+  /** Set when the machine was switched off. */
+  halted = false;
+  private readonly logLevel: number;
+  readonly logRecords: LogRecord[] = [];
+  private logSequence = 0;
+  /** Woken by every new record: readers of /dev/kmsg and syslog(2). */
+  readonly logQueue = new WaitQueue();
+  /** Nanoseconds without work. */
+  idleTime = 0;
+  private idleSince = 0;
+  /** Nanoseconds in user and kernel mode, since boot. */
+  userTime = 0;
+  systemTime = 0;
+  syscallCount = 0;
+  /** Called before and after every system call when set, for strace-like output. */
+  tracer: ((t: Task, nr: number, result: number | null) => void) | null = null;
+  /** Load average, sampled every five seconds. */
+  readonly load = [0, 0, 0];
+  private nextInum = 0xf0000001;
+
+  constructor(options: KernelOptions) {
+    this.host = options.host;
+    this.clock = new Clock(options.host);
+    this.logLevel = options.logLevel ?? 0;
+    this.phys = new PhysMem(options.memoryMB ?? 512);
+    this.cpuView = this.phys.view;
+    this.zeroFrame = this.phys.alloc();
+    this.cpu = createCpu(this.phys.memory, this, { interpretOnly: options.interpretOnly });
+    this.phys.onFree = this.phys.onWrite = (frame) => {
+      if (this.cpu.codeFrames[frame] !== 0) this.cpu.dropCode(frame);
+    };
+    this.idleSince = this.now();
+    const sample = (): void => {
+      const n = this.scheduler.runnable;
+      [60, 300, 900].forEach((span, i) => {
+        const keep = Math.exp(-5 / span);
+        this.load[i] = this.load[i]! * keep + n * (1 - keep);
+      });
+      this.addTimer(this.now() + 5e9, sample);
+    };
+    this.addTimer(this.now() + 5e9, sample);
+  }
+
+  // -------------------------------------------------------------------------
+  // Services
+  // -------------------------------------------------------------------------
+
+  currentTask(): Task | null {
+    return this.scheduler.current;
+  }
+  now(): number {
+    return this.clock.now();
+  }
+  realtime(): bigint {
+    return this.clock.realtime();
+  }
+  addTimer(deadline: number, fn: () => void): Timer {
+    const t = this.clock.add(deadline, fn);
+    if (!this.running && !this.turnPlanned) this.sleepUntilNext();
+    return t;
+  }
+  defer(fn: () => void): void {
+    this.deferred.push(fn);
+    this.start();
+  }
+  post(fn: () => void): void {
+    this.posted.push(fn);
+    this.start();
+  }
+  random(length: number): Uint8Array {
+    return this.host.random(length);
+  }
+  log(level: number, message: string, facility = 0): void {
+    this.logRecords.push({
+      sequence: this.logSequence++,
+      time: Math.floor(this.now() / 1000),
+      priority: facility * 8 + level,
+      text: message,
+    });
+    if (this.logRecords.length > 4096) this.logRecords.shift();
+    if (level <= this.logLevel) this.host.log(message);
+    this.logQueue.wakeAll(POLLIN);
+  }
+  /** Inode number for a new namespace. */
+  newInum(): number {
+    return this.nextInum++;
+  }
+
+  // -------------------------------------------------------------------------
+  // Memory
+  // -------------------------------------------------------------------------
+
+  /** Overcommit policy, see /proc/sys/vm/overcommit_memory in proc(5). */
+  get commitLimit(): number {
+    const s = this.settings;
+    return s.overcommitKbytes > 0 ? Math.floor(s.overcommitKbytes / 4) : Math.floor((this.phys.total * s.overcommitRatio) / 100);
+  }
+  mayCommit(pages: number, _space: AddressSpace): boolean {
+    const mode = this.settings.overcommitMemory;
+    if (mode === 1) return true;
+    if (mode === 0) return pages <= this.phys.total;
+    return this.committed + pages <= this.commitLimit;
+  }
+
+  // -------------------------------------------------------------------------
+  // The CPU asks
+  // -------------------------------------------------------------------------
+
+  pageFault(va: number, access: Access): boolean {
+    return this.activeSpace?.fault(va, access) ?? false;
+  }
+  readTime(): bigint {
+    return BigInt(Math.floor(this.now() / 100));
+  }
+  /** Make user code stop at the next check, because something came up for it. */
+  interruptUser(): void {
+    this.phys.i32[STATE_FUEL >>> 2] = 0;
+  }
+
+  // -------------------------------------------------------------------------
+  // The main loop
+  // -------------------------------------------------------------------------
+
+  /** Make sure the loop runs soon. */
+  start(): void {
+    if (this.running || this.turnPlanned || this.halted) return;
+    this.cancelAlarm?.();
+    this.cancelAlarm = null;
+    this.turnPlanned = true;
+    this.host.soon(this.turn);
+  }
+
+  private readonly turn = (): void => {
+    this.turnPlanned = false;
+    if (this.halted) return;
+    this.running = true;
+    const begin = this.now();
+    this.idleTime += begin - this.idleSince;
+    const end = begin + TURN_MS * 1e6;
+    let more = true;
+    try {
+      while (more && !this.halted) {
+        this.housekeeping();
+        const t = this.scheduler.pick();
+        if (t) this.runThread(t);
+        else if (this.posted.length === 0 && this.deferred.length === 0) more = this.clock.next - this.now() < SPIN_NS;
+        if (this.now() >= end) break;
+      }
+    } finally {
+      this.running = false;
+      this.idleSince = this.now();
+    }
+    if (this.halted) return;
+    if (more) this.start();
+    else this.sleepUntilNext();
+  };
+
+  private housekeeping(): void {
+    while (this.posted.length > 0) this.posted.shift()!();
+    if (this.clock.next <= this.now()) this.clock.fire();
+    this.runDeferred();
+  }
+  private runDeferred(): void {
+    // Work may add more work. A flood must not keep threads from running.
+    for (let i = 0; i < 1000 && this.deferred.length > 0; i++) this.deferred.shift()!();
+  }
+
+  private sleepUntilNext(): void {
+    if (this.halted) return;
+    this.cancelAlarm?.();
+    this.cancelAlarm = null;
+    const next = this.clock.next;
+    if (next === Infinity) return;
+    const ms = Math.max(0, (next - this.now()) / 1e6);
+    this.cancelAlarm = this.host.later(Math.min(ms, 0x7fffffff), () => {
+      this.cancelAlarm = null;
+      this.start();
+    });
+  }
+
+  /** reboot(2) or the end of the first process. */
+  onPowerOff: ((kind: string) => void) | null = null;
+  powerOff(kind: string): void {
+    this.halt();
+    this.onPowerOff?.(kind);
+  }
+  halt(): void {
+    this.halted = true;
+    this.cancelAlarm?.();
+    this.cancelAlarm = null;
+  }
+
+  // -------------------------------------------------------------------------
+  // One thread
+  // -------------------------------------------------------------------------
+
+  private runThread(t: Task): void {
+    const { scheduler } = this;
+    scheduler.start(t);
+    scheduler.switches++;
+    if (t.space !== this.activeSpace && t.space) {
+      this.activeSpace = t.space;
+      this.cpu.setPageTable(t.space.root);
+    }
+    t.enterCpu(this.cpuView);
+    try {
+      this.advance(t);
+    } finally {
+      if (t.state === 'runnable') t.usage.involuntary++;
+      else t.usage.voluntary++;
+      t.leaveCpu();
+      scheduler.stop(t);
+    }
+  }
+
+  /** When the current stretch of user or kernel time began. */
+  private mark = 0;
+  /** CPU time of a thread that is not in its usage yet. */
+  runningTime(t: Task): number {
+    return t === this.scheduler.current ? this.now() - this.mark : 0;
+  }
+
+  /** Run the thread until it sleeps, ends or has to make room. */
+  private advance(t: Task): void {
+    this.mark = this.now();
+    const chargeSystem = (): void => {
+      const now = this.now();
+      const spent = now - this.mark;
+      t.usage.stime += spent;
+      this.systemTime += spent;
+      this.scheduler.charge(t, spent);
+      this.mark = now;
+    };
+    for (;;) {
+      if (t.routine) {
+        const done = this.resume(t);
+        if (this.deferred.length > 0) this.runDeferred();
+        if (!done || t.state === 'dead') return chargeSystem();
+      }
+      if (t.attention) {
+        const r = this.signals.work(t);
+        if (isBlocking(r)) {
+          t.routine = r;
+          continue;
+        }
+      }
+      if (t.state !== 'runnable') return chargeSystem();
+      chargeSystem();
+      if (this.scheduler.preempt || this.posted.length > 0 || this.clock.next <= this.mark) return;
+
+      const space = t.space!;
+      space.faultSignal = 0;
+      const reason = t.tracing?.singleStep ? this.cpu.step() : this.cpu.run(FUEL);
+      const now = this.now();
+      const spent = now - this.mark;
+      t.usage.utime += spent;
+      this.userTime += spent;
+      this.scheduler.charge(t, spent);
+      this.mark = now;
+      switch (reason) {
+        case EXIT_ECALL:
+          t.pc += 4;
+          this.systemCall(t);
+          break;
+        case EXIT_FAULT:
+          this.refusedFault(t);
+          break;
+        case EXIT_ILLEGAL:
+          t.forceSignal({ signo: SIGILL, code: ILL_ILLOPC, addr: t.pcBig });
+          break;
+        case EXIT_BREAK:
+          t.forceSignal({ signo: SIGTRAP, code: TRAP_BRKPT, addr: t.pcBig });
+          break;
+        case EXIT_STEP:
+          t.tracing?.stepped();
+          t.forceSignal({ signo: SIGTRAP, code: TRAP_TRACE, addr: t.pcBig });
+          break;
+        case EXIT_FUEL:
+          break;
+      }
+      if (this.deferred.length > 0) this.runDeferred();
+    }
+  }
+
+  /** Continue unfinished kernel work. False when the thread sleeps again. */
+  private resume(t: Task): boolean {
+    const routine = t.routine!;
+    if (!routine.next().done) return false;
+    // Routines handle their own errors, what gets here is a bug in the kernel.
+    if (t.routine === routine) t.routine = null;
+    return true;
+  }
+
+  private refusedFault(t: Task): void {
+    const space = t.space!;
+    const addr = this.phys.view.getBigUint64(STATE_FAULT_ADDR, true);
+    if (space.faultSignal === FAULT_OOM) {
+      this.processes.outOfMemory(t);
+      return;
+    }
+    if (space.faultSignal === 0) {
+      // The processor did not even ask: a misaligned atomic, or an address outside of the program's half.
+      const known = getU64(this.phys.view, STATE_FAULT_ADDR) < 2 ** 38;
+      t.forceSignal(known ? { signo: SIGBUS, code: BUS_ADRALN, addr } : { signo: SIGSEGV, code: 1, addr });
+      return;
+    }
+    t.forceSignal({ signo: space.faultSignal === FAULT_BUS ? SIGBUS : SIGSEGV, code: space.faultCode, addr });
+  }
+
+  // -------------------------------------------------------------------------
+  // System calls
+  // -------------------------------------------------------------------------
+
+  private systemCall(t: Task): void {
+    this.syscallCount++;
+    const nr = t.x(17) | 0;
+    t.syscallNr = nr;
+    t.syscallArg0 = t.xBig(10);
+    if (t.seccomp !== null || t.tracing?.wantsSyscalls === true) {
+      t.routine = this.watchedCall(t);
+      return;
+    }
+    const r = this.dispatch(t, nr);
+    if (typeof r === 'number') this.finishCall(t, r);
+    else t.routine = this.laterResult(t, r);
+  }
+
+  /** Run the handler. Errors become negative numbers, unless they come out of a sleeping routine. */
+  dispatch(t: Task, nr: number): Maybe<number> {
+    const handler = this.syscalls[nr];
+    this.tracer?.(t, nr, null);
+    if (handler === undefined) return -ENOSYS;
+    try {
+      return handler(t, t.x(10), t.x(11), t.x(12), t.x(13), t.x(14), t.x(15));
+    } catch (e) {
+      return this.errorResult(e);
+    }
+  }
+  private errorResult(e: unknown): number {
+    if (e instanceof Errno) return -e.errno;
+    if (e instanceof RangeError && /call stack/i.test(e.message)) return -ENOSYS;
+    throw e;
+  }
+
+  private *laterResult(t: Task, r: Blocking<number>): Blocking<void> {
+    let result: number;
+    try {
+      result = yield* r;
+    } catch (e) {
+      result = this.errorResult(e);
+    }
+    this.finishCall(t, result);
+  }
+
+  private finishCall(t: Task, result: number): void {
+    if (this.tracer) this.tracer(t, t.syscallNr, result);
+    // exec and sigreturn load a whole new set of registers.
+    if (t.syscallNr < 0) return;
+    t.setX(10, result);
+    if (t.restoreMask !== null || (result <= -512 && result >= -516)) t.attention = true;
+    else if (!t.attention) t.syscallNr = -1;
+  }
+
+  /** A call that seccomp filters or a tracer looks at. */
+  private *watchedCall(t: Task): Blocking<void> {
+    let nr = t.syscallNr;
+    if (t.tracing?.wantsSyscalls) {
+      yield* t.tracing.syscallStop(t, 'entry');
+      if (t.dying) return;
+      nr = t.x(17) | 0;
+      t.syscallNr = nr;
+      t.syscallArg0 = t.xBig(10);
+    }
+    let result: number | null = null;
+    if (t.seccomp) result = yield* t.seccomp.check(t, nr);
+    if (result === null) {
+      nr = t.syscallNr;
+      const r = nr === -1 ? t.x(10) : this.dispatch(t, nr);
+      try {
+        result = typeof r === 'number' ? r : yield* r;
+      } catch (e) {
+        result = this.errorResult(e);
+      }
+    }
+    const traced = t.tracing;
+    this.finishCall(t, result);
+    if (traced?.wantsSyscallExit && t.tracing === traced) yield* traced.syscallStop(t, 'exit');
+  }
+
+  /** The kernel gives up. */
+  panic(message: string): void {
+    this.log(0, `Kernel panic - not syncing: ${message}`);
+    this.halt();
+    this.onPanic?.(message);
+  }
+  onPanic: ((message: string) => void) | null = null;
+
+  killEverything(): void {
+    for (const p of this.processes.all()) this.signals.sendToProcess(p, { signo: SIGKILL, code: 0 }, true);
+  }
+}

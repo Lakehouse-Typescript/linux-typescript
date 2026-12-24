@@ -1,4 +1,5 @@
 import { ENOMEM, fail } from '../kernel/errno.ts';
+import type { PageCache } from '../fs/pagecache.ts';
 import { FIRST_FRAME, PAGE_SHIFT, PAGE_SIZE } from '../cpu/layout.ts';
 
 /**
@@ -17,10 +18,14 @@ export class PhysMem {
   readonly uses: Int32Array;
   private readonly freeList: Uint32Array;
   private freeCount = 0;
+  /** All page caches that hold frames, oldest first. */
+  readonly caches = new Set<PageCache>();
   /** Asked to release memory when frames run out. Returns true if it freed something. */
   reclaim: (() => boolean) | null = null;
   /** Called before a frame that held program code goes back to the free list. */
   onFree: ((frame: number) => void) | null = null;
+  /** Called after the kernel wrote to a frame that may hold program code. */
+  onWrite: ((frame: number) => void) | null = null;
 
   constructor(megabytes: number) {
     const pages = megabytes * 16;

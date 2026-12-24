@@ -1,0 +1,182 @@
+/** Puts the parts of the kernel together and starts the first program. */
+import { attachMount, MountNamespace, MS_RELATIME, PathRef } from '../fs/mount.ts';
+import type { MountNode } from '../fs/mount.ts';
+import { Notifier } from '../fs/inotify.ts';
+import { FileOps } from '../fs/ops.ts';
+import { Devices } from '../fs/devices.ts';
+import { FileSystems } from '../fs/registry.ts';
+import { MemFs, TmpFsType } from '../fs/tmpfs.ts';
+import { makeDev, O_RDWR } from '../fs/vfs.ts';
+import type { SuperBlock } from '../fs/vfs.ts';
+import { walk } from '../fs/walk.ts';
+import { NetNamespace } from '../net/namespace.ts';
+import { AddressSpace } from '../mm/address-space.ts';
+import { Terminal, TerminalFile } from '../tty/terminal.ts';
+import type { WinSize } from '../tty/termios.ts';
+import { CgroupNamespace, CgroupTree } from './cgroup.ts';
+import { CAPS_ALL, Cred, UserNamespace } from './cred.ts';
+import { Errno } from './errno.ts';
+import { Exec } from './exec.ts';
+import { Futexes } from './futex.ts';
+import { IpcNamespace } from './ipc/namespace.ts';
+import { Kernel } from './kernel.ts';
+import type { KernelOptions } from './kernel.ts';
+import { defaultLimits } from './limits.ts';
+import { TimeNamespace, UtsNamespace } from './namespaces.ts';
+import type { Namespaces } from './namespaces.ts';
+import { PidNamespace } from './pid.ts';
+import { exitedStatus, Processes } from './processes.ts';
+import { Settings } from './settings.ts';
+import { stopAsync, sendIo } from './sys/fd.ts';
+import { installSyscalls } from './sys/index.ts';
+import { RELEASE, VERSION } from './sys/system.ts';
+import { FsContext } from './task.ts';
+import type { Task } from './task.ts';
+import { ProcessTimers } from './timers.ts';
+import { Vdso } from './vdso.ts';
+import { POLLIN, WaitQueue } from './wait.ts';
+import type { Blocking } from './wait.ts';
+
+export interface ConsoleOptions {
+  /** Gets what programs write to the console. */
+  output(bytes: Uint8Array): void;
+  size?: WinSize;
+}
+
+export interface BootOptions extends KernelOptions {
+  hostname?: string;
+  console?: ConsoleOptions;
+}
+
+export interface InitOptions {
+  argv: string[];
+  env?: string[];
+  cwd?: string;
+  /** Mount /proc, /sys, /dev and friends before the program starts, unless it wants to do that itself. */
+  mounts?: boolean;
+}
+
+/** The kernel without any program. */
+export function createKernel(options: BootOptions): Kernel {
+  const kernel = new Kernel(options);
+  kernel.settings = new Settings();
+  kernel.initUserns = new UserNamespace(null, 0, 0, kernel.newInum());
+  kernel.initPidns = new PidNamespace(null, kernel.newInum(), kernel.initUserns);
+  kernel.log(5, `Linux version ${RELEASE} ${VERSION}`);
+  kernel.cgroups = new CgroupTree();
+  kernel.processes = new Processes(kernel);
+  kernel.futexes = new Futexes();
+  kernel.vdso = new Vdso();
+  kernel.filesystems = new FileSystems(kernel);
+  const notifier = new Notifier();
+  kernel.files = new FileOps(kernel, notifier);
+  kernel.devices = new Devices(kernel);
+  kernel.filesystems.onAsyncClosed = stopAsync;
+  notifier.onNotice = (file, fd) => sendIo(file, fd, POLLIN);
+  kernel.processes.onExec.push((t) => ProcessTimers.of(t.process).onExec());
+  installSyscalls(kernel);
+  if (options.console) kernel.devices.console = makeConsole(kernel, options.console);
+  kernel.log(6, `Memory: ${kernel.phys.free * 4}K/${kernel.phys.total * 4}K available`);
+  return kernel;
+}
+
+function makeConsole(kernel: Kernel, c: ConsoleOptions): Terminal {
+  const port = { room: () => 65536, output: (b: Uint8Array) => c.output(b), roomQueue: new WaitQueue() };
+  const terminal = new Terminal(kernel, port, makeDev(4, 64), 'ttyS0');
+  if (c.size) terminal.size = { ...c.size };
+  return terminal;
+}
+
+/** An empty filesystem in memory that can be the root. */
+export function memoryRoot(kernel: Kernel): MemFs {
+  const fs = new MemFs(new TmpFsType(kernel, 'rootfs'), kernel, { mode: 0o755 });
+  fs.source = 'rootfs';
+  return fs;
+}
+
+/** What kernels and container tools mount before the first program looks. */
+const STANDARD_MOUNTS: [type: string, target: string, options: string, flags: number][] = [
+  ['proc', '/proc', '', 0xe],
+  ['sysfs', '/sys', '', 0xe],
+  ['devtmpfs', '/dev', '', 2],
+  ['devpts', '/dev/pts', 'gid=5,mode=620,ptmxmode=666', 0xa],
+  ['tmpfs', '/dev/shm', '', 6],
+  ['mqueue', '/dev/mqueue', '', 0xe],
+  ['cgroup2', '/sys/fs/cgroup', '', 0xe],
+  ['tmpfs', '/run', 'mode=755', 6],
+];
+
+function mountStandard(t: Task): void {
+  const { filesystems } = t.kernel;
+  for (const [type, target, options, flags] of STANDARD_MOUNTS) {
+    if (!filesystems.types.has(type)) continue;
+    try {
+      if (target.startsWith('/dev/')) {
+        const dev = walk(t, '/dev').dentry;
+        const name = target.slice(5);
+        if (!dev.child(name)) dev.adopt(name, dev.inode.mkdir(name, 0o755, { uid: 0, gid: 0 }));
+      }
+      const at = walk(t, target);
+      if (at.dentry === at.mount.root && at.mount !== t.fs.root.mount) continue;
+      attachMount(filesystems.mountOf(filesystems.open(t, type, type, options, false), flags | MS_RELATIME), at.mount, at.dentry);
+    } catch (e) {
+      // An image without this directory does not need it.
+      if (!(e instanceof Errno)) throw e;
+    }
+  }
+}
+
+/** Start the first process on a root filesystem. The machine stops when it ends. */
+export function startInit(kernel: Kernel, root: SuperBlock, options: InitOptions): Task {
+  const { filesystems, initUserns } = kernel;
+  // A mount below the visible root, so that pivot_root(2) has something to hang the new root on.
+  const base = filesystems.mountOf(memoryRoot(kernel), MS_RELATIME);
+  const mounts = new MountNamespace(kernel.newInum(), initUserns);
+  mounts.setRoot(base);
+  const top: MountNode = filesystems.mountOf(root, MS_RELATIME);
+  attachMount(top, base, base.root);
+
+  const time = new TimeNamespace(kernel.newInum(), initUserns);
+  const ns: Namespaces = {
+    mount: mounts,
+    uts: new UtsNamespace(kernel.newInum(), initUserns, 'localhost', '(none)'),
+    ipc: new IpcNamespace(kernel.newInum(), initUserns),
+    net: new NetNamespace(kernel.newInum(), kernel, initUserns),
+    cgroup: new CgroupNamespace(kernel.newInum(), initUserns, kernel.cgroups.root),
+    time,
+    timeForChildren: time,
+    pidForChildren: kernel.initPidns,
+  };
+  const cred = new Cred(initUserns, { permitted: CAPS_ALL, effective: CAPS_ALL, bounding: CAPS_ALL });
+  const space = new AddressSpace(kernel);
+  const fs = new FsContext(new PathRef(top, top.root), new PathRef(top, top.root), 0o022);
+  const t = kernel.processes.createInit(space, fs, cred, ns, defaultLimits());
+
+  if (options.mounts !== false) mountStandard(t);
+  const console = kernel.devices.console;
+  if (console) {
+    const node = kernel.devices.tree.root.lookup('console')!;
+    const file = new TerminalFile(node, null, O_RDWR, console);
+    t.files.install(file, false);
+    t.files.install(file.hold(), false);
+    t.files.install(file.hold(), false);
+    console.attach(t.process);
+  }
+  t.routine = run(t, options);
+  kernel.processes.launch(t);
+  return t;
+}
+
+function* run(t: Task, options: InitOptions): Blocking<void> {
+  const { argv, env = ['HOME=/', 'TERM=linux', 'PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin'], cwd = '/' } = options;
+  try {
+    t.fs.setCwd(walk(t, cwd));
+    yield* new Exec().run(t, { path: argv[0]!, argv, envp: env });
+  } catch (e) {
+    if (!(e instanceof Errno)) throw e;
+    t.kernel.log(3, `Failed to execute ${argv[0]} (error ${e.errno})`);
+    t.process.exiting = true;
+    t.process.exitStatus = exitedStatus(e.errno === 2 ? 127 : 126);
+    yield* t.kernel.processes.exitThread(t, t.process.exitStatus);
+  }
+}

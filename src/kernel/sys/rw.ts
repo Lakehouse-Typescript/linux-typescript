@@ -1,0 +1,537 @@
+/** Moving bytes: read(2), write(2), sendfile(2), splice(2) and what else goes through descriptors. */
+import { PAGE_SIZE } from '../../cpu/layout.ts';
+import { IN_MODIFY } from '../../fs/inotify.ts';
+import { PipeFile } from '../../fs/pipe.ts';
+import { DirectoryFile } from '../../fs/regular.ts';
+import { FALLOC_FL_COLLAPSE_RANGE, FALLOC_FL_INSERT_RANGE, FALLOC_FL_KEEP_SIZE, FALLOC_FL_PUNCH_HOLE, FALLOC_FL_UNSHARE_RANGE, FALLOC_FL_ZERO_RANGE } from '../../fs/tmpfs.ts';
+import {
+  isDir, isReg, O_APPEND, O_DSYNC, O_SYNC, S_IFBLK, S_IFIFO, S_IFMT, SEEK_CUR, SEEK_HOLE,
+} from '../../fs/vfs.ts';
+import type { OpenFile } from '../../fs/vfs.ts';
+import { StructWriter } from '../../lib/struct.ts';
+import {
+  EAGAIN, EBADF, EFBIG, EINVAL, EISDIR, ENODEV, ENOENT, ENOTDIR, EOPNOTSUPP, EOVERFLOW, EPERM, ESPIPE, EXDEV, Errno, fail, EPIPE, ETXTBSY,
+  RESTART_IF_ALLOWED,
+} from '../errno.ts';
+import { KernelBuf, UserBuf } from '../iobuf.ts';
+import type { IoBuf } from '../iobuf.ts';
+import { RLIMIT_FSIZE } from '../limits.ts';
+import { SIGPIPE, SIGXFSZ } from '../signals.ts';
+import type { Task } from '../task.ts';
+import { after, isBlocking, settle } from '../wait.ts';
+import type { Blocking, Maybe } from '../wait.ts';
+import { checkFlags, MAX_RW, placeOf, readVecs } from './common.ts';
+import type { Table } from './common.ts';
+import { FS_APPEND_FL, FS_IMMUTABLE_FL } from '../../fs/vfs.ts';
+
+const RWF_HIPRI = 1;
+const RWF_DSYNC = 2;
+const RWF_SYNC = 4;
+const RWF_NOWAIT = 8;
+const RWF_APPEND = 16;
+const RWF_NOAPPEND = 32;
+const RWF_ALL = RWF_HIPRI | RWF_DSYNC | RWF_SYNC | RWF_NOWAIT | RWF_APPEND | RWF_NOAPPEND;
+
+function account(t: Task, n: number, write: boolean): void {
+  const { io } = t.process;
+  if (write) {
+    io.writeCalls++;
+    if (n > 0) io.writeChars += n;
+  } else {
+    io.readCalls++;
+    if (n > 0) io.readChars += n;
+  }
+}
+
+/** `at` null means the position of the file, which then moves. */
+export function readFile(t: Task, f: OpenFile, buf: IoBuf, at: number | null = null, nonBlocking = false): Maybe<number> {
+  if (!f.readable) fail(EBADF);
+  if (at !== null && !f.seekable) fail(ESPIPE);
+  const own = at === null && f.seekable;
+  const from = at ?? f.pos;
+  const r = f.read(t, buf, from, nonBlocking || f.nonBlocking);
+  return after(r, (n) => {
+    if (n > 0) {
+      if (own) f.pos = from + n;
+      t.kernel.filesystems.touched(f, false);
+    }
+    account(t, n, false);
+    return n;
+  });
+}
+
+export function writeFile(t: Task, f: OpenFile, buf: IoBuf, at: number | null = null, nonBlocking = false): Maybe<number> {
+  if (!f.writable) fail(EBADF);
+  if (at !== null && !f.seekable) fail(ESPIPE);
+  const own = at === null && f.seekable;
+  const from = own && f.flags & O_APPEND ? f.inode.size : (at ?? f.pos);
+  const r = f.write(t, buf, from, nonBlocking || f.nonBlocking);
+  return after(r, (n) => {
+    if (n > 0) {
+      if (own) f.pos = from + n;
+      t.kernel.filesystems.touched(f, true);
+    }
+    account(t, n, true);
+    return n;
+  });
+}
+
+/** Lengths beyond the limit are cut, those that make no sense fail. */
+function span(t: Task, addr: number, length: number): UserBuf {
+  if (length < 0) fail(EINVAL);
+  return UserBuf.of(t.mem, addr, Math.min(length, MAX_RW));
+}
+
+/** Keep a file alive while a call sleeps, even when another thread closes it. */
+function held(f: OpenFile, r: Maybe<number>): Maybe<number> {
+  if (!isBlocking(r)) return r;
+  f.hold();
+  return (function* () {
+    try {
+      return yield* r;
+    } finally {
+      f.drop();
+    }
+  })();
+}
+
+const position = (at: number): number => (at < 0 ? fail(EINVAL) : at);
+
+function vectored(t: Task, fd: number, vecs: number, count: number, at: number | null, flags: number, write: boolean): Maybe<number> {
+  const f = t.files.get(fd);
+  if (flags & ~RWF_ALL) fail(EOPNOTSUPP);
+  if (write ? !f.writable : !f.readable) fail(EBADF);
+  const list = readVecs(t.mem, vecs, count);
+  const buf = new UserBuf(t.mem, list);
+  const noWait = (flags & RWF_NOWAIT) !== 0;
+  if (!write) {
+    if (flags & (RWF_APPEND | RWF_NOAPPEND)) fail(EOPNOTSUPP);
+    return held(f, readFile(t, f, buf, at, noWait));
+  }
+  const before = f.flags;
+  let extra = 0;
+  if (flags & RWF_DSYNC) extra |= O_DSYNC;
+  if (flags & RWF_SYNC) extra |= O_SYNC;
+  if (flags & RWF_APPEND) extra |= O_APPEND;
+  if (extra === 0 && !(flags & RWF_NOAPPEND)) return held(f, writeFile(t, f, buf, at, noWait));
+  f.flags = (f.flags & (flags & RWF_NOAPPEND ? ~O_APPEND : ~0)) | extra;
+  try {
+    return held(f, writeFile(t, f, buf, at, noWait));
+  } finally {
+    f.flags = before;
+  }
+}
+/** preadv2 and pwritev2 use offset -1 for the position of the file. */
+const vecOffset = (at: number): number | null => (at === -1 ? null : position(at));
+
+// ---------------------------------------------------------------------------
+// From file to file
+// ---------------------------------------------------------------------------
+
+const CHUNK = 65536;
+
+/** Copy between two files, piece by piece. Stops early when a side is not ready and something was moved. */
+function* pump(t: Task, from: OpenFile, to: OpenFile, state: { from: number | null; to: number | null }, length: number, nonBlocking: boolean): Blocking<number> {
+  let done = 0;
+  const chunk = new Uint8Array(Math.min(CHUNK, length));
+  while (done < length) {
+    const buf = new KernelBuf(chunk.subarray(0, Math.min(chunk.length, length - done)));
+    let got: number;
+    try {
+      got = yield* settle(readFile(t, from, buf, state.from, nonBlocking || done > 0));
+    } catch (e) {
+      if (done > 0 && e instanceof Errno) break;
+      throw e;
+    }
+    if (got <= 0) return done > 0 ? done : got;
+    let put = 0;
+    while (put < got) {
+      let n: number;
+      try {
+        n = yield* settle(writeFile(t, to, new KernelBuf(chunk.subarray(put, got)), state.to === null ? null : state.to + put, nonBlocking));
+      } catch (e) {
+        if (!(e instanceof Errno)) throw e;
+        n = -e.errno;
+      }
+      if (n <= 0) {
+        // What was read but not written goes back, as far as that is possible.
+        if (state.from !== null) state.from += put;
+        else if (from.seekable) from.pos -= got - put;
+        if (state.to !== null) state.to += put;
+        done += put;
+        return done > 0 ? done : n;
+      }
+      put += n;
+    }
+    if (state.from !== null) state.from += got;
+    if (state.to !== null) state.to += got;
+    done += got;
+    if (got < buf.bytes.length) break;
+    if (t.interrupted) break;
+  }
+  return done;
+}
+
+function* sendfile(t: Task, outFd: number, inFd: number, offset: number, count: number): Blocking<number> {
+  const from = t.files.get(inFd);
+  const to = t.files.get(outFd);
+  if (!from.readable || !to.writable) return -EBADF;
+  if (count < 0) return -EINVAL;
+  if (to.flags & O_APPEND) return -EINVAL;
+  if (isDir(from.inode.mode)) return -EINVAL;
+  if (!from.seekable && !(from instanceof PipeFile)) return -EINVAL;
+  const start = offset === 0 ? null : t.mem.readI64(offset);
+  if (start !== null && start < 0) return -EINVAL;
+  if (start !== null && !from.seekable) return -ESPIPE;
+  const state = { from: start, to: null };
+  from.hold();
+  to.hold();
+  try {
+    return yield* pump(t, from, to, state, Math.min(count, MAX_RW), false);
+  } finally {
+    if (start !== null) t.mem.writeU64(offset, state.from!);
+    from.drop();
+    to.drop();
+  }
+}
+
+function* copyFileRange(t: Task, inFd: number, inOffset: number, outFd: number, outOffset: number, length: number, flags: number): Blocking<number> {
+  if (flags !== 0) return -EINVAL;
+  const from = t.files.get(inFd);
+  const to = t.files.get(outFd);
+  if (!from.readable || !to.writable || to.flags & O_APPEND) return -EBADF;
+  if (isDir(from.inode.mode) || isDir(to.inode.mode)) return -EISDIR;
+  if (!isReg(from.inode.mode) || !isReg(to.inode.mode)) return -EINVAL;
+  if (!from.inode.pages || !to.inode.pages) return -EXDEV;
+  if (from.inode.sb !== to.inode.sb && from.inode.sb.type !== to.inode.sb.type) return -EXDEV;
+  if (to.inode.attributes & (FS_IMMUTABLE_FL | FS_APPEND_FL)) return -EPERM;
+  const a = inOffset === 0 ? from.pos : t.mem.readI64(inOffset);
+  const b = outOffset === 0 ? to.pos : t.mem.readI64(outOffset);
+  if (length < 0 || a < 0 || b < 0) return length < 0 ? -EOVERFLOW : -EINVAL;
+  if (a + length > 2 ** 63 || b + length > 2 ** 63) return -EOVERFLOW;
+  const n = Math.max(0, Math.min(length, from.inode.size - a, MAX_RW));
+  if (from.inode === to.inode && a < b + n && b < a + n && n > 0) return -EINVAL;
+  const limit = t.limit(RLIMIT_FSIZE);
+  if (b >= limit && length > 0) {
+    t.raise(SIGXFSZ);
+    return -EFBIG;
+  }
+  if (b >= to.inode.sb.maxFileSize && length > 0) return -EFBIG;
+  if (n === 0) return 0;
+  const state = { from: a, to: b };
+  const done = yield* pump(t, from, to, state, n, false);
+  if (done > 0) {
+    if (inOffset === 0) from.pos = a + done;
+    else t.mem.writeU64(inOffset, a + done);
+    if (outOffset === 0) to.pos = b + done;
+    else t.mem.writeU64(outOffset, b + done);
+  }
+  return done;
+}
+
+const SPLICE_F_NONBLOCK = 2;
+
+function* splice(t: Task, inFd: number, inOffset: number, outFd: number, outOffset: number, length: number, flags: number): Blocking<number> {
+  if (flags & ~15) return -EINVAL;
+  if (length === 0) return 0;
+  const from = t.files.get(inFd);
+  const to = t.files.get(outFd);
+  if (!from.readable || !to.writable) return -EBADF;
+  const a = from instanceof PipeFile;
+  const b = to instanceof PipeFile;
+  if (!a && !b) return -EINVAL;
+  if ((a && inOffset !== 0) || (b && outOffset !== 0)) return -ESPIPE;
+  if (a && b && from.pipe === to.pipe) return -EINVAL;
+  if (inOffset !== 0 && !from.seekable) return -ESPIPE;
+  if (outOffset !== 0 && !to.seekable) return -ESPIPE;
+  if (!b && to.flags & O_APPEND) return -EINVAL;
+  if (isDir(from.inode.mode)) return -EINVAL;
+  const noWait = (flags & SPLICE_F_NONBLOCK) !== 0;
+  const start = inOffset === 0 ? null : t.mem.readI64(inOffset);
+  const end = outOffset === 0 ? null : t.mem.readI64(outOffset);
+  if ((start ?? 0) < 0 || (end ?? 0) < 0) return -EINVAL;
+  const state = { from: start, to: end };
+  let most = Math.min(length, MAX_RW);
+  if (b) {
+    // Only as much as fits: a splice never waits after it has moved something.
+    const { pipe } = to as PipeFile;
+    while (pipe.full) {
+      if (!pipe.readers) {
+        t.raise(SIGPIPE);
+        return -EPIPE;
+      }
+      if (noWait || to.nonBlocking) return -EAGAIN;
+      if ((yield* t.sleep(to.pollQueues())) === 'signal') return -RESTART_IF_ALLOWED;
+    }
+    most = Math.min(most, pipe.capacity - pipe.size);
+  } else {
+    most = Math.min(most, Math.max(PAGE_SIZE, (from as PipeFile).pipe.size));
+  }
+  from.hold();
+  to.hold();
+  try {
+    return yield* pump(t, from, to, state, most, noWait);
+  } finally {
+    if (start !== null) t.mem.writeU64(inOffset, state.from!);
+    if (end !== null) t.mem.writeU64(outOffset, state.to!);
+    from.drop();
+    to.drop();
+  }
+}
+
+function* tee(t: Task, inFd: number, outFd: number, length: number, flags: number): Blocking<number> {
+  if (flags & ~15) return -EINVAL;
+  const from = t.files.get(inFd);
+  const to = t.files.get(outFd);
+  if (!from.readable || !to.writable) return -EBADF;
+  if (!(from instanceof PipeFile) || !(to instanceof PipeFile) || from.pipe === to.pipe) return -EINVAL;
+  if (length === 0) return 0;
+  const a = from.pipe;
+  const b = to.pipe;
+  for (;;) {
+    if (!b.readers) {
+      t.raise(SIGPIPE);
+      return -EPIPE;
+    }
+    if (!a.empty && !b.full) break;
+    if (a.empty && !a.writers) return 0;
+    if (flags & SPLICE_F_NONBLOCK) return -EAGAIN;
+    if ((yield* t.sleep([...from.pollQueues(), ...to.pollQueues()])) === 'signal') return -RESTART_IF_ALLOWED;
+  }
+  let done = 0;
+  for (const part of a.peek(Math.min(length, MAX_RW))) {
+    if (b.full) break;
+    const n = b.push(new KernelBuf(part), false);
+    done += n;
+    if (n < part.length) break;
+  }
+  return done;
+}
+
+function vmsplice(t: Task, fd: number, vecs: number, count: number, flags: number): Maybe<number> {
+  if (flags & ~15) fail(EINVAL);
+  const f = t.files.get(fd);
+  if (!(f instanceof PipeFile)) return fail(EBADF);
+  const buf = new UserBuf(t.mem, readVecs(t.mem, vecs, count));
+  if (buf.left === 0) return 0;
+  const noWait = (flags & SPLICE_F_NONBLOCK) !== 0;
+  return f.writable ? writeFile(t, f, buf, null, noWait) : readFile(t, f, buf, null, noWait);
+}
+
+// ---------------------------------------------------------------------------
+// Directories
+// ---------------------------------------------------------------------------
+
+function getdents(t: Task, fd: number, addr: number, count: number): number {
+  const f = t.files.get(fd);
+  if (!(f instanceof DirectoryFile)) return fail(ENOTDIR);
+  if ((f.path!.dentry as { gone?: boolean }).gone) fail(ENOENT);
+  const room = Math.min(count >>> 0, 1 << 20);
+  const w = new StructWriter(room);
+  let tooSmall = false;
+  const place = placeOf(f);
+  const up = place.dentry === t.fs.root.dentry && place.mount === t.fs.root.mount ? place.dentry : dirAbove(place);
+  const before = f.pos;
+  f.list(up.inode.ino, (name, ino, type, next) => {
+    const size = Math.ceil((19 + name.length + 1) / 8) * 8;
+    if (w.pos + size > room) {
+      tooSmall = w.pos === 0;
+      return false;
+    }
+    const start = w.pos;
+    w.u64(ino).u64(next).u16(size).u8(type).str(name, size - 19);
+    w.at(start + size);
+    return true;
+  });
+  if (tooSmall) fail(EINVAL);
+  try {
+    t.mem.write(addr, w.bytes.subarray(0, w.pos));
+  } catch (e) {
+    f.pos = before;
+    throw e;
+  }
+  if (f.path) t.touchAtime(place);
+  t.kernel.filesystems.touched(f, false);
+  return w.pos;
+}
+function dirAbove(place: ReturnType<typeof placeOf>): (typeof place)['dentry'] {
+  let { mount, dentry } = place;
+  while (dentry === mount.root && mount.parent) {
+    dentry = mount.mountpoint!;
+    mount = mount.parent;
+  }
+  return dentry.parent ?? dentry;
+}
+
+// ---------------------------------------------------------------------------
+// Sizes and storage
+// ---------------------------------------------------------------------------
+
+function fallocate(t: Task, fd: number, mode: number, offset: number, length: number): number {
+  const f = t.files.get(fd);
+  if (offset < 0 || length <= 0) fail(EINVAL);
+  const known = FALLOC_FL_KEEP_SIZE | FALLOC_FL_PUNCH_HOLE | FALLOC_FL_COLLAPSE_RANGE | FALLOC_FL_ZERO_RANGE | FALLOC_FL_INSERT_RANGE | FALLOC_FL_UNSHARE_RANGE;
+  if (mode & ~known) fail(EOPNOTSUPP);
+  if (mode & FALLOC_FL_PUNCH_HOLE && !(mode & FALLOC_FL_KEEP_SIZE)) fail(EOPNOTSUPP);
+  if (mode & (FALLOC_FL_COLLAPSE_RANGE | FALLOC_FL_INSERT_RANGE) && mode & (mode - 1)) fail(EINVAL);
+  if (!f.writable) fail(EBADF);
+  const { inode } = f;
+  if (inode.attributes & FS_IMMUTABLE_FL || (inode.attributes & FS_APPEND_FL && mode & ~FALLOC_FL_KEEP_SIZE)) fail(EPERM);
+  if (t.kernel.files.writers(inode) < 0) fail(ETXTBSY);
+  const type = inode.mode & S_IFMT;
+  if (type === S_IFIFO) fail(ESPIPE);
+  if (isDir(inode.mode)) fail(EISDIR);
+  if (!isReg(inode.mode) || !inode.pages) fail(ENODEV);
+  const end = offset + length;
+  if (end > inode.sb.maxFileSize) fail(EFBIG);
+  if (!(mode & FALLOC_FL_KEEP_SIZE) && end > inode.size && end > t.limit(RLIMIT_FSIZE)) {
+    t.raise(SIGXFSZ);
+    fail(EFBIG);
+  }
+  const pages = inode.pages!;
+  if (!pages.permanent) {
+    pages.writeOut();
+    if (mode & (FALLOC_FL_PUNCH_HOLE | FALLOC_FL_ZERO_RANGE)) pages.drop(Math.floor(offset / PAGE_SIZE), Math.ceil(end / PAGE_SIZE));
+    else if (mode & (FALLOC_FL_COLLAPSE_RANGE | FALLOC_FL_INSERT_RANGE)) pages.drop(Math.floor(offset / PAGE_SIZE));
+  }
+  inode.allocate(mode, offset, length);
+  t.kernel.files.beforeWrite(t, inode);
+  t.kernel.files.touchTimes(inode, true);
+  if (f.path) t.kernel.files.notifier.event(placeOf(f).dentry, IN_MODIFY);
+  return 0;
+}
+
+function syncFile(t: Task, fd: number, dataOnly: boolean): number {
+  t.files.get(fd).sync(dataOnly);
+  return 0;
+}
+
+export const rwCalls: Table = {
+  read: (t, fd, addr, n) => {
+    const f = t.files.get(fd | 0);
+    if (!f.readable) fail(EBADF);
+    return held(f, readFile(t, f, span(t, addr, n)));
+  },
+  write: (t, fd, addr, n) => {
+    const f = t.files.get(fd | 0);
+    if (!f.writable) fail(EBADF);
+    return held(f, writeFile(t, f, span(t, addr, n)));
+  },
+  pread64: (t, fd, addr, n, at) => {
+    const from = position(at);
+    const f = t.files.get(fd | 0);
+    return held(f, readFile(t, f, span(t, addr, n), from));
+  },
+  pwrite64: (t, fd, addr, n, at) => {
+    const to = position(at);
+    const f = t.files.get(fd | 0);
+    return held(f, writeFile(t, f, span(t, addr, n), to));
+  },
+  readv: (t, fd, vecs, count) => vectored(t, fd | 0, vecs, count | 0, null, 0, false),
+  writev: (t, fd, vecs, count) => vectored(t, fd | 0, vecs, count | 0, null, 0, true),
+  preadv: (t, fd, vecs, count, at) => vectored(t, fd | 0, vecs, count | 0, position(at), 0, false),
+  pwritev: (t, fd, vecs, count, at) => vectored(t, fd | 0, vecs, count | 0, position(at), 0, true),
+  preadv2: (t, fd, vecs, count, at, _hi, flags) => vectored(t, fd | 0, vecs, count | 0, vecOffset(at), flags | 0, false),
+  pwritev2: (t, fd, vecs, count, at, _hi, flags) => vectored(t, fd | 0, vecs, count | 0, vecOffset(at), flags | 0, true),
+
+  lseek: (t, fd, offset, whence) => {
+    const f = t.files.get(fd | 0);
+    if (whence < 0 || whence > SEEK_HOLE) fail(EINVAL);
+    if (!f.seekable && whence === SEEK_CUR && offset === 0) fail(ESPIPE);
+    return f.seek(t, offset, whence);
+  },
+  sendfile: (t, out, from, offset, count) => sendfile(t, out | 0, from | 0, offset, count),
+  copy_file_range: (t, from, inOffset, to, outOffset, length, flags) => copyFileRange(t, from | 0, inOffset, to | 0, outOffset, length, flags),
+  splice: (t, from, inOffset, to, outOffset, length, flags) => splice(t, from | 0, inOffset, to | 0, outOffset, length, flags),
+  tee: (t, from, to, length, flags) => tee(t, from | 0, to | 0, length, flags),
+  vmsplice: (t, fd, vecs, count, flags) => vmsplice(t, fd | 0, vecs, count, flags),
+  getdents64: (t, fd, addr, count) => getdents(t, fd | 0, addr, count),
+
+  fallocate: (t, fd, mode, offset, length) => fallocate(t, fd | 0, mode | 0, offset, length),
+  ftruncate: (t, fd, size) => {
+    if (size < 0) fail(EINVAL);
+    const f = t.files.get(fd | 0);
+    if (!f.writable || !isReg(f.inode.mode)) fail(EINVAL);
+    if (f.inode.attributes & FS_APPEND_FL) fail(EPERM);
+    t.kernel.files.setSize(t, f.inode, size);
+    if (f.path) t.kernel.files.notifier.event(placeOf(f).dentry, IN_MODIFY);
+    return 0;
+  },
+  fsync: (t, fd) => syncFile(t, fd | 0, false),
+  fdatasync: (t, fd) => syncFile(t, fd | 0, true),
+  sync: (t) => {
+    t.kernel.filesystems.syncAll();
+    return 0;
+  },
+  syncfs: (t, fd) => {
+    t.kernel.filesystems.writeOut(t.files.get(fd | 0).inode.sb);
+    return 0;
+  },
+  sync_file_range: (t, fd, offset, length, flags) => {
+    const f = t.files.get(fd | 0);
+    checkFlags(flags, 7);
+    if (offset < 0 || length < 0) fail(EINVAL);
+    const type = f.inode.mode & S_IFMT;
+    if (!isReg(f.inode.mode) && !isDir(f.inode.mode) && type !== S_IFBLK) fail(ESPIPE);
+    if (flags & 2) f.inode.pages?.writeOut(Math.floor(offset / PAGE_SIZE), length === 0 ? Infinity : Math.ceil((offset + length) / PAGE_SIZE));
+    return 0;
+  },
+  fadvise64: (t, fd, offset, length, advice) => {
+    const f = t.files.get(fd | 0);
+    if (f instanceof PipeFile) fail(ESPIPE);
+    if (advice < 0 || advice > 5 || length < 0) fail(EINVAL);
+    const { pages } = f.inode;
+    if (pages && advice === 4 && !pages.permanent) {
+      const start = Math.ceil(offset / PAGE_SIZE);
+      const end = length === 0 ? Infinity : Math.floor((offset + length) / PAGE_SIZE);
+      pages.writeOut(start, end);
+      pages.shrink(Infinity, start, end);
+    } else if (pages && advice === 3) {
+      readAhead(f, offset, length);
+    }
+    return 0;
+  },
+  readahead: (t, fd, offset, count) => {
+    const f = t.files.get(fd | 0);
+    if (!f.readable) fail(EBADF);
+    if (!isReg(f.inode.mode) || !f.inode.pages) fail(EINVAL);
+    readAhead(f, offset, count);
+    return 0;
+  },
+  cachestat: (t, fd, range, out, flags) => {
+    const f = t.files.get(fd | 0);
+    const offset = t.mem.readU64(range);
+    const length = t.mem.readU64(range + 8);
+    if (flags !== 0) fail(EINVAL);
+    const { pages } = f.inode;
+    if (!pages) return fail(EOPNOTSUPP);
+    const end = length === 0 ? Infinity : Math.ceil((offset + length) / PAGE_SIZE);
+    let cached = 0;
+    let dirty = 0;
+    for (const i of pages.indexes()) {
+      if (i < Math.floor(offset / PAGE_SIZE) || i >= end) continue;
+      cached++;
+      if (pages.isDirty(i)) dirty++;
+    }
+    t.mem.write(out, new StructWriter(40).u64(cached).u64(dirty).bytes);
+    return 0;
+  },
+};
+
+/** At most this much is read ahead of its use. */
+const MOST_AHEAD = 512;
+function readAhead(f: OpenFile, offset: number, length: number): void {
+  const { inode } = f;
+  if (!inode.pages || offset < 0) return;
+  const first = Math.floor(offset / PAGE_SIZE);
+  const last = Math.ceil(Math.min(inode.size, length === 0 ? Infinity : offset + length) / PAGE_SIZE);
+  for (let i = first; i < Math.min(last, first + MOST_AHEAD); i++) {
+    try {
+      inode.pages.load(i);
+    } catch (e) {
+      if (e instanceof Errno) return;
+      throw e;
+    }
+  }
+}
+

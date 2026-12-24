@@ -1,0 +1,163 @@
+/** Namespaces as files: /proc/PID/ns, setns(2), ioctl_ns(2). */
+import type { CgroupNamespace } from '../kernel/cgroup.ts';
+import type { TaskContext } from '../kernel/context.ts';
+import type { UserNamespace } from '../kernel/cred.ts';
+import { EINVAL, ENOTTY, EPERM, ESRCH, fail } from '../kernel/errno.ts';
+import type { IpcNamespace } from '../kernel/ipc/namespace.ts';
+import type { Kernel } from '../kernel/kernel.ts';
+import {
+  CLONE_NEWCGROUP, CLONE_NEWIPC, CLONE_NEWNET, CLONE_NEWNS, CLONE_NEWPID, CLONE_NEWTIME, CLONE_NEWUSER, CLONE_NEWUTS,
+} from '../kernel/namespaces.ts';
+import type { TimeNamespace, UtsNamespace } from '../kernel/namespaces.ts';
+import type { PidNamespace } from '../kernel/pid.ts';
+import type { Task } from '../kernel/task.ts';
+import type { NetNamespace } from '../net/namespace.ts';
+import { HiddenFs, HiddenInode } from './anon.ts';
+import { DentryNode } from './dentry.ts';
+import { MountNode, PathRef } from './mount.ts';
+import type { MountNamespace } from './mount.ts';
+import { O_CLOEXEC, O_RDONLY, OpenFile, S_IFDIR, S_IFREG } from './vfs.ts';
+import type { Inode, Path } from './vfs.ts';
+
+export type AnyNamespace =
+  | { kind: 'mnt'; ns: MountNamespace }
+  | { kind: 'uts'; ns: UtsNamespace }
+  | { kind: 'ipc'; ns: IpcNamespace }
+  | { kind: 'net'; ns: NetNamespace }
+  | { kind: 'cgroup'; ns: CgroupNamespace }
+  | { kind: 'time'; ns: TimeNamespace }
+  | { kind: 'pid'; ns: PidNamespace }
+  | { kind: 'user'; ns: UserNamespace };
+
+export const NS_FLAGS: Record<AnyNamespace['kind'], number> = {
+  mnt: CLONE_NEWNS, uts: CLONE_NEWUTS, ipc: CLONE_NEWIPC, net: CLONE_NEWNET, cgroup: CLONE_NEWCGROUP, time: CLONE_NEWTIME, pid: CLONE_NEWPID, user: CLONE_NEWUSER,
+};
+
+/** The user namespace that decides about capabilities over a namespace. */
+export function ownerOf(a: AnyNamespace): UserNamespace {
+  if (a.kind === 'user') return a.ns.parent ?? a.ns;
+  return a.kind === 'net' ? a.ns.owner : a.ns.userns;
+}
+
+export const nsTitle = (a: AnyNamespace): string => `${a.kind}:[${a.ns.inum}]`;
+
+class NsInode extends HiddenInode {
+  readonly target: AnyNamespace;
+  constructor(sb: HiddenFs, target: AnyNamespace, now: bigint) {
+    super(sb, S_IFREG | 0o444, now, target.ns.inum);
+    this.target = target;
+    if (target.kind === 'mnt' || target.kind === 'net') target.ns.hold();
+  }
+  override open(_task: TaskContext, path: Path, flags: number): OpenFile {
+    return new NsFile(this, path, flags);
+  }
+}
+
+/** The descriptor that setns(2) takes. */
+export class NsFile extends OpenFile {
+  get target(): AnyNamespace {
+    return (this.inode as NsInode).target;
+  }
+  override get label(): string {
+    return nsTitle(this.target);
+  }
+  override ioctl(task: TaskContext, request: number, arg: number): number {
+    const t = task as Task;
+    const { target } = this;
+    const reach = (ns: UserNamespace): boolean => ns.isDescendantOf(t.cred.userns);
+    switch (request) {
+      case 0xb701: { // NS_GET_USERNS
+        if (target.kind === 'user' && !target.ns.parent) return fail(EPERM);
+        const ns = ownerOf(target);
+        return reach(ns) ? openNamespace(t, { kind: 'user', ns }) : fail(EPERM);
+      }
+      case 0xb702: // NS_GET_PARENT
+        if (target.kind === 'user') {
+          const { parent } = target.ns;
+          return parent && reach(parent) ? openNamespace(t, { kind: 'user', ns: parent }) : fail(EPERM);
+        }
+        if (target.kind === 'pid') {
+          const { parent } = target.ns;
+          return parent && t.pidRef.ns.isAncestorOf(parent) ? openNamespace(t, { kind: 'pid', ns: parent }) : fail(EPERM);
+        }
+        return fail(EINVAL);
+      case 0xb703: // NS_GET_NSTYPE
+        return NS_FLAGS[target.kind];
+      case 0xb704: // NS_GET_OWNER_UID
+        if (target.kind !== 'user') return fail(EINVAL);
+        t.mem.writeU32(arg, t.cred.userns.showUid(target.ns.owner));
+        return 0;
+      case 0x8004b706: // NS_GET_PID_FROM_PIDNS
+      case 0x8004b707: // NS_GET_TGID_FROM_PIDNS
+        return target.kind === 'pid' ? (target.ns.numbers.get(arg | 0)?.in(t.pidRef.ns) || fail(ESRCH)) : fail(EINVAL);
+      case 0x8004b708: // NS_GET_PID_IN_PIDNS
+      case 0x8004b709: // NS_GET_TGID_IN_PIDNS
+        return target.kind === 'pid' ? (t.pidRef.ns.numbers.get(arg | 0)?.in(target.ns) || fail(ESRCH)) : fail(EINVAL);
+      default:
+        return fail(ENOTTY);
+    }
+  }
+}
+
+/** The one filesystem that holds all of them. */
+export class NsFs extends HiddenFs {
+  private readonly kernel: Kernel;
+  private readonly known = new Map<object, NsInode>();
+  private mount: MountNode | null = null;
+  constructor(kernel: Kernel, dev: number) {
+    super('nsfs', dev, 0x6e736673);
+    this.kernel = kernel;
+    this.root = new HiddenInode(this, S_IFDIR | 0o755, kernel.realtime());
+  }
+  /** Where the file of a namespace is: a place outside of every directory tree, that can still be opened and bind mounted. */
+  place(target: AnyNamespace): PathRef {
+    let inode = this.known.get(target.ns);
+    if (!inode) this.known.set(target.ns, (inode = new NsInode(this, target, this.kernel.realtime())));
+    this.mount ??= new MountNode(this, new DentryNode('/', null, this.root), 0);
+    const d = new DentryNode(nsTitle(target), null, inode);
+    const ref = new PathRef(this.mount, d);
+    d.forget();
+    return ref;
+  }
+  override release(inode: Inode): void {
+    if (!(inode instanceof NsInode)) return;
+    const { target } = inode;
+    this.known.delete(target.ns);
+    if (target.kind === 'mnt' || target.kind === 'net') target.ns.drop();
+  }
+}
+
+/** A new descriptor for a namespace. */
+export function openNamespace(t: Task, target: AnyNamespace): number {
+  const ref = t.kernel.filesystems.nsFs.place(target);
+  return t.files.install(new NsFile(ref.dentry.inode, ref, O_RDONLY | O_CLOEXEC), true);
+}
+
+/** Those of a thread, by the name of their file in /proc/PID/ns. */
+export function namespaceOf(t: Task, name: string): AnyNamespace | null {
+  switch (name) {
+    case 'mnt':
+      return { kind: 'mnt', ns: t.ns.mount };
+    case 'uts':
+      return { kind: 'uts', ns: t.ns.uts };
+    case 'ipc':
+      return { kind: 'ipc', ns: t.ns.ipc };
+    case 'net':
+      return { kind: 'net', ns: t.ns.net };
+    case 'cgroup':
+      return { kind: 'cgroup', ns: t.ns.cgroup };
+    case 'time':
+      return { kind: 'time', ns: t.ns.time };
+    case 'time_for_children':
+      return { kind: 'time', ns: t.ns.timeForChildren };
+    case 'pid':
+      return { kind: 'pid', ns: t.pidRef.ns };
+    case 'pid_for_children':
+      return { kind: 'pid', ns: t.ns.pidForChildren };
+    case 'user':
+      return { kind: 'user', ns: t.cred.userns };
+    default:
+      return null;
+  }
+}
+export const NS_NAMES = ['cgroup', 'ipc', 'mnt', 'net', 'pid', 'pid_for_children', 'time', 'time_for_children', 'user', 'uts'];

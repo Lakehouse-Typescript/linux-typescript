@@ -42,6 +42,15 @@ export class PageCache {
     return this.frames.get(index);
   }
 
+  private add(index: number, frame: number): void {
+    if (this.frames.size === 0) this.phys.caches.add(this);
+    this.frames.set(index, frame);
+  }
+  private remove(index: number): void {
+    this.frames.delete(index);
+    if (this.frames.size === 0) this.phys.caches.delete(this);
+  }
+
   /** The frame of a page, read from the filesystem if needed. */
   load(index: number): number {
     const have = this.frames.get(index);
@@ -53,7 +62,7 @@ export class PageCache {
       this.phys.put(frame);
       throw e;
     }
-    this.frames.set(index, frame);
+    this.add(index, frame);
     return frame;
   }
 
@@ -62,7 +71,7 @@ export class PageCache {
     const have = this.frames.get(index);
     if (have !== undefined) return have;
     const frame = this.phys.alloc(true);
-    this.frames.set(index, frame);
+    this.add(index, frame);
     return frame;
   }
 
@@ -90,7 +99,7 @@ export class PageCache {
   drop(from = 0, to = Infinity): void {
     const forget = (index: number, frame: number): void => {
       for (const u of this.users) u.unmapPage(index, false);
-      this.frames.delete(index);
+      this.remove(index);
       this.dirtyPages.delete(index);
       this.phys.put(frame);
     };
@@ -115,14 +124,15 @@ export class PageCache {
     }
   }
 
-  /** Give back clean pages that nobody maps. Returns how many frames were freed. */
-  shrink(limit: number): number {
+  /** Give back clean pages in [from, to) that nobody maps. Returns how many frames were freed. */
+  shrink(limit: number, from = 0, to = Infinity): number {
     if (this.permanent) return 0;
     let freed = 0;
     for (const [i, frame] of this.frames) {
       if (freed >= limit) break;
+      if (i < from || i >= to) continue;
       if (this.phys.uses[frame] !== 1 || this.dirtyPages.has(i)) continue;
-      this.frames.delete(i);
+      this.remove(i);
       this.phys.put(frame);
       freed++;
     }

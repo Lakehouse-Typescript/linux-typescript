@@ -45,6 +45,8 @@ export interface TaskContext extends Sleeper {
   readonly identity: ProcessIdentity;
   /** The process with this pid as the thread sees it. For credentials that a privileged sender puts into a message, see unix(7). */
   findProcess?(pid: number): ProcessIdentity | null;
+  /** The network namespace of a process, or behind a descriptor of a namespace file. Null when there is none. For rtnetlink(7). */
+  findNetns?(how: 'pid' | 'fd', n: number): NetNamespace | null;
   /** Create the file for a Unix socket that is bound to a path. Fails with EADDRINUSE, EACCES, ENOENT, ... */
   createSocketFile(path: ByteString): Inode;
   /** Find the file of a Unix socket to connect to. Checks for write permission. */

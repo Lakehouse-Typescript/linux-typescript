@@ -1,0 +1,1059 @@
+import {
+  ACCESS_EXEC,
+  ACCESS_READ,
+  ACCESS_WRITE,
+  PAGE_MASK,
+  PAGE_SHIFT,
+  PAGE_SIZE,
+  PTE_ACCESSED,
+  PTE_DIRTY,
+  PTE_EXEC,
+  PTE_PRESENT,
+  PTE_READ,
+  PTE_SOFT0,
+  PTE_SOFT1,
+  PTE_SOFT2,
+  PTE_SOFT3,
+  PTE_WRITE,
+  TASK_SIZE,
+} from '../cpu/layout.ts';
+import type { Access } from '../cpu/layout.ts';
+import type { Cpu } from '../cpu/types.ts';
+import type { PageCache } from '../fs/pagecache.ts';
+import { EACCES, EFAULT, EINVAL, ENAMETOOLONG, ENOMEM, EPERM, Errno, fail } from '../kernel/errno.ts';
+import type { UserMemory } from '../kernel/iobuf.ts';
+import { fromBytes } from '../lib/bytes.ts';
+import { getI64, getU64, setU64 } from '../lib/struct.ts';
+import type { PhysMem } from './phys.ts';
+import { PROT_EXEC, PROT_READ, PROT_WRITE, Vma } from './vma.ts';
+
+/** The page stays, but the program may not touch it (PROT_NONE). PTE_PRESENT is clear then. */
+const PTE_HIDDEN = PTE_SOFT0;
+/** The frame belongs to a page cache, not to this program alone. */
+const PTE_FILE = PTE_SOFT1;
+/** Same, for memory without storage behind it (tmpfs, shared anonymous memory). */
+const PTE_SHMEM = PTE_SOFT2;
+/** The machine's zero frame. It has no use count. */
+const PTE_ZERO = PTE_SOFT3;
+
+export const SIGBUS = 7;
+export const SIGSEGV = 11;
+export const SEGV_MAPERR = 1;
+export const SEGV_ACCERR = 2;
+export const BUS_ADRERR = 2;
+/** The machine is out of memory and this program has to go. */
+export const FAULT_OOM = -1;
+
+/** Untouched pages between a growing stack and the mapping below it. */
+const STACK_GUARD = 256 * PAGE_SIZE;
+/** Faults on file mappings map cached neighbours within this window too. */
+const AROUND = 16 * PAGE_SIZE;
+
+/** What the machine offers to every address space. */
+export interface Machine {
+  readonly phys: PhysMem;
+  readonly cpu: Cpu;
+  /** The address space that is loaded into the CPU. */
+  activeSpace: AddressSpace | null;
+  /** A frame full of zeros that is never freed or written. */
+  readonly zeroFrame: number;
+  /** Pages that programs could still ask to be filled in (overcommit bookkeeping). */
+  committed: number;
+  /** Whether `pages` more may be promised. */
+  mayCommit(pages: number, space: AddressSpace): boolean;
+  realtime(): bigint;
+}
+
+export interface MapRequest {
+  start: number;
+  length: number;
+  prot: number;
+  maxProt?: number;
+  shared?: boolean;
+  pages?: PageCache | null;
+  file?: Vma['file'];
+  pageOffset?: number;
+  growsDown?: boolean;
+  noReserve?: boolean;
+  label?: string;
+  segment?: Vma['segment'];
+}
+
+export const pageDown = (a: number): number => a - (a % PAGE_SIZE);
+export const pageUp = (a: number): number => Math.ceil(a / PAGE_SIZE) * PAGE_SIZE;
+
+/** The memory of a program: its mappings, its page table, and the kernel's access to it. */
+export class AddressSpace implements UserMemory {
+  readonly machine: Machine;
+  private readonly phys: PhysMem;
+  /** Sorted by address, never overlapping. */
+  vmas: Vma[] = [];
+  private lastHit: Vma | null = null;
+  /** Physical address of the top page table. */
+  readonly root: number;
+  private tables = 1;
+  users = 1;
+
+  // Set by exec, shown in /proc and changed by prctl(PR_SET_MM).
+  codeStart = 0;
+  codeEnd = 0;
+  dataStart = 0;
+  dataEnd = 0;
+  brkStart = 0;
+  brk = 0;
+  stackStart = 0;
+  argStart = 0;
+  argEnd = 0;
+  envStart = 0;
+  envEnd = 0;
+  vdso = 0;
+  auxv = new Uint8Array(0);
+  /** New mappings go below this address. */
+  mmapBase = TASK_SIZE - 0x10000000;
+  exe: Vma['file'] = null;
+  /** prctl(PR_SET_DUMPABLE). */
+  dumpable = 1;
+
+  /** Resident pages by kind. */
+  rssAnon = 0;
+  rssFile = 0;
+  rssShared = 0;
+  peakRss = 0;
+  peakSize = 0;
+  /** Pages in all mappings. */
+  totalPages = 0;
+  lockedPages = 0;
+  dataPages = 0;
+  /** mlockall(MCL_FUTURE). */
+  lockFuture = false;
+  lockFutureOnFault = false;
+  minorFaults = 0;
+  majorFaults = 0;
+
+  /** Limits of the owning process, looked up on use. */
+  stackLimit: () => number = () => 8 << 20;
+
+  /** Details of the last refused fault. */
+  faultSignal = 0;
+  faultCode = 0;
+
+  constructor(machine: Machine) {
+    this.machine = machine;
+    this.phys = machine.phys;
+    this.root = this.phys.alloc() * PAGE_SIZE;
+  }
+
+  // -------------------------------------------------------------------------
+  // Page table
+  // -------------------------------------------------------------------------
+
+  /** Index into phys.u32 of the entry for `va`, or -1 when there is no table for it. */
+  private entry(va: number): number {
+    const u32 = this.phys.u32;
+    const lo = va >>> 0;
+    const t1 = u32[(this.root >>> 2) + ((va / 4294967296) | 0)]!;
+    if (t1 === 0) return -1;
+    const t2 = u32[((t1 & ~PAGE_MASK) >>> 2) + (lo >>> 22)]!;
+    if (t2 === 0) return -1;
+    return ((t2 & ~PAGE_MASK) >>> 2) + ((lo >>> PAGE_SHIFT) & 1023);
+  }
+
+  private makeEntry(va: number): number {
+    const u32 = this.phys.u32;
+    const lo = va >>> 0;
+    const i0 = (this.root >>> 2) + ((va / 4294967296) | 0);
+    let t1 = u32[i0]!;
+    if (t1 === 0) {
+      t1 = u32[i0] = ((this.phys.alloc() << PAGE_SHIFT) | PTE_PRESENT) >>> 0;
+      this.tables++;
+    }
+    const i1 = ((t1 & ~PAGE_MASK) >>> 2) + (lo >>> 22);
+    let t2 = u32[i1]!;
+    if (t2 === 0) {
+      t2 = u32[i1] = ((this.phys.alloc() << PAGE_SHIFT) | PTE_PRESENT) >>> 0;
+      this.tables++;
+    }
+    return ((t2 & ~PAGE_MASK) >>> 2) + ((lo >>> PAGE_SHIFT) & 1023);
+  }
+
+  private setEntry(index: number, va: number, value: number): void {
+    this.phys.u32[index] = value;
+    if (this.machine.activeSpace === this) this.machine.cpu.flushPage(va);
+  }
+
+  /** Visit every filled entry in [start, end). `fn` gets the index into phys.u32. */
+  private eachEntry(start: number, end: number, fn: (index: number, va: number, value: number) => void): void {
+    const u32 = this.phys.u32;
+    let va = start;
+    while (va < end) {
+      const t1 = u32[(this.root >>> 2) + ((va / 4294967296) | 0)]!;
+      if (t1 === 0) {
+        va = (Math.floor(va / 4294967296) + 1) * 4294967296;
+        continue;
+      }
+      const t2 = u32[((t1 & ~PAGE_MASK) >>> 2) + ((va >>> 0) >>> 22)]!;
+      const tableEnd = (Math.floor(va / 0x400000) + 1) * 0x400000;
+      if (t2 === 0) {
+        va = tableEnd;
+        continue;
+      }
+      const base = (t2 & ~PAGE_MASK) >>> 2;
+      const stop = Math.min(end, tableEnd);
+      for (; va < stop; va += PAGE_SIZE) {
+        const i = base + (((va >>> 0) >>> PAGE_SHIFT) & 1023);
+        const e = u32[i]!;
+        if (e !== 0) fn(i, va, e);
+      }
+    }
+  }
+
+  private flush(start: number, end: number): void {
+    if (this.machine.activeSpace !== this) return;
+    if (end - start === PAGE_SIZE) this.machine.cpu.flushPage(start);
+    else this.machine.cpu.flushRange(start, end);
+  }
+
+  /** Keep the counters of /proc/PID/status up to date when an entry appears or goes away. */
+  private count(entry: number, by: number): void {
+    if (entry & PTE_ZERO) return;
+    if (entry & PTE_SHMEM) this.rssShared += by;
+    else if (entry & PTE_FILE) this.rssFile += by;
+    else this.rssAnon += by;
+    if (by > 0 && this.rss > this.peakRss) this.peakRss = this.rss;
+  }
+
+  get rss(): number {
+    return this.rssAnon + this.rssFile + this.rssShared;
+  }
+  get tableBytes(): number {
+    return this.tables * PAGE_SIZE;
+  }
+
+  /** Empty an entry and let go of its frame. */
+  private clearEntry(index: number, entry: number): void {
+    this.phys.u32[index] = 0;
+    this.count(entry, -1);
+    if (!(entry & PTE_ZERO)) this.phys.put(entry >>> PAGE_SHIFT);
+  }
+
+  private release(start: number, end: number): void {
+    this.eachEntry(start, end, (i, _va, e) => this.clearEntry(i, e));
+    this.flush(start, end);
+  }
+
+  /** Give back page tables in [start, end), which holds no mapping. */
+  private freeTables(start: number, end: number): void {
+    const u32 = this.phys.u32;
+    const span = 0x400000;
+    for (let va = Math.ceil(start / span) * span; va + span <= end; ) {
+      const t1 = u32[(this.root >>> 2) + ((va / 4294967296) | 0)]!;
+      if (t1 === 0) {
+        va = (Math.floor(va / 4294967296) + 1) * 4294967296;
+        continue;
+      }
+      const i1 = ((t1 & ~PAGE_MASK) >>> 2) + ((va >>> 0) >>> 22);
+      if (u32[i1] !== 0) {
+        this.phys.put(u32[i1]! >>> PAGE_SHIFT);
+        u32[i1] = 0;
+        this.tables--;
+      }
+      va += span;
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // Finding and changing mappings
+  // -------------------------------------------------------------------------
+
+  /** Position of the first mapping that ends above `va`. */
+  private position(va: number): number {
+    const list = this.vmas;
+    let lo = 0;
+    let hi = list.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1;
+      if (list[mid]!.end <= va) lo = mid + 1;
+      else hi = mid;
+    }
+    return lo;
+  }
+
+  find(va: number): Vma | null {
+    const last = this.lastHit;
+    if (last !== null && va >= last.start && va < last.end) return last;
+    const v = this.vmas[this.position(va)];
+    if (v === undefined || va < v.start) return null;
+    this.lastHit = v;
+    return v;
+  }
+
+  /** Mappings that touch [start, end). */
+  overlapping(start: number, end: number): Vma[] {
+    const out: Vma[] = [];
+    for (let i = this.position(start); i < this.vmas.length && this.vmas[i]!.start < end; i++) out.push(this.vmas[i]!);
+    return out;
+  }
+
+  /** True when every byte of [start, end) is mapped. */
+  covers(start: number, end: number): boolean {
+    let at = start;
+    for (const v of this.overlapping(start, end)) {
+      if (v.start > at) return false;
+      at = v.end;
+    }
+    return at >= end;
+  }
+
+  private insert(vma: Vma): void {
+    this.vmas.splice(this.position(vma.start), 0, vma);
+    vma.attach();
+    this.account(vma, 1);
+  }
+
+  private remove(vma: Vma): void {
+    const i = this.vmas.indexOf(vma);
+    this.vmas.splice(i, 1);
+    if (this.lastHit === vma) this.lastHit = null;
+    this.account(vma, -1);
+    vma.detach();
+  }
+
+  private account(vma: Vma, sign: number): void {
+    const n = vma.pageCount * sign;
+    this.totalPages += n;
+    if (this.totalPages > this.peakSize) this.peakSize = this.totalPages;
+    if (vma.locked) this.lockedPages += n;
+    if (vma.accounted) {
+      this.machine.committed += n;
+      if (!vma.growsDown) this.dataPages += n;
+    }
+  }
+
+  /** Change properties of a mapping with the bookkeeping kept right. */
+  private modify(vma: Vma, change: (v: Vma) => void): void {
+    this.account(vma, -1);
+    change(vma);
+    this.account(vma, 1);
+  }
+
+  /** Cut the mapping at `at` into two. */
+  private split(vma: Vma, at: number): void {
+    const upper = vma.slice(at, vma.end);
+    this.account(vma, -1);
+    vma.end = at;
+    this.account(vma, 1);
+    this.insert(upper);
+  }
+
+  /** Make sure mapping borders exist at both ends, and return the mappings in between. */
+  private carve(start: number, end: number): Vma[] {
+    for (const edge of [start, end]) {
+      const v = this.vmas[this.position(edge)];
+      if (v && v.start < edge && v.end > edge) this.split(v, edge);
+    }
+    return this.overlapping(start, end);
+  }
+
+  /** Join neighbours that became equal around [start, end]. */
+  private join(start: number, end: number): void {
+    let i = Math.max(0, this.position(start) - 1);
+    while (i + 1 < this.vmas.length && this.vmas[i]!.start <= end) {
+      const a = this.vmas[i]!;
+      const b = this.vmas[i + 1]!;
+      if (a.joins(b)) {
+        const stop = b.end;
+        this.remove(b);
+        this.account(a, -1);
+        a.end = stop;
+        this.account(a, 1);
+      } else {
+        i++;
+      }
+    }
+  }
+
+  /** The highest free range of this length below mmapBase, or above it if there is none. */
+  findFree(length: number, align = PAGE_SIZE, limit = this.mmapBase, floor = 0x10000): number {
+    let top = limit;
+    for (let i = this.position(limit - 1); i >= 0; i--) {
+      const v = this.vmas[i];
+      if (v !== undefined) {
+        if (v.end <= top) {
+          const at = Math.floor((top - length) / align) * align;
+          if (at >= v.end) return at;
+        }
+        // Leave room for a stack to grow.
+        top = Math.min(top, v.growsDown ? v.start - STACK_GUARD : v.start);
+      }
+    }
+    const at = Math.floor((top - length) / align) * align;
+    if (at >= floor) return at;
+    if (limit < TASK_SIZE) return this.findFree(length, align, TASK_SIZE, this.mmapBase);
+    return fail(ENOMEM);
+  }
+
+  isFree(start: number, end: number): boolean {
+    const v = this.vmas[this.position(start)];
+    return v === undefined || v.start >= end;
+  }
+
+  /** Map [start, start + length), replacing what is there. */
+  map(r: MapRequest): Vma {
+    const end = r.start + r.length;
+    const v = new Vma(this, r.start, end, r.prot);
+    v.maxProt = r.maxProt ?? 7;
+    v.shared = r.shared ?? false;
+    v.pages = r.pages ?? null;
+    v.file = r.file ?? null;
+    v.pageOffset = r.pageOffset ?? 0;
+    v.growsDown = r.growsDown ?? false;
+    v.noReserve = r.noReserve ?? false;
+    v.label = r.label ?? '';
+    v.segment = r.segment ?? null;
+    if (this.lockFuture) {
+      v.locked = true;
+      v.lockOnFault = this.lockFutureOnFault;
+    }
+    if (v.accounted && !this.machine.mayCommit(v.pageCount, this)) fail(ENOMEM);
+    this.unmap(r.start, end);
+    this.insert(v);
+    this.join(r.start, end);
+    const result = this.find(r.start)!;
+    if (result.locked && !result.lockOnFault) this.populate(r.start, end, false);
+    return result;
+  }
+
+  unmap(start: number, end: number): void {
+    const list = this.carve(start, end);
+    if (list.length === 0) return;
+    if (list.some((v) => v.sealed)) fail(EPERM);
+    for (const v of list) {
+      this.release(v.start, v.end);
+      this.remove(v);
+    }
+    const i = this.position(start);
+    this.freeTables(i > 0 ? this.vmas[i - 1]!.end : 0, i < this.vmas.length ? this.vmas[i]!.start : TASK_SIZE);
+  }
+
+  /** Hardware permissions for a protection, without the right to write. */
+  private static readable(prot: number): number {
+    if (prot === 0) return PTE_HIDDEN;
+    let bits = PTE_PRESENT;
+    // A page that can be written can be read, the hardware knows nothing else.
+    if (prot & (PROT_READ | PROT_WRITE)) bits |= PTE_READ;
+    if (prot & PROT_EXEC) bits |= PTE_EXEC;
+    return bits;
+  }
+
+  protect(start: number, end: number, prot: number): void {
+    const list = this.overlapping(start, end);
+    let at = start;
+    for (const v of list) {
+      if (v.start > at) fail(ENOMEM);
+      if (v.sealed) fail(EPERM);
+      if ((prot & ~v.maxProt) !== 0) fail(EACCES);
+      at = v.end;
+    }
+    if (at < end) fail(ENOMEM);
+    let growth = 0;
+    for (const v of list) {
+      if (!v.shared && !v.noReserve && prot & PROT_WRITE && !(v.prot & PROT_WRITE)) {
+        growth += (Math.min(end, v.end) - Math.max(start, v.start)) / PAGE_SIZE;
+      }
+    }
+    if (growth > 0 && !this.machine.mayCommit(growth, this)) fail(ENOMEM);
+    const base = AddressSpace.readable(prot);
+    const u32 = this.phys.u32;
+    for (const v of this.carve(start, end)) {
+      if (v.prot === prot) continue;
+      this.modify(v, () => (v.prot = prot));
+      const ownWrite = !v.shared && (prot & PROT_WRITE) !== 0;
+      this.eachEntry(v.start, v.end, (i, _va, e) => {
+        let next = (e & ~(PTE_PRESENT | PTE_READ | PTE_WRITE | PTE_EXEC | PTE_HIDDEN)) | base;
+        // Spare a fault for pages that only this program has.
+        if (ownWrite && !(e & (PTE_FILE | PTE_SHMEM | PTE_ZERO)) && this.phys.uses[e >>> PAGE_SHIFT] === 1) next |= PTE_WRITE;
+        u32[i] = next;
+      });
+      this.flush(v.start, v.end);
+    }
+    this.join(start, end);
+  }
+
+  /** Apply a property change to all mappings in a range. Fails with ENOMEM on holes, after changing the rest. */
+  update(start: number, end: number, change: (v: Vma) => void): void {
+    const whole = this.covers(start, end);
+    for (const v of this.carve(start, end)) this.modify(v, change);
+    this.join(start, end);
+    if (!whole) fail(ENOMEM);
+  }
+
+  /** Move or resize a mapping, see mremap(2). Returns the new address. */
+  remap(old: number, oldLength: number, newLength: number, target: number | null, mayMove: boolean, keepOld: boolean): number {
+    const v = this.find(old);
+    if (!v) return fail(EFAULT);
+    if (v.sealed) fail(EPERM);
+    if (oldLength === 0) {
+      // A second view of shared memory.
+      if (!v.shared) fail(EINVAL);
+      if (!mayMove) fail(ENOMEM);
+      const at = target ?? this.findFree(newLength);
+      this.map({ ...describe(v, old), start: at, length: newLength });
+      return at;
+    }
+    if (old + oldLength > v.end) fail(EFAULT);
+    if (target === null && !keepOld) {
+      if (newLength <= oldLength) {
+        if (newLength < oldLength) this.unmap(old + newLength, old + oldLength);
+        return old;
+      }
+      const grown = old + newLength;
+      if (old + oldLength === v.end && grown <= TASK_SIZE && this.isFree(v.end, grown)) {
+        const more = (grown - v.end) / PAGE_SIZE;
+        if (v.accounted && !this.machine.mayCommit(more, this)) fail(ENOMEM);
+        const from = v.end;
+        this.account(v, -1);
+        v.end = grown;
+        this.account(v, 1);
+        this.join(old, grown);
+        if (v.locked && !v.lockOnFault) this.populate(from, grown, false);
+        return old;
+      }
+      if (!mayMove) fail(ENOMEM);
+    }
+    if (v.accounted && !this.machine.mayCommit(newLength / PAGE_SIZE, this)) fail(ENOMEM);
+    const at = target ?? this.findFree(newLength);
+    if (target !== null) this.unmap(at, at + newLength);
+    if (newLength < oldLength) {
+      this.unmap(old + newLength, old + oldLength);
+      oldLength = newLength;
+    }
+    const [source] = this.carve(old, old + oldLength);
+    const moved = source!.slice(old, old + oldLength);
+    moved.start = at;
+    moved.end = at + newLength;
+    this.insert(moved);
+    const u32 = this.phys.u32;
+    this.eachEntry(old, old + oldLength, (i, va, e) => {
+      u32[i] = 0;
+      u32[this.makeEntry(at + (va - old))] = e;
+    });
+    this.flush(old, old + oldLength);
+    if (keepOld) {
+      if (source!.locked) this.modify(source!, (s) => (s.locked = false));
+    } else {
+      this.remove(source!);
+    }
+    this.join(at, at + newLength);
+    if (moved.locked && !moved.lockOnFault) this.populate(at + oldLength, at + newLength, false);
+    return at;
+  }
+
+  /** Forget the content of private pages, and the view of shared ones (MADV_DONTNEED). */
+  discard(start: number, end: number): void {
+    for (const v of this.overlapping(start, end)) this.release(Math.max(v.start, start), Math.min(v.end, end));
+  }
+
+  /** Bring pages in ahead of their use. Problems are ignored unless `strict`. */
+  populate(start: number, end: number, strict: boolean, write?: boolean): void {
+    for (const v of this.overlapping(start, end)) {
+      if (v.prot === 0 && !strict) continue;
+      const store = write ?? (!v.shared && (v.prot & PROT_WRITE) !== 0);
+      const access = store ? ACCESS_WRITE : v.prot & (PROT_READ | PROT_WRITE) ? ACCESS_READ : ACCESS_EXEC;
+      const need = store ? PTE_WRITE | PTE_PRESENT : PTE_PRESENT;
+      for (let va = Math.max(start, v.start); va < Math.min(end, v.end); va += PAGE_SIZE) {
+        const i = this.entry(va);
+        if (i >= 0 && (this.phys.u32[i]! & need) === need) continue;
+        if (!this.fault(va, access)) {
+          if (strict) fail(this.faultSignal === SIGBUS ? EFAULT : ENOMEM);
+          break;
+        }
+      }
+    }
+  }
+
+  /** Whether the page is in memory, for mincore(2). */
+  resident(va: number): boolean {
+    const i = this.entry(va);
+    if (i >= 0 && this.phys.u32[i] !== 0) return true;
+    const v = this.find(va);
+    return v?.pages?.peek(v.objectPage(va)) !== undefined;
+  }
+
+  /** The entry for /proc/PID/pagemap and smaps: what kind of page is at `va`. */
+  inspect(va: number): { frame: number; anon: boolean; dirty: boolean; accessed: boolean; uses: number } | null {
+    const i = this.entry(va);
+    const e = i < 0 ? 0 : this.phys.u32[i]!;
+    if (e === 0 || e & PTE_ZERO) return null;
+    const frame = e >>> PAGE_SHIFT;
+    const fromFile = (e & (PTE_FILE | PTE_SHMEM)) !== 0;
+    return {
+      frame,
+      anon: !fromFile,
+      dirty: (e & PTE_DIRTY) !== 0,
+      accessed: (e & PTE_ACCESSED) !== 0,
+      uses: this.phys.uses[frame]! - (fromFile ? 1 : 0),
+    };
+  }
+
+  // -------------------------------------------------------------------------
+  // Page faults
+  // -------------------------------------------------------------------------
+
+  /** Make `va` usable. Returns false, with faultSignal and faultCode set, when the access is an error. */
+  fault(va: number, access: Access): boolean {
+    if (!(va >= 0 && va < TASK_SIZE)) return this.refuse(SIGSEGV, SEGV_MAPERR);
+    const vma = this.find(va) ?? this.growStack(va);
+    if (!vma) return this.refuse(SIGSEGV, SEGV_MAPERR);
+    const need = access === ACCESS_WRITE ? PROT_WRITE : access === ACCESS_EXEC ? PROT_EXEC : PROT_READ | PROT_WRITE;
+    if ((vma.prot & need) === 0) return this.refuse(SIGSEGV, SEGV_ACCERR);
+    try {
+      this.resolve(vma, pageDown(va), access === ACCESS_WRITE);
+      this.minorFaults++;
+      return true;
+    } catch (e) {
+      if (!(e instanceof Errno)) throw e;
+      return e.errno === ENOMEM ? this.refuse(FAULT_OOM, 0) : this.refuse(SIGBUS, BUS_ADRERR);
+    }
+  }
+
+  private refuse(signal: number, code: number): false {
+    this.faultSignal = signal;
+    this.faultCode = code;
+    return false;
+  }
+
+  private growStack(va: number): Vma | null {
+    const v = this.vmas[this.position(va)];
+    if (!v || !v.growsDown || va >= v.start) return null;
+    const start = pageDown(va);
+    if (v.end - start > this.stackLimit()) return null;
+    const below = this.vmas[this.position(va) - 1];
+    if (below && below.end + (below.growsDown || below.prot === 0 ? 0 : STACK_GUARD) > start) return null;
+    const more = (v.start - start) / PAGE_SIZE;
+    if (!this.machine.mayCommit(more, this)) return null;
+    this.account(v, -1);
+    v.pageOffset -= more;
+    v.start = start;
+    this.account(v, 1);
+    return v;
+  }
+
+  private resolve(vma: Vma, page: number, write: boolean): void {
+    const i = this.makeEntry(page);
+    const e = this.phys.u32[i]!;
+    if (e !== 0) {
+      if (write && !(e & PTE_WRITE)) this.makeWritable(vma, page, i, e);
+      else this.setEntry(i, page, e | PTE_ACCESSED);
+      return;
+    }
+    const base = AddressSpace.readable(vma.prot) | PTE_ACCESSED;
+    const { phys } = this;
+    if (vma.pages === null) {
+      if (write) this.fill(i, page, phys.alloc(), base | PTE_WRITE | PTE_DIRTY);
+      else this.setEntry(i, page, ((this.machine.zeroFrame << PAGE_SHIFT) | base | PTE_ZERO) >>> 0);
+      return;
+    }
+    const cache = vma.pages;
+    const index = vma.objectPage(page);
+    if (index < 0 || index * PAGE_SIZE >= cache.inode.size) fail(EFAULT);
+    if (cache.peek(index) === undefined && !cache.permanent) this.majorFaults++;
+    if (write && !vma.shared) {
+      const source = cache.load(index);
+      phys.get(source); // the allocation below may shrink the cache
+      try {
+        const copy = phys.alloc(false);
+        phys.u8.copyWithin(copy * PAGE_SIZE, source * PAGE_SIZE, (source + 1) * PAGE_SIZE);
+        this.fill(i, page, copy, base | PTE_WRITE | PTE_DIRTY);
+      } finally {
+        phys.put(source);
+      }
+      return;
+    }
+    if (write) this.announceStore(vma, index);
+    const kind = cache.permanent ? PTE_SHMEM : PTE_FILE;
+    const direct = write || (vma.shared && cache.permanent && (vma.prot & PROT_WRITE) !== 0);
+    const frame = cache.load(index);
+    phys.get(frame);
+    this.fill(i, page, frame, base | kind | (direct ? PTE_WRITE : 0) | (write ? PTE_DIRTY : 0));
+    if (!write) this.mapAround(vma, page, base | kind | (direct ? PTE_WRITE : 0));
+  }
+
+  private fill(index: number, va: number, frame: number, bits: number): void {
+    const e = ((frame << PAGE_SHIFT) | bits) >>> 0;
+    this.setEntry(index, va, e);
+    this.count(e, 1);
+  }
+
+  /** Pages of the file that are in memory anyway are mapped along, which saves most faults of a program start. */
+  private mapAround(vma: Vma, page: number, bits: number): void {
+    const cache = vma.pages!;
+    const { phys } = this;
+    const from = Math.max(vma.start, page - (page % AROUND));
+    const to = Math.min(vma.end, from + AROUND);
+    const lastPage = Math.ceil(cache.inode.size / PAGE_SIZE);
+    for (let va = from; va < to; va += PAGE_SIZE) {
+      if (va === page) continue;
+      const index = vma.objectPage(va);
+      if (index >= lastPage) break;
+      const frame = cache.peek(index);
+      if (frame === undefined) continue;
+      const i = this.makeEntry(va);
+      if (phys.u32[i] !== 0) continue;
+      phys.get(frame);
+      const e = ((frame << PAGE_SHIFT) | (bits & ~PTE_ACCESSED)) >>> 0;
+      phys.u32[i] = e;
+      this.count(e, 1);
+    }
+  }
+
+  /** The program is about to change a page of a file through a shared mapping. */
+  private announceStore(vma: Vma, index: number): void {
+    const cache = vma.pages!;
+    const { inode } = cache;
+    if (!cache.permanent) {
+      const at = index * PAGE_SIZE;
+      inode.prepareWrite(at, Math.min(PAGE_SIZE, inode.size - at));
+      cache.markDirty(index);
+    }
+    inode.mtime = inode.ctime = this.machine.realtime();
+    inode.markDirty();
+  }
+
+  private makeWritable(vma: Vma, page: number, index: number, e: number): void {
+    const { phys } = this;
+    if (vma.shared) {
+      this.announceStore(vma, vma.objectPage(page));
+      this.setEntry(index, page, e | PTE_WRITE | PTE_DIRTY | PTE_ACCESSED);
+      return;
+    }
+    const frame = e >>> PAGE_SHIFT;
+    if (!(e & (PTE_FILE | PTE_SHMEM | PTE_ZERO)) && phys.uses[frame] === 1) {
+      this.setEntry(index, page, e | PTE_WRITE | PTE_DIRTY | PTE_ACCESSED);
+      return;
+    }
+    const zero = (e & PTE_ZERO) !== 0;
+    const copy = phys.alloc(zero);
+    if (!zero) phys.u8.copyWithin(copy * PAGE_SIZE, frame * PAGE_SIZE, (frame + 1) * PAGE_SIZE);
+    this.clearEntry(index, e);
+    this.fill(index, page, copy, AddressSpace.readable(vma.prot) | PTE_ACCESSED | PTE_WRITE | PTE_DIRTY);
+  }
+
+  /** The object behind a mapping takes a page away (truncate), or wants to hear about the next store (write-back). */
+  dropObjectPage(vma: Vma, va: number, index: number, onlyWrite: boolean): void {
+    const i = this.entry(va);
+    if (i < 0) return;
+    const e = this.phys.u32[i]!;
+    if (!(e & (PTE_FILE | PTE_SHMEM))) return;
+    if (onlyWrite) {
+      if (e & PTE_WRITE) this.setEntry(i, va, (e & ~(PTE_WRITE | PTE_DIRTY)) >>> 0);
+    } else {
+      this.clearEntry(i, e);
+      if (this.machine.activeSpace === this) this.machine.cpu.flushPage(va);
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // Life of the whole address space
+  // -------------------------------------------------------------------------
+
+  /** A copy for a new process. Private pages are shared until one side writes. */
+  fork(): AddressSpace {
+    const child = new AddressSpace(this.machine);
+    const fields = [
+      'codeStart', 'codeEnd', 'dataStart', 'dataEnd', 'brkStart', 'brk', 'stackStart', 'argStart', 'argEnd',
+      'envStart', 'envEnd', 'vdso', 'auxv', 'mmapBase', 'dumpable', 'stackLimit',
+    ] as const;
+    for (const f of fields) (child as unknown as Record<string, unknown>)[f] = this[f];
+    child.exe = this.exe?.hold() ?? null;
+    let promised = 0;
+    for (const v of this.vmas) if (v.accounted && !v.dontFork) promised += v.pageCount;
+    if (!this.machine.mayCommit(promised, this)) {
+      child.destroy();
+      fail(ENOMEM);
+    }
+    const { u32, uses } = this.phys;
+    try {
+      for (const v of this.vmas) {
+        if (v.dontFork) continue;
+        const copy = v.slice(v.start, v.end, child);
+        copy.locked = copy.lockOnFault = false;
+        child.vmas.push(copy);
+        copy.attach();
+        child.account(copy, 1);
+        if (v.shared || v.wipeOnFork) continue;
+        this.eachEntry(v.start, v.end, (i, va, e) => {
+          // Pages of files and zeros are found again by a fault.
+          if (e & (PTE_FILE | PTE_SHMEM | PTE_ZERO)) return;
+          const shared = (e & ~PTE_WRITE) >>> 0;
+          const to = child.makeEntry(va);
+          u32[i] = shared;
+          u32[to] = shared;
+          uses[shared >>> PAGE_SHIFT]!++;
+          child.count(shared, 1);
+        });
+      }
+    } catch (e) {
+      child.destroy();
+      throw e;
+    } finally {
+      if (this.machine.activeSpace === this) this.machine.cpu.flushAll();
+    }
+    return child;
+  }
+
+  hold(): this {
+    this.users++;
+    return this;
+  }
+  /** One thread less uses it. The last one frees everything. */
+  drop(): void {
+    if (--this.users === 0) this.destroy();
+  }
+
+  private destroy(): void {
+    const { u32 } = this.phys;
+    if (this.machine.activeSpace === this) {
+      this.machine.activeSpace = null;
+      this.machine.cpu.flushAll();
+    }
+    for (const v of this.vmas) {
+      this.eachEntry(v.start, v.end, (i, _va, e) => this.clearEntry(i, e));
+      this.account(v, -1);
+      v.detach();
+    }
+    this.vmas = [];
+    this.lastHit = null;
+    for (let i0 = 0; i0 < 64; i0++) {
+      const t1 = u32[(this.root >>> 2) + i0]!;
+      if (t1 === 0) continue;
+      const base = (t1 & ~PAGE_MASK) >>> 2;
+      for (let i1 = 0; i1 < 1024; i1++) if (u32[base + i1] !== 0) this.phys.put(u32[base + i1]! >>> PAGE_SHIFT);
+      this.phys.put(t1 >>> PAGE_SHIFT);
+    }
+    this.phys.put(this.root / PAGE_SIZE);
+    this.exe?.drop();
+    this.exe = null;
+  }
+
+  // -------------------------------------------------------------------------
+  // The kernel reads and writes the program's memory
+  // -------------------------------------------------------------------------
+
+  /** Physical address behind `va`, or -1 when the program itself could not access it that way. */
+  locate(va: number, write: boolean): number {
+    const need = write ? PTE_PRESENT | PTE_WRITE : PTE_PRESENT | PTE_READ;
+    const mark = write ? PTE_ACCESSED | PTE_DIRTY : PTE_ACCESSED;
+    for (let round = 0; round < 3; round++) {
+      if (!(va >= 0 && va < TASK_SIZE)) return -1;
+      const i = this.entry(va);
+      if (i >= 0) {
+        const e = this.phys.u32[i]!;
+        if ((e & need) === need) {
+          if ((e & mark) !== mark) this.phys.u32[i] = e | mark;
+          return ((e & ~PAGE_MASK) >>> 0) + ((va >>> 0) & PAGE_MASK);
+        }
+      }
+      if (!this.fault(va, write ? ACCESS_WRITE : ACCESS_READ)) return -1;
+    }
+    return -1;
+  }
+
+  private at(va: number, size: number, write: boolean): number {
+    // Values that straddle two pages go through a buffer instead, see the callers.
+    if (((va >>> 0) & PAGE_MASK) + size > PAGE_SIZE) return -2;
+    const p = this.locate(va, write);
+    return p < 0 ? fail(EFAULT) : p;
+  }
+
+  readSome(addr: number, dst: Uint8Array): number {
+    const { u8 } = this.phys;
+    let done = 0;
+    while (done < dst.length) {
+      const va = addr + done;
+      const n = Math.min(dst.length - done, PAGE_SIZE - ((va >>> 0) & PAGE_MASK));
+      const p = this.locate(va, false);
+      if (p < 0) break;
+      dst.set(u8.subarray(p, p + n), done);
+      done += n;
+    }
+    return done;
+  }
+  writeSome(addr: number, src: Uint8Array): number {
+    const { u8 } = this.phys;
+    let done = 0;
+    while (done < src.length) {
+      const va = addr + done;
+      const n = Math.min(src.length - done, PAGE_SIZE - ((va >>> 0) & PAGE_MASK));
+      const p = this.locate(va, true);
+      if (p < 0) break;
+      u8.set(n === src.length ? src : src.subarray(done, done + n), p);
+      done += n;
+    }
+    return done;
+  }
+  read(addr: number, length: number): Uint8Array {
+    const out = new Uint8Array(length);
+    if (this.readSome(addr, out) !== length) fail(EFAULT);
+    return out;
+  }
+  readInto(addr: number, dst: Uint8Array): void {
+    if (this.readSome(addr, dst) !== dst.length) fail(EFAULT);
+  }
+  write(addr: number, data: Uint8Array): void {
+    if (this.writeSome(addr, data) !== data.length) fail(EFAULT);
+  }
+  zero(addr: number, length: number): void {
+    for (let done = 0; done < length; ) {
+      const va = addr + done;
+      const n = Math.min(length - done, PAGE_SIZE - ((va >>> 0) & PAGE_MASK));
+      const p = this.locate(va, true);
+      if (p < 0) fail(EFAULT);
+      this.phys.u8.fill(0, p, p + n);
+      done += n;
+    }
+  }
+
+  readU8(a: number): number {
+    return this.phys.u8[this.at(a, 1, false)]!;
+  }
+  readU16(a: number): number {
+    const p = this.at(a, 2, false);
+    return p < 0 ? new DataView(this.read(a, 2).buffer).getUint16(0, true) : this.phys.view.getUint16(p, true);
+  }
+  readU32(a: number): number {
+    const p = this.at(a, 4, false);
+    return p < 0 ? new DataView(this.read(a, 4).buffer).getUint32(0, true) : this.phys.view.getUint32(p, true);
+  }
+  readI32(a: number): number {
+    return this.readU32(a) | 0;
+  }
+  readI64(a: number): number {
+    const p = this.at(a, 8, false);
+    return p < 0 ? getI64(new DataView(this.read(a, 8).buffer), 0) : getI64(this.phys.view, p);
+  }
+  readU64(a: number): number {
+    const p = this.at(a, 8, false);
+    return p < 0 ? getU64(new DataView(this.read(a, 8).buffer), 0) : getU64(this.phys.view, p);
+  }
+  readBig(a: number): bigint {
+    const p = this.at(a, 8, false);
+    return p < 0 ? new DataView(this.read(a, 8).buffer).getBigUint64(0, true) : this.phys.view.getBigUint64(p, true);
+  }
+  writeU8(a: number, v: number): void {
+    this.phys.u8[this.at(a, 1, true)] = v;
+  }
+  writeU16(a: number, v: number): void {
+    this.write(a, Uint8Array.of(v, v >>> 8));
+  }
+  writeU32(a: number, v: number): void {
+    const p = this.at(a, 4, true);
+    if (p >= 0) return this.phys.view.setUint32(p, v, true);
+    this.write(a, Uint8Array.of(v, v >>> 8, v >>> 16, v >>> 24));
+  }
+  writeU64(a: number, v: number | bigint): void {
+    const p = this.at(a, 8, true);
+    if (p >= 0) return setU64(this.phys.view, p, v);
+    const b = new Uint8Array(8);
+    setU64(new DataView(b.buffer), 0, v);
+    this.write(a, b);
+  }
+  readString(addr: number, max = 4096): string {
+    const { u8 } = this.phys;
+    let out = '';
+    for (let done = 0; done < max; ) {
+      const va = addr + done;
+      const n = Math.min(max - done, PAGE_SIZE - ((va >>> 0) & PAGE_MASK));
+      const p = this.locate(va, false);
+      if (p < 0) return fail(EFAULT);
+      const end = u8.subarray(p, p + n).indexOf(0);
+      if (end >= 0) return out + fromBytes(u8, p, p + end);
+      out += fromBytes(u8, p, p + n);
+      done += n;
+    }
+    return fail(ENAMETOOLONG);
+  }
+
+  /** Access for a debugger: ignores the protection of private mappings, a write makes a private copy. */
+  peek(va: number, dst: Uint8Array): number {
+    return this.forced(va, dst.length, false, (p, done, n) => dst.set(this.phys.u8.subarray(p, p + n), done));
+  }
+  poke(va: number, src: Uint8Array): number {
+    return this.forced(va, src.length, true, (p, done, n) => {
+      this.phys.u8.set(src.subarray(done, done + n), p);
+      const frame = p >>> PAGE_SHIFT;
+      if (this.machine.cpu.codeFrames[frame] !== 0) this.machine.cpu.dropCode(frame);
+    });
+  }
+  private forced(addr: number, length: number, write: boolean, copy: (phys: number, done: number, n: number) => void): number {
+    let done = 0;
+    while (done < length) {
+      const va = addr + done;
+      const n = Math.min(length - done, PAGE_SIZE - ((va >>> 0) & PAGE_MASK));
+      const vma = this.find(va);
+      if (!vma || vma.label === '[vvar]') break;
+      const need = write ? PROT_WRITE : PROT_READ;
+      let p: number;
+      if (vma.prot & need) {
+        p = this.locate(va, write);
+      } else {
+        if (write && (vma.shared || !(vma.maxProt & PROT_WRITE))) break;
+        // Lift the protection for the length of the copy.
+        const prot = vma.prot;
+        vma.prot |= need | PROT_READ;
+        const page = pageDown(va);
+        try {
+          this.resolve(vma, page, write);
+          const i = this.entry(va);
+          p = ((this.phys.u32[i]! & ~PAGE_MASK) >>> 0) + ((va >>> 0) & PAGE_MASK);
+        } catch (e) {
+          if (!(e instanceof Errno)) throw e;
+          p = -1;
+        }
+        vma.prot = prot;
+        const i = this.entry(va);
+        if (i >= 0 && this.phys.u32[i] !== 0) {
+          const keep = this.phys.u32[i]! & ~(PTE_PRESENT | PTE_READ | PTE_WRITE | PTE_EXEC | PTE_HIDDEN);
+          this.setEntry(i, page, (keep | AddressSpace.readable(prot)) >>> 0);
+        }
+      }
+      if (p < 0) break;
+      copy(p, done, n);
+      done += n;
+    }
+    return done;
+  }
+
+  /** Identity of the memory behind an address, so that futexes in shared memory meet across processes. */
+  shareKey(va: number): string {
+    const vma = this.find(va);
+    if (vma?.shared && vma.pages) {
+      const { inode } = vma.pages;
+      return `${inode.sb.dev}:${inode.ino}:${inode.generation}:${vma.objectPage(pageDown(va))}:${va % PAGE_SIZE}`;
+    }
+    return '';
+  }
+
+  /** Charge against RLIMIT_MEMLOCK. */
+  wouldLock(start: number, end: number): number {
+    let pages = 0;
+    for (const v of this.overlapping(start, end)) {
+      if (!v.locked) pages += (Math.min(end, v.end) - Math.max(start, v.start)) / PAGE_SIZE;
+    }
+    return pages;
+  }
+}
+
+function describe(v: Vma, from: number): Omit<MapRequest, 'start' | 'length'> {
+  return {
+    prot: v.prot,
+    maxProt: v.maxProt,
+    shared: v.shared,
+    pages: v.pages,
+    file: v.file,
+    pageOffset: v.objectPage(from),
+    growsDown: v.growsDown,
+    noReserve: v.noReserve,
+    label: v.label,
+    segment: v.segment,
+  };
+}

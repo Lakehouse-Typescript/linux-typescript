@@ -1,0 +1,542 @@
+/** execve(2): replace the program of a process. */
+import { PAGE_SIZE, TASK_SIZE } from '../cpu/layout.ts';
+import { MS_NOEXEC, MS_NOSUID } from '../fs/mount.ts';
+import type { PathRef } from '../fs/mount.ts';
+import { demand, MAY_EXEC, MAY_READ, pathString, permitted, walk } from '../fs/walk.ts';
+import type { Place } from '../fs/walk.ts';
+import { isDir, isReg, O_CLOEXEC, S_ISGID, S_ISUID } from '../fs/vfs.ts';
+import type { Inode, OpenFile } from '../fs/vfs.ts';
+import { cString, fromBytes, toBytes } from '../lib/bytes.ts';
+import { StructReader, StructWriter } from '../lib/struct.ts';
+import { AddressSpace, pageDown, pageUp } from '../mm/address-space.ts';
+import { PROT_EXEC, PROT_READ, PROT_WRITE } from '../mm/vma.ts';
+import { CAPS_ALL, CAPS_NONE } from './cred.ts';
+import type { CapSet, Cred } from './cred.ts';
+import { E2BIG, EACCES, ELIBBAD, ELOOP, ENODATA, ENOENT, ENOEXEC, ENOMEM, ENOTDIR, EOPNOTSUPP, Errno, ETXTBSY, fail } from './errno.ts';
+import { ET_DYN, ET_EXEC, parseElf, PF_R, PF_W, PF_X, PT_GNU_STACK, PT_INTERP, PT_LOAD, PT_PHDR } from './elf.ts';
+import type { ElfHeader } from './elf.ts';
+import { RLIMIT_NOFILE, RLIMIT_STACK } from './limits.ts';
+import { SI_KERNEL, SIG_DFL, SIG_IGN, SIGKILL } from './signals.ts';
+import { SignalHandlers } from './task.ts';
+import type { Task } from './task.ts';
+import type { Blocking } from './wait.ts';
+
+/** Longest single argument, and all of them together, see execve(2). */
+const MAX_ARG = 131072;
+const MAX_ARGS_TOTAL = 6 << 20;
+/** Lines after #! may name another script, but not forever. */
+const MAX_SCRIPTS = 5;
+const SHEBANG_MAX = 256;
+
+/** personality(2) */
+export const ADDR_NO_RANDOMIZE = 0x0040000;
+export const READ_IMPLIES_EXEC = 0x0400000;
+const PER_CLEAR_ON_SETID = 0x0040000 | 0x0100000 | 0x0200000 | 0x0800000 | 0x0400000;
+
+// Auxiliary vector, see getauxval(3).
+const AT = {
+  PHDR: 3, PHENT: 4, PHNUM: 5, PAGESZ: 6, BASE: 7, FLAGS: 8, ENTRY: 9, UID: 11, EUID: 12, GID: 13, EGID: 14,
+  HWCAP: 16, CLKTCK: 17, SECURE: 23, RANDOM: 25, HWCAP2: 26, EXECFN: 31, SYSINFO_EHDR: 33, MINSIGSTKSZ: 51,
+} as const;
+/** One bit per extension letter: i, m, a, f, d, c. */
+export const HWCAP = [...'imafdc'].reduce((bits, letter) => bits | (1 << (letter.charCodeAt(0) - 97)), 0);
+
+/** Position independent programs start at two thirds of the address space. */
+const PIE_BASE = pageDown((TASK_SIZE / 3) * 2);
+const STACK_TOP = TASK_SIZE - PAGE_SIZE;
+/** Room below the stack that mappings leave free, at least and at most. */
+const MIN_GAP = 128 << 20;
+const MAX_GAP = Math.floor((TASK_SIZE / 6) * 5);
+
+/** Reads a program file through the page cache. */
+export function reader(inode: Inode): (offset: number, length: number) => Uint8Array {
+  const cache = inode.pages ?? fail(EACCES);
+  return (offset, length) => {
+    const n = Math.max(0, Math.min(length, inode.size - offset));
+    const out = new Uint8Array(n);
+    for (let done = 0; done < n; ) {
+      const at = offset + done;
+      const page = Math.floor(at / PAGE_SIZE);
+      const within = at % PAGE_SIZE;
+      const part = Math.min(PAGE_SIZE - within, n - done);
+      out.set(cache.phys.page(cache.load(page)).subarray(within, within + part), done);
+      done += part;
+    }
+    return out;
+  };
+}
+
+interface Program {
+  place: Place;
+  inode: Inode;
+  file: OpenFile;
+}
+
+export interface ExecRequest {
+  path: string;
+  /** Where a relative path starts, for execveat(2). */
+  base?: Place;
+  /** Already open file (fexecve). */
+  file?: OpenFile;
+  follow?: boolean;
+  argv: string[];
+  envp: string[];
+}
+
+export class Exec {
+  /** Open and check a file that is to be run. */
+  private open(t: Task, place: Place): Program {
+    const { inode } = place.dentry;
+    if (isDir(inode.mode) || !isReg(inode.mode)) fail(EACCES);
+    if (place.mount.flags & MS_NOEXEC) fail(EACCES);
+    demand(t, place, MAY_EXEC);
+    if (t.kernel.files.writers(inode) > 0) fail(ETXTBSY);
+    const file = t.kernel.files.openForExec(t, place);
+    return { place, inode, file };
+  }
+
+  *run(t: Task, request: ExecRequest): Blocking<number> {
+    const kernel = t.kernel;
+    let { argv } = request;
+    const { envp } = request;
+    let place: Place;
+    let execName = request.path;
+    if (request.file) {
+      const path = request.file.path as Place | null;
+      place = path ?? fail(EACCES);
+      const fd = [...t.files].find(([, f]) => f === request.file)?.[0] ?? 0;
+      execName = `/dev/fd/${fd}`;
+    } else {
+      place = walk(t, request.path, { base: request.base, follow: request.follow ?? true });
+      if (request.follow === false && (place.dentry.inode.mode & 0o170000) === 0o120000) fail(ELOOP);
+    }
+
+    let program = this.open(t, place);
+    let interpreterName = execName;
+    if (argv.length === 0) argv = [''];
+    try {
+      // Follow #! lines until there is a real program.
+      for (let depth = 0; ; depth++) {
+        const read = reader(program.inode);
+        const head = read(0, SHEBANG_MAX);
+        const misc = kernel.filesystems.miscFormat(head, interpreterName);
+        if (!misc && !(head[0] === 0x23 && head[1] === 0x21)) break;
+        if (depth >= MAX_SCRIPTS) fail(ELOOP);
+        if (request.file && request.file.flags & O_CLOEXEC && !request.path) fail(ENOENT);
+        let interpreter: string;
+        let extra: string[] = [];
+        if (misc) {
+          interpreter = misc.interpreter;
+        } else {
+          const line = this.shebang(head);
+          interpreter = line.interpreter;
+          if (line.argument !== null) extra = [line.argument];
+        }
+        argv = [interpreter, ...extra, interpreterName, ...argv.slice(1)];
+        interpreterName = interpreter;
+        const next = this.open(t, walk(t, interpreter));
+        program.file.drop();
+        program = next;
+      }
+
+      const read = reader(program.inode);
+      const elf = parseElf(read);
+      const interp = elf.segments.find((s) => s.type === PT_INTERP);
+      let loader: Program | null = null;
+      let loaderElf: ElfHeader | null = null;
+      if (interp) {
+        if (interp.fileSize < 2 || interp.fileSize > 4096) fail(ENOEXEC);
+        const name = cString(read(interp.offset, interp.fileSize));
+        loader = this.open(t, walk(t, name));
+        try {
+          loaderElf = parseElf(reader(loader.inode));
+        } catch (e) {
+          loader.file.drop();
+          throw e instanceof Errno && e.errno === ENOEXEC ? new Errno(ELIBBAD) : e;
+        }
+      }
+      try {
+        const cred = this.credentials(t, program);
+        this.checkSize(t, argv, envp, execName);
+        const space = new AddressSpace(kernel);
+        const personality = cred.secure ? t.personality & ~PER_CLEAR_ON_SETID : t.personality;
+        let start: { entry: number; sp: number };
+        try {
+          start = this.load(t, space, program, elf, loader, loaderElf, argv, envp, execName, cred, personality);
+        } catch (e) {
+          space.drop();
+          throw e;
+        }
+        // From here on there is no way back.
+        if (t.tracing) t.tracing.beforeExec(t);
+        yield* this.becomeOnlyThread(t);
+        if (t.dying && t.process.exiting) {
+          space.drop();
+          return 0;
+        }
+        this.commit(t, space, cred, personality, program, start);
+      } finally {
+        loader?.file.drop();
+      }
+      if (t.tracing) yield* t.tracing.execStop(t);
+      return 0;
+    } finally {
+      program.file.drop();
+    }
+  }
+
+  private shebang(head: Uint8Array): { interpreter: string; argument: string | null } {
+    const text = fromBytes(head);
+    let line = text.slice(2);
+    const end = line.search(/[\n\0]/);
+    if (end >= 0) line = line.slice(0, end);
+    else if (head.length >= SHEBANG_MAX && !/^[ \t]*[^ \t]+[ \t]/.test(line)) fail(ENOEXEC);
+    line = line.replace(/^[ \t]+|[ \t]+$/g, '');
+    if (line === '') fail(ENOEXEC);
+    const m = /^([^ \t]+)(?:[ \t]+(.*))?$/s.exec(line)!;
+    return { interpreter: m[1]!, argument: m[2] ?? null };
+  }
+
+  private checkSize(t: Task, argv: string[], envp: string[], name: string): void {
+    let total = name.length + 1;
+    for (const s of [...argv, ...envp]) {
+      if (s.length + 1 > MAX_ARG) fail(E2BIG);
+      total += s.length + 1 + 8;
+    }
+    const limit = Math.max(MAX_ARG, Math.min(MAX_ARGS_TOTAL, Math.floor(t.limit(RLIMIT_STACK) / 4)));
+    if (total > limit) fail(E2BIG);
+  }
+
+  /** New credentials after exec, see capabilities(7) and execve(2). */
+  private credentials(t: Task, program: Program): Cred & { secure: boolean } {
+    const old = t.cred;
+    const { inode, place } = program;
+    let { euid, egid } = old;
+    const mayGain = !(place.mount.flags & MS_NOSUID) && !t.noNewPrivs && place.mount.namespace?.userns !== undefined && old.userns.isDescendantOf(place.mount.sb.userns ?? t.kernel.initUserns);
+    const mapped = old.userns.uidFromHost(inode.uid) >= 0 && old.userns.gidFromHost(inode.gid) >= 0;
+    const traced = t.tracing !== null && !t.tracing.mayGainPrivileges(t);
+    if (mayGain && mapped && !traced) {
+      if (inode.mode & S_ISUID) euid = inode.uid;
+      if ((inode.mode & (S_ISGID | 0o010)) === (S_ISGID | 0o010)) egid = inode.gid;
+    }
+    const changedId = euid !== old.euid || egid !== old.egid || euid !== old.uid || egid !== old.gid;
+    const root = old.userns.uidToHost(0);
+    const noRoot = (old.securebits & 1) !== 0;
+    let fileCaps = mayGain && !traced ? readFileCaps(inode, old) : null;
+    let filePermitted: CapSet = fileCaps?.permitted ?? CAPS_NONE;
+    let fileInheritable: CapSet = fileCaps?.inheritable ?? CAPS_NONE;
+    let fileEffective = fileCaps?.effective ?? false;
+    if (!noRoot && (euid === root || old.uid === root)) {
+      // Root's programs act as if all bits were set, unless the file says otherwise for a set-user-ID program.
+      if (!(fileCaps && old.uid !== root && euid === root)) {
+        filePermitted = CAPS_ALL;
+        fileInheritable = CAPS_ALL;
+      }
+      if (euid === root) fileEffective = true;
+      fileCaps ??= null;
+    }
+    const privileged = fileCaps !== null || (euid !== old.euid) || (egid !== old.egid);
+    const ambient = privileged ? CAPS_NONE : old.ambient;
+    const permittedSet = (old.inheritable & fileInheritable) | (filePermitted & old.bounding) | ambient;
+    if (fileCaps?.effective && (filePermitted & ~permittedSet) !== 0n && euid !== root) fail(1);
+    const effective = fileEffective ? permittedSet : ambient;
+    const secure = changedId || (euid !== root && old.uid !== root && (effective & ~ambient) !== 0n);
+    const cred = old.with({
+      euid,
+      egid,
+      suid: euid,
+      sgid: egid,
+      fsuid: euid,
+      fsgid: egid,
+      permitted: permittedSet,
+      effective,
+      ambient,
+      securebits: old.securebits & ~0x10,
+    });
+    return Object.assign(cred, { secure });
+  }
+
+  private load(
+    t: Task,
+    space: AddressSpace,
+    program: Program,
+    elf: ElfHeader,
+    loader: Program | null,
+    loaderElf: ElfHeader | null,
+    argv: string[],
+    envp: string[],
+    execName: string,
+    cred: Cred & { secure: boolean },
+    personality: number,
+  ): { entry: number; sp: number } {
+    const kernel = t.kernel;
+    const randomize = kernel.settings.randomizeVaSpace > 0 && !(personality & ADDR_NO_RANDOMIZE);
+    const jitter = (bits: number): number => {
+      if (!randomize) return 0;
+      const b = new StructReader(kernel.random(4)).u32();
+      return (b >>> (32 - bits)) * PAGE_SIZE;
+    };
+    space.stackLimit = () => t.process.limits[RLIMIT_STACK]!.soft;
+
+    // Stack first: everything else is placed relative to it.
+    const stackSegment = elf.segments.find((s) => s.type === PT_GNU_STACK);
+    const execStack = stackSegment ? (stackSegment.flags & PF_X) !== 0 : false;
+    const stackProt = PROT_READ | PROT_WRITE | (execStack ? PROT_EXEC : 0);
+    const stackTop = STACK_TOP - jitter(11);
+    const limit = t.limit(RLIMIT_STACK);
+    const gap = Math.min(Math.max((limit === Infinity ? MAX_GAP : limit) + 0x1000000, MIN_GAP), MAX_GAP);
+    space.mmapBase = pageDown(TASK_SIZE - gap - jitter(18));
+
+    const main = this.mapImage(space, program, elf, elf.type === ET_DYN ? (loader ? PIE_BASE + jitter(18) : space.findFree(PAGE_SIZE) - (512 << 20)) : 0);
+    let entry = main.entry;
+    let base = 0;
+    if (loader && loaderElf) {
+      const span = imageSpan(loaderElf);
+      const l = this.mapImage(space, loader, loaderElf, loaderElf.type === ET_DYN ? space.findFree(span) : 0);
+      base = l.bias;
+      entry = l.entry;
+    }
+    space.codeStart = main.codeStart;
+    space.codeEnd = main.codeEnd;
+    space.dataStart = main.dataStart;
+    space.dataEnd = main.dataEnd;
+    const heap = pageUp(main.end) + (kernel.settings.randomizeVaSpace > 1 && randomize ? jitter(13) : 0);
+    space.brkStart = space.brk = heap;
+
+    const vdsoAt = space.findFree(kernel.vdso.size);
+    kernel.filesystems.mapVdso(space, vdsoAt);
+    space.vdso = vdsoAt;
+
+    // Strings at the very top, then the vectors.
+    const strings: string[] = [execName, ...envp.slice().reverse(), ...argv.slice().reverse()];
+    let bytes = 8;
+    for (const s of strings) bytes += s.length + 1;
+    const vectors = (argv.length + envp.length + 3) * 8 + 24 * 16;
+    const need = bytes + vectors + 512;
+    const size = pageUp(need) + 32 * PAGE_SIZE;
+    if (size > Math.max(limit, 131072 * 2)) fail(E2BIG);
+    space.map({ start: stackTop - size, length: size, prot: stackProt, growsDown: true, label: '[stack]' });
+
+    let p = stackTop - 8;
+    const place = (s: string): number => {
+      p -= s.length + 1;
+      space.write(p, toBytes(s));
+      return p;
+    };
+    const nameAt = place(execName);
+    const envEnd = p;
+    const envAt: number[] = [];
+    for (let i = envp.length - 1; i >= 0; i--) envAt[i] = place(envp[i]!);
+    space.envEnd = envEnd;
+    space.envStart = p;
+    space.argEnd = p;
+    const argAt: number[] = [];
+    for (let i = argv.length - 1; i >= 0; i--) argAt[i] = place(argv[i]!);
+    space.argStart = p;
+    p = Math.floor(p / 16) * 16 - 16;
+    const randomAt = p;
+    space.write(randomAt, kernel.random(16));
+    if (randomize) p -= (kernel.random(1)[0]! & 31) * 16;
+
+    const ns = cred.userns;
+    const phdr = elf.segments.find((s) => s.type === PT_PHDR);
+    const holder = elf.segments.find((s) => s.type === PT_LOAD && elf.phoff >= s.offset && elf.phoff < s.offset + s.fileSize);
+    const phdrAt = phdr ? phdr.vaddr + main.bias : holder ? holder.vaddr + (elf.phoff - holder.offset) + main.bias : 0;
+    const aux: [number, number | bigint][] = [
+      [AT.SYSINFO_EHDR, vdsoAt],
+      [AT.HWCAP, HWCAP],
+      [AT.PAGESZ, PAGE_SIZE],
+      [AT.CLKTCK, 100],
+      [AT.PHDR, phdrAt],
+      [AT.PHENT, 56],
+      [AT.PHNUM, elf.phnum],
+      [AT.BASE, base],
+      [AT.FLAGS, 0],
+      [AT.ENTRY, main.entry],
+      [AT.UID, ns.showUid(cred.uid)],
+      [AT.EUID, ns.showUid(cred.euid)],
+      [AT.GID, ns.showGid(cred.gid)],
+      [AT.EGID, ns.showGid(cred.egid)],
+      [AT.SECURE, cred.secure ? 1 : 0],
+      [AT.RANDOM, randomAt],
+      [AT.HWCAP2, 0],
+      [AT.EXECFN, nameAt],
+      [AT.MINSIGSTKSZ, 1088],
+      [0, 0],
+    ];
+    const words = 1 + argv.length + 1 + envp.length + 1 + aux.length * 2;
+    p = Math.floor((p - words * 8) / 16) * 16;
+    const w = new StructWriter(words * 8);
+    w.u64(argv.length);
+    for (const a of argAt) w.u64(a);
+    w.u64(0);
+    for (const a of envAt) w.u64(a);
+    w.u64(0);
+    const auxAt = w.pos;
+    for (const [k, v] of aux) w.u64(k).u64(v);
+    space.auxv = w.bytes.slice(auxAt);
+    space.write(p, w.bytes);
+    space.stackStart = p;
+    return { entry, sp: p };
+  }
+
+  /** Map the segments of a program or of its loader. */
+  private mapImage(space: AddressSpace, program: Program, elf: ElfHeader, wanted: number) {
+    const loads = elf.segments.filter((s) => s.type === PT_LOAD);
+    if (loads.length === 0) fail(ENOEXEC);
+    let bias = 0;
+    if (elf.type === ET_DYN) {
+      const align = Math.max(PAGE_SIZE, ...loads.map((s) => s.align).filter((a) => a > 0 && Math.log2(a) % 1 === 0));
+      bias = Math.floor(wanted / align) * align - pageDown(loads[0]!.vaddr);
+    }
+    const result = { bias, entry: elf.entry + bias, end: 0, codeStart: Infinity, codeEnd: 0, dataStart: 0, dataEnd: 0 };
+    for (const s of loads) {
+      const at = s.vaddr + bias;
+      if (s.memSize < s.fileSize || at < 0 || at + s.memSize > TASK_SIZE) fail(ENOMEM);
+      if (s.vaddr % PAGE_SIZE !== s.offset % PAGE_SIZE) fail(ENOEXEC);
+      const prot = (s.flags & PF_R ? PROT_READ : 0) | (s.flags & PF_W ? PROT_WRITE : 0) | (s.flags & PF_X ? PROT_EXEC : 0);
+      const start = pageDown(at);
+      const fileEnd = at + s.fileSize;
+      const memEnd = at + s.memSize;
+      const mapped = pageUp(fileEnd);
+      if (elf.type === ET_EXEC && start < 0x1000) fail(1);
+      if (s.fileSize > 0) {
+        space.map({
+          start,
+          length: mapped - start,
+          prot,
+          pages: program.inode.pages,
+          file: program.file,
+          pageOffset: Math.floor(s.offset / PAGE_SIZE),
+        });
+        // The rest of the last page belongs to the zero-filled part.
+        if (memEnd > fileEnd && prot & PROT_WRITE && fileEnd % PAGE_SIZE !== 0) space.zero(fileEnd, Math.min(mapped, pageUp(memEnd)) - fileEnd);
+      }
+      const zeroStart = s.fileSize > 0 ? mapped : start;
+      if (pageUp(memEnd) > zeroStart) space.map({ start: zeroStart, length: pageUp(memEnd) - zeroStart, prot });
+      result.end = Math.max(result.end, memEnd);
+      result.codeStart = Math.min(result.codeStart, at);
+      if (at > result.dataStart) result.dataStart = at;
+      if (prot & PROT_EXEC) result.codeEnd = Math.max(result.codeEnd, fileEnd);
+      result.dataEnd = Math.max(result.dataEnd, fileEnd);
+    }
+    return result;
+  }
+
+  /** The other threads of the process end, and this one becomes its first thread. */
+  private *becomeOnlyThread(t: Task): Blocking<void> {
+    const p = t.process;
+    const others = (): Task[] => [...p.tasks].filter((o) => o !== t);
+    for (const o of others()) {
+      o.pending.add({ signo: SIGKILL, code: SI_KERNEL });
+      o.attention = true;
+      o.killedByExec = true;
+      o.wake('signal');
+      o.tracing?.release();
+    }
+    p.continueQueue.wakeAll();
+    while (others().length > 0) yield* t.sleep(p.continueQueue, { uninterruptible: true });
+    if (p.leader !== t) {
+      // Take over the number of the process.
+      const mine = t.pidRef;
+      mine.task = null;
+      (t as { pidRef: typeof mine }).pidRef = p.pid;
+      p.pid.task = t;
+      p.leader = t;
+      mine.releaseIfUnused();
+    }
+  }
+
+  private commit(t: Task, space: AddressSpace, cred: Cred & { secure: boolean }, personality: number, program: Program, start: { entry: number; sp: number }): void {
+    const kernel = t.kernel;
+    const p = t.process;
+    const old = t.space!;
+    p.pastUsage.minorFaults += old.minorFaults;
+    p.pastUsage.majorFaults += old.majorFaults;
+    kernel.futexes.releaseMemory(t);
+    for (const fn of kernel.processes.onExec) fn(t);
+    t.space = space;
+    kernel.activeSpace = space;
+    kernel.cpu.setPageTable(space.root);
+    old.drop();
+    kernel.processes.finishVfork(p);
+
+    if (t.files.users > 1) {
+      const own = t.files.copy();
+      t.files.drop();
+      t.files = own;
+    }
+    t.files.limit = () => Math.min(p.limits[RLIMIT_NOFILE]!.soft, kernel.settings.nrOpen);
+    // Handlers are code of the old program. Ignored signals stay ignored.
+    const handlers = new SignalHandlers();
+    t.handlers.actions.forEach((a, i) => {
+      if (a.handler === SIG_IGN) handlers.actions[i]!.handler = SIG_IGN;
+      else handlers.actions[i]!.handler = SIG_DFL;
+    });
+    t.handlers = handlers;
+    t.altStack = { sp: 0, size: 0, flags: 2 };
+    if (cred.secure || cred.euid !== t.cred.euid || cred.egid !== t.cred.egid) t.parentDeathSignal = 0;
+    const { secure, ...plain } = cred;
+    const readable = permitted(t, program.inode, MAY_READ);
+    space.dumpable = secure || !readable ? kernel.settings.suidDumpable : 1;
+    t.cred = t.cred.with(plain);
+    t.keepCaps = false;
+    t.personality = personality;
+    t.clearChildTid = 0;
+    t.robustList = 0;
+    t.resumeCall = null;
+    t.rseq = { addr: 0, length: 0, signature: 0 };
+    t.extra.clear();
+    space.exe = program.file.hold();
+    t.setName(program.place.dentry.name);
+    p.execed = true;
+    t.files.execClose();
+
+    t.resetRegisters();
+    t.pc = start.entry;
+    t.setX(2, start.sp);
+    t.syscallNr = -1;
+  }
+
+  /** What /proc/PID/exe points to. */
+  static exePath(t: Task, viewerRoot: Place): string | null {
+    const path = t.space?.exe?.path as PathRef | null | undefined;
+    return path ? pathString(path as Place, viewerRoot) : null;
+  }
+}
+
+function imageSpan(elf: ElfHeader): number {
+  const loads = elf.segments.filter((s) => s.type === PT_LOAD);
+  if (loads.length === 0) fail(ELIBBAD);
+  const last = loads[loads.length - 1]!;
+  return pageUp(last.vaddr + last.memSize) - pageDown(loads[0]!.vaddr);
+}
+
+/** The security.capability attribute, see capabilities(7), "File capability extended attribute versioning". */
+export function readFileCaps(inode: Inode, cred: Cred): { permitted: CapSet; inheritable: CapSet; effective: boolean } | null {
+  let raw: Uint8Array;
+  try {
+    raw = inode.getXattr('security.capability');
+  } catch (e) {
+    if (e instanceof Errno && (e.errno === ENODATA || e.errno === EOPNOTSUPP || e.errno === ENOTDIR)) return null;
+    throw e;
+  }
+  if (raw.length < 12) return null;
+  const r = new StructReader(raw);
+  const magic = r.u32();
+  const revision = magic >>> 24;
+  let permittedSet = BigInt(r.u32());
+  let inheritable = BigInt(r.u32());
+  if (revision >= 2 && raw.length >= 20) {
+    permittedSet |= BigInt(r.u32()) << 32n;
+    inheritable |= BigInt(r.u32()) << 32n;
+  }
+  if (revision === 3 && raw.length >= 24) {
+    // Only counts in namespaces whose root is this user.
+    const root = r.u32();
+    let ns: Cred['userns'] | null = cred.userns;
+    while (ns && ns.uidToHost(0) !== root) ns = ns.parent;
+    if (!ns) return null;
+  }
+  return { permitted: permittedSet & CAPS_ALL, inheritable: inheritable & CAPS_ALL, effective: (magic & 1) !== 0 };
+}

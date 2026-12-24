@@ -1,0 +1,40 @@
+/** Values behind /proc/sys that the kernel acts on. */
+export class Settings {
+  protectedSymlinks = true;
+  protectedHardlinks = true;
+  protectedFifos = 1;
+  protectedRegular = 1;
+  overcommitMemory = 0;
+  overcommitRatio = 50;
+  overcommitKbytes = 0;
+  maxMapCount = 65530;
+  mmapMinAddr = 65536;
+  randomizeVaSpace = 2;
+  /** /proc/sys/fs/file-max, nr_open */
+  fileMax = 100000;
+  nrOpen = 1048576;
+  pipeMaxSize = 1048576;
+  pipeUserPagesSoft = 16384;
+  corePattern = 'core';
+  coreUsesPid = 0;
+  suidDumpable = 0;
+  panic = 0;
+  threadsMax = 32768;
+  unprivilegedUsernsClone = 1;
+  maxUserNamespaces = 32768;
+  maxUserWatches = 65536;
+  maxUserInstances = 128;
+  maxQueuedEvents = 16384;
+  schedRtRuntime = 950000;
+  schedRtPeriod = 1000000;
+  schedRrTimeslice = 100;
+  dirtyExpireCentisecs = 3000;
+  dirtyWritebackCentisecs = 500;
+  leaseBreakTime = 45;
+  printk = [4, 4, 1, 7];
+  dmesgRestrict = 0;
+  kptrRestrict = 0;
+  perfEventParanoid = 2;
+  aioMaxNr = 65536;
+  ptraceScope = 0;
+}

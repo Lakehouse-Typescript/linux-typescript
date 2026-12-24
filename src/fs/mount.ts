@@ -1,0 +1,422 @@
+/**
+ * The mount tree, see mount(2), mount_namespaces(7) and the shared subtree
+ * documentation.
+ */
+import type { UserNamespace } from '../kernel/cred.ts';
+import { EBUSY, EINVAL, ELOOP, ENOENT, ENOSPC, ENOTDIR, fail } from '../kernel/errno.ts';
+import { DentryNode } from './dentry.ts';
+import { isDir } from './vfs.ts';
+import type { Mount, Path, SuperBlock } from './vfs.ts';
+
+// Flags of a single mount, with the values of mount(2).
+export const MS_RDONLY = 1;
+export const MS_NOSUID = 2;
+export const MS_NODEV = 4;
+export const MS_NOEXEC = 8;
+export const MS_SYNCHRONOUS = 16;
+export const MS_REMOUNT = 32;
+export const MS_MANDLOCK = 64;
+export const MS_DIRSYNC = 128;
+export const MS_NOSYMFOLLOW = 256;
+export const MS_NOATIME = 1024;
+export const MS_NODIRATIME = 2048;
+export const MS_BIND = 4096;
+export const MS_MOVE = 8192;
+export const MS_REC = 16384;
+export const MS_SILENT = 32768;
+export const MS_UNBINDABLE = 1 << 17;
+export const MS_PRIVATE = 1 << 18;
+export const MS_SLAVE = 1 << 19;
+export const MS_SHARED = 1 << 20;
+export const MS_RELATIME = 1 << 21;
+export const MS_STRICTATIME = 1 << 24;
+export const MS_LAZYTIME = 1 << 25;
+/** Flags that live in the mount, not in the filesystem. */
+export const MOUNT_FLAGS =
+  MS_RDONLY | MS_NOSUID | MS_NODEV | MS_NOEXEC | MS_NOATIME | MS_NODIRATIME | MS_RELATIME | MS_NOSYMFOLLOW;
+
+/** Mounts that pass mount and unmount events to each other. */
+export class PeerGroup {
+  readonly id: number;
+  readonly members = new Set<MountNode>();
+  /** Mounts that receive events from this group but send none. */
+  readonly followers = new Set<MountNode>();
+  constructor(id: number) {
+    this.id = id;
+  }
+}
+
+let nextMountId = 1;
+let nextUniqueId = 0x100000001;
+let nextGroupId = 1;
+
+export class MountNode implements Mount {
+  readonly id = nextMountId++;
+  readonly uniqueId = nextUniqueId++;
+  readonly sb: SuperBlock;
+  readonly root: DentryNode;
+  flags: number;
+  parent: MountNode | null = null;
+  mountpoint: DentryNode | null = null;
+  /** What is mounted on which directory of this mount. */
+  readonly children = new Map<DentryNode, MountNode>();
+  namespace: MountNamespace | null = null;
+  /** Set for shared mounts. */
+  peers: PeerGroup | null = null;
+  /** Set for mounts that follow a group. */
+  master: PeerGroup | null = null;
+  unbindable = false;
+  /** Came from a more privileged namespace: may not be unmounted or loosened on its own. */
+  locked = false;
+  lockedFlags = 0;
+  /** Files open for writing through this mount. */
+  writers = 0;
+  /** umount2(MNT_EXPIRE) saw it unused. */
+  expiring = false;
+  /** Ids translated by an idmapped mount, see mount_setattr(2). */
+  idmap: UserNamespace | null = null;
+  private pins = 0;
+  private dead = false;
+
+  constructor(sb: SuperBlock, root: DentryNode, flags: number) {
+    this.sb = sb;
+    this.root = root;
+    this.flags = flags;
+    sb.mounts++;
+    root.pin();
+  }
+
+  get readOnly(): boolean {
+    return (this.flags & MS_RDONLY) !== 0 || this.sb.readOnly;
+  }
+
+  /** An open file or working directory uses this mount. */
+  pin(): this {
+    this.pins++;
+    this.expiring = false;
+    return this;
+  }
+  unpin(): void {
+    this.pins--;
+    this.maybeFree();
+  }
+  get busy(): boolean {
+    return this.pins > 0;
+  }
+
+  /** The mount left the tree. Its filesystem goes away with the last user. */
+  retire(): void {
+    this.dead = true;
+    this.maybeFree();
+  }
+  private maybeFree(): void {
+    if (!this.dead || this.pins > 0) return;
+    this.dead = false;
+    this.root.unpin();
+    if (--this.sb.mounts > 0) return;
+    if (this.sb.keeper) this.sb.keeper.unmounted(this.sb);
+    else {
+      this.sb.sync();
+      this.sb.shutdown();
+    }
+  }
+
+  setPeers(group: PeerGroup | null): void {
+    if (this.peers === group) return;
+    const old = this.peers;
+    old?.members.delete(this);
+    this.peers = group;
+    group?.members.add(this);
+    if (old && old.members.size === 0) {
+      // The group is gone: its followers move up to whoever this group followed.
+      for (const f of [...old.followers]) f.setMaster(this.master);
+    }
+  }
+  setMaster(group: PeerGroup | null): void {
+    this.master?.followers.delete(this);
+    this.master = group;
+    group?.followers.add(this);
+  }
+
+  share(): void {
+    this.unbindable = false;
+    if (!this.peers) this.setPeers(new PeerGroup(nextGroupId++));
+  }
+  makePrivate(): void {
+    this.setPeers(null);
+    this.setMaster(null);
+    this.unbindable = false;
+  }
+  makeSlave(): void {
+    const group = this.peers;
+    if (!group) return;
+    if (group.members.size === 1) {
+      // Nobody to follow in the group itself. An existing master stays.
+      this.setPeers(null);
+      return;
+    }
+    this.setPeers(null);
+    this.setMaster(group);
+  }
+
+  /** A second mount of the same tree part. Shared mounts get a new peer, slaves a new sibling. */
+  clone(root = this.root): MountNode {
+    const m = new MountNode(this.sb, root, this.flags);
+    m.setPeers(this.peers);
+    if (this.master) m.setMaster(this.master);
+    m.lockedFlags = this.lockedFlags;
+    m.locked = this.locked;
+    m.idmap = this.idmap;
+    return m;
+  }
+
+  /** Clone this mount and those below. `keep` can leave out subtrees. */
+  cloneTree(root: DentryNode, keep: (m: MountNode) => boolean = () => true): MountNode {
+    const copy = this.clone(root);
+    for (const [at, child] of this.children) {
+      if (!at.isBelow(root) || !keep(child)) continue;
+      child.cloneTree(child.root, keep).placeOn(copy, at);
+    }
+    return copy;
+  }
+
+  /** Hook into the tree, without propagation. Something mounted there already moves on top of the new mount. */
+  placeOn(parent: MountNode, at: DentryNode): void {
+    this.parent = parent;
+    this.mountpoint = at;
+    parent.children.set(at, this);
+    at.covered++;
+  }
+  unhook(): void {
+    if (!this.parent || !this.mountpoint) return;
+    if (this.parent.children.get(this.mountpoint) === this) this.parent.children.delete(this.mountpoint);
+    this.mountpoint.covered--;
+    this.parent = null;
+    this.mountpoint = null;
+  }
+
+  *subtree(): Generator<MountNode> {
+    yield this;
+    for (const c of [...this.children.values()]) yield* c.subtree();
+  }
+
+  /** Everyone who hears about a mount or unmount below this one, without itself, masters before followers. */
+  receivers(): MountNode[] {
+    const out: MountNode[] = [];
+    const seen = new Set<MountNode>([this]);
+    const spread = (group: PeerGroup): void => {
+      for (const m of group.members) {
+        if (seen.has(m)) continue;
+        seen.add(m);
+        out.push(m);
+      }
+      for (const f of group.followers) {
+        if (seen.has(f)) continue;
+        seen.add(f);
+        out.push(f);
+        if (f.peers) spread(f.peers);
+      }
+    };
+    if (this.peers) spread(this.peers);
+    return out;
+  }
+}
+
+/** One view of the file tree. */
+export class MountNamespace {
+  readonly inum: number;
+  readonly userns: UserNamespace;
+  root!: MountNode;
+  users = 1;
+  /** Woken when anything changes: poll on /proc/PID/mounts. */
+  version = 0;
+  onChange: (() => void) | null = null;
+  /** /proc/sys/fs/mount-max */
+  limit = 100000;
+  /** Holds one tree of mounts that is not part of any file tree yet, see fsmount(2) and open_tree(2). */
+  detached = false;
+
+  constructor(inum: number, userns: UserNamespace) {
+    this.inum = inum;
+    this.userns = userns;
+  }
+
+  changed(): void {
+    this.version++;
+    this.onChange?.();
+  }
+
+  setRoot(m: MountNode): void {
+    this.root = m;
+    for (const x of m.subtree()) x.namespace = this;
+  }
+
+  count(): number {
+    let n = 0;
+    for (const _ of this.root.subtree()) n++;
+    return n;
+  }
+
+  /** Mounts in the order of /proc/self/mountinfo. */
+  list(): MountNode[] {
+    return [...this.root.subtree()].sort((a, b) => a.id - b.id);
+  }
+
+  /** A copy for CLONE_NEWNS. With another owner, the copy follows the original and its mounts are locked. */
+  copy(inum: number, userns: UserNamespace, translate: (from: MountNode, to: MountNode) => void): MountNamespace {
+    const ns = new MountNamespace(inum, userns);
+    ns.limit = this.limit;
+    const lessPrivileged = userns !== this.userns;
+    const walk = (from: MountNode): MountNode => {
+      const to = from.clone();
+      if (lessPrivileged) {
+        if (to.peers) to.makeSlave();
+        to.locked = true;
+        to.lockedFlags = to.flags & (MS_RDONLY | MS_NOSUID | MS_NODEV | MS_NOEXEC | MS_NOATIME | MS_NODIRATIME | MS_RELATIME);
+      }
+      translate(from, to);
+      for (const [at, child] of from.children) walk(child).placeOn(to, at);
+      return to;
+    };
+    ns.setRoot(walk(this.root));
+    if (lessPrivileged) ns.root.locked = false;
+    return ns;
+  }
+
+  hold(): this {
+    this.users++;
+    return this;
+  }
+  drop(): void {
+    if (--this.users > 0) return;
+    for (const m of [...this.root.subtree()]) {
+      m.setPeers(null);
+      m.setMaster(null);
+      m.unhook();
+      m.namespace = null;
+      m.retire();
+    }
+  }
+}
+
+/** Put a tree of new mounts on `at`, and copies of it wherever the mount below propagates to. */
+export function attachMount(tree: MountNode, on: MountNode, at: DentryNode): void {
+  const ns = on.namespace;
+  if (!ns) return fail(EINVAL);
+  if (isDir(at.inode.mode) !== isDir(tree.root.inode.mode)) fail(ENOTDIR);
+  if (at.gone) fail(ENOENT);
+  const size = [...tree.subtree()].length;
+  const targets = on.receivers().filter((m) => at.isBelow(m.root) && m.namespace);
+  if (ns.count() + size * (1 + targets.filter((m) => m.namespace === ns).length) > ns.limit) fail(ENOSPC);
+
+  // Below a shared mount everything becomes shared.
+  if (on.peers) for (const m of tree.subtree()) m.share();
+
+  // Copies for peers join the group of what they copy. Copies for followers follow it.
+  const copies = new Map<PeerGroup | null, MountNode>([[on.peers, tree]]);
+  for (const target of targets) {
+    const have = target.peers ? copies.get(target.peers) : undefined;
+    let copy: MountNode;
+    if (have) {
+      copy = have.cloneTree(have.root);
+    } else {
+      const source = (target.master && copies.get(target.master)) || tree;
+      copy = source.cloneTree(source.root);
+      for (const m of copy.subtree()) {
+        m.makeSlave();
+        if (target.peers) m.share();
+      }
+      if (target.peers) copies.set(target.peers, copy);
+    }
+    if (target.namespace!.userns !== ns.userns) for (const m of copy.subtree()) m.locked = true;
+    hook(copy, target, at);
+  }
+  hook(tree, on, at);
+  ns.changed();
+}
+
+/** Mount `tree` on a directory. What was mounted there before ends up on top of it, out of sight of new lookups only if it was hidden before. */
+function hook(tree: MountNode, on: MountNode, at: DentryNode): void {
+  const before = on.children.get(at);
+  if (before) {
+    before.unhook();
+    tree.placeOn(on, at);
+    before.placeOn(tree, tree.root);
+  } else {
+    tree.placeOn(on, at);
+  }
+  for (const m of tree.subtree()) m.namespace = on.namespace;
+  on.namespace?.changed();
+}
+
+/** Take a mount (with everything below) out of the tree, here and where it propagated to. */
+export function detachMount(m: MountNode, lazy: boolean): void {
+  const parent = m.parent;
+  const at = m.mountpoint;
+  if (!parent || !at) return fail(EINVAL);
+  if (!lazy && (m.children.size > 0 || m.busy)) fail(EBUSY);
+  const ns = m.namespace;
+  const others = parent.receivers().map((r) => r.children.get(at)).filter((c) => c !== undefined && c.root === m.root);
+  if (!lazy && others.some((c) => c!.busy)) fail(EBUSY);
+  removeTree(m);
+  for (const c of others) if (lazy || c!.children.size === 0) removeTree(c!);
+  ns?.changed();
+}
+
+/** Take a tree of mounts apart. Also for trees that were never attached. */
+export function removeTree(top: MountNode): void {
+  // From the leaves up, so that nothing hangs in the air in between.
+  for (const m of [...top.subtree()].reverse()) {
+    const ns = m.namespace;
+    m.setPeers(null);
+    m.setMaster(null);
+    m.unhook();
+    m.namespace = null;
+    m.retire();
+    ns?.changed();
+  }
+}
+
+/** mount --move: the same mount at another place. */
+export function moveMount(m: MountNode, on: MountNode, at: DentryNode): void {
+  const parent = m.parent;
+  if (!parent || !m.namespace) return fail(EINVAL);
+  if (parent.peers) fail(EINVAL);
+  if (on.peers && [...m.subtree()].some((x) => x.unbindable)) fail(EINVAL);
+  if (isDir(at.inode.mode) !== isDir(m.root.inode.mode)) fail(ENOTDIR);
+  for (let up: MountNode | null = on; up; up = up.parent) if (up === m) fail(ELOOP);
+  m.unhook();
+  attachMount(m, on, at);
+}
+
+/** Change how a mount propagates. `type` is one of MS_SHARED, MS_SLAVE, MS_PRIVATE, MS_UNBINDABLE. */
+export function setPropagation(m: MountNode, type: number, recursive: boolean): void {
+  for (const x of recursive ? [...m.subtree()] : [m]) {
+    if (type === MS_SHARED) x.share();
+    else if (type === MS_SLAVE) x.makeSlave();
+    else {
+      x.makePrivate();
+      if (type === MS_UNBINDABLE) x.unbindable = true;
+    }
+  }
+}
+
+/** A path that keeps its mount and name in use until it is released. */
+export class PathRef implements Path {
+  readonly mount: MountNode;
+  readonly dentry: DentryNode;
+  constructor(mount: MountNode, dentry: DentryNode) {
+    this.mount = mount;
+    this.dentry = dentry;
+    mount.pin();
+    dentry.pin();
+  }
+  copy(): PathRef {
+    return new PathRef(this.mount, this.dentry);
+  }
+  release(): void {
+    // The name first: releasing the mount may shut the filesystem down.
+    this.dentry.unpin();
+    this.mount.unpin();
+  }
+}

@@ -22,6 +22,14 @@ export function* settle<T>(v: Maybe<T>): Blocking<T> {
   return isBlocking(v) ? yield* v : v;
 }
 
+/** Do something with the result, now or when it is there. */
+export function after<T, U>(v: Maybe<T>, fn: (v: T) => U): Maybe<U> {
+  if (!isBlocking(v)) return fn(v);
+  return (function* () {
+    return fn(yield* v);
+  })();
+}
+
 /** Someone who wants to hear about events on a queue: a sleeping thread, or an epoll entry. */
 export interface Waiter {
   /**

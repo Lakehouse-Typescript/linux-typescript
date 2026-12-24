@@ -119,9 +119,13 @@ export abstract class Inode {
   generation = 0;
   /** Cached content of a regular file. */
   pages: PageCache | null = null;
+  /** Open files that refer to it. */
+  opens = 0;
   /** State that common code attaches: file locks, watches, a bound socket, a FIFO's pipe. */
   readonly attached = new Map<symbol, unknown>();
   private pins = 0;
+  /** Told when the only pin left is the one of the watcher itself, see inotify.ts. */
+  onIdle: (() => void) | null = null;
 
   constructor(sb: SuperBlock, ino: number, mode: number) {
     this.sb = sb;
@@ -135,6 +139,7 @@ export abstract class Inode {
   }
   unpin(): void {
     if (--this.pins === 0) this.sb.release(this);
+    else if (this.pins === 1) this.onIdle?.();
   }
   get pinned(): boolean {
     return this.pins > 0;
@@ -282,6 +287,16 @@ export interface StatFs {
   fragment: number;
 }
 
+/** Who looks after filesystems and open files as a whole. */
+export interface Keeper {
+  /** Counts open files. */
+  fileOpened(file: OpenFile): void;
+  /** The last reference to an open file is gone. */
+  fileClosed(file: OpenFile): void;
+  /** The last mount is gone. */
+  unmounted(sb: SuperBlock): void;
+}
+
 /** A mounted filesystem instance. */
 export abstract class SuperBlock {
   readonly type: FileSystemType;
@@ -294,12 +309,16 @@ export abstract class SuperBlock {
   maxFileSize = 2 ** 53 - 1;
   nameMax = 255;
   readOnly = false;
+  /** MS_SYNCHRONOUS, MS_DIRSYNC, MS_MANDLOCK and MS_LAZYTIME, as given to mount(2). */
+  syncFlags = 0;
   /** Owner of the mount, decides about capabilities over it. */
   userns: UserNamespace | null = null;
   /** Names can come and go by themselves (/proc). The name cache then asks `revalidate`. */
   volatile = false;
   /** How often this instance is mounted. */
   mounts = 0;
+  /** Set by the registry when it takes the filesystem in. */
+  keeper: Keeper | null = null;
 
   constructor(type: FileSystemType) {
     this.type = type;
@@ -312,6 +331,10 @@ export abstract class SuperBlock {
   /** For volatile filesystems: is `inode` still what `name` in `dir` means? */
   revalidate(dir: Inode, name: ByteString, inode: Inode): boolean {
     return true;
+  }
+  /** The file with this number, for open_by_handle_at(2). */
+  findInode(ino: number): Inode | null {
+    return null;
   }
   /** Bring everything to stable storage. */
   sync(): void {}
@@ -373,10 +396,10 @@ export const SEEK_END = 2;
 export const SEEK_DATA = 3;
 export const SEEK_HOLE = 4;
 
-/** What a mapping of a file needs, see mmap in mm/. */
+/** What mmap(2) puts into the address space for a file. */
 export interface Mappable {
-  /** Frame with page `index` of the object. The caller takes its own use count. Throws when the page lies beyond the end (SIGBUS). */
-  mapPage(index: number, write: boolean): number;
+  /** The pages to show, or null for plain zero-filled private memory (/dev/zero). */
+  pages: PageCache | null;
 }
 
 /**
@@ -400,6 +423,8 @@ export abstract class OpenFile {
     this.path = path;
     this.flags = flags;
     inode.pin();
+    inode.opens++;
+    inode.sb.keeper?.fileOpened(this);
   }
 
   get readable(): boolean {
@@ -418,10 +443,14 @@ export abstract class OpenFile {
   }
   /** Drop a reference. The last one closes the file. */
   drop(): void {
-    if (--this.uses === 0) {
-      this.release();
-      this.inode.unpin();
-    }
+    if (--this.uses > 0) return;
+    const { inode } = this;
+    inode.sb.keeper?.fileClosed(this);
+    this.release();
+    inode.opens--;
+    // The file first: the mount may be its last hold on the filesystem.
+    inode.unpin();
+    (this.path as { release?(): void } | null)?.release?.();
   }
   get useCount(): number {
     return this.uses;
@@ -448,7 +477,7 @@ export abstract class OpenFile {
     return POLLIN | POLLOUT | POLLRDNORM | POLLWRNORM;
   }
   /** Queues that are woken whenever the answer of `poll` may have changed. */
-  pollQueues(): readonly WaitQueue[] {
+  pollQueues(task?: TaskContext): readonly WaitQueue[] {
     return NO_QUEUES;
   }
   /** Regular files are always ready and cannot be added to epoll. */
@@ -475,7 +504,11 @@ export abstract class OpenFile {
   /** fcntl(F_SETFL) changed flags that matter to the file. */
   flagsChanged(): void {}
   /** Lines for /proc/PID/fdinfo. */
-  fdInfo(): string {
+  fdInfo(task: TaskContext): string {
+    return '';
+  }
+  /** What /proc/PID/fd/N points to when there is no path, for example 'pipe:[12]'. */
+  get label(): string {
     return '';
   }
 }
