@@ -92,7 +92,7 @@ export class PtyMaster extends OpenFile {
   readonly pty: Pty;
   private readonly kernel: Kernel;
 
-  constructor(kernel: Kernel, inode: Inode, path: Path, flags: number, pty: Pty) {
+  constructor(kernel: Kernel, inode: Inode, path: Path | null, flags: number, pty: Pty) {
     super(inode, path, flags);
     this.kernel = kernel;
     this.pty = pty;

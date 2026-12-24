@@ -140,8 +140,8 @@ export class FileSystems implements Keeper {
     return new MountNode(sb, top, flags);
   }
 
-  /** Make or find the instance that mount(2) asks for. */
-  open(t: Task, typeName: string, source: ByteString | null, options: ByteString, readOnly: boolean, settings: MountSettings | null = null): SuperBlock {
+  /** Make or find the instance that mount(2) asks for. `from` is the device when there is no path to it yet. */
+  open(t: Task, typeName: string, source: ByteString | null, options: ByteString, readOnly: boolean, settings: MountSettings | null = null, from: Disk | null = null): SuperBlock {
     const type = this.types.get(typeName.split('.')[0]!) ?? fail(ENODEV);
     const { userns } = t.cred;
     if (userns !== this.kernel.initUserns && !type.userMountable) fail(EPERM);
@@ -163,10 +163,10 @@ export class FileSystems implements Keeper {
       readOnly,
       options,
       settings,
-      blockDevice: (path) => (device = this.blockDevice(t, path)),
+      blockDevice: (path) => (device = from ?? this.blockDevice(t, path)),
     };
     if (!type.nodev) {
-      const d = this.blockDevice(t, source);
+      const d = from ?? this.blockDevice(t, source);
       const known = this.byDevice.get(d);
       if (known) {
         if (known.type !== type || known.readOnly !== readOnly) fail(EBUSY);

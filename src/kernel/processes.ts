@@ -2,6 +2,7 @@
 import type { OpenFile } from '../fs/vfs.ts';
 import type { AddressSpace } from '../mm/address-space.ts';
 import { CAP_SYS_ADMIN, CAP_SYS_RESOURCE } from './cred.ts';
+import type { Cgroup } from './cgroup.ts';
 import type { Cred } from './cred.ts';
 import { EAGAIN, EINVAL, EPERM, ESRCH, Errno, fail } from './errno.ts';
 import { FdTable } from './files.ts';
@@ -168,21 +169,32 @@ export class Processes {
 
   /** The very first process. */
   createInit(space: AddressSpace, fs: FsContext, cred: Cred, ns: Namespaces, limits: Limit[]): Task {
-    const pid = new Pid(this.kernel.initPidns);
-    const p = new Process(this.kernel, pid, null, pid, pid, limits, 0);
-    this.kernel.initPidns.init = p;
+    const t = this.begin({ pid: new Pid(this.kernel.initPidns), parent: null, space, fs, cred, ns, limits, comm: 'init', group: this.kernel.cgroups.root });
+    this.kernel.initPidns.init = t.process;
+    return t;
+  }
+
+  /** A process that is no copy of another one: the first, and what the owner of the machine starts. It leads a session. */
+  begin(parts: { pid: Pid; parent: Process | null; space: AddressSpace; fs: FsContext; cred: Cred; ns: Namespaces; limits: Limit[]; comm: string; group: Cgroup; hidden?: boolean }): Task {
+    const { pid, parent, space, fs, cred, ns, limits, comm, group, hidden = false } = parts;
+    const p = new Process(this.kernel, pid, parent, pid, pid, limits, parent ? SIGCHLD : 0);
     const files = new FdTable();
     const { files: ops, filesystems } = this.kernel;
     files.onClose = (file, fd, table) => {
       filesystems.locks.closed(file, table);
       if (ops.notifier.notices.size > 0) ops.notifier.descriptorClosed(fd, table);
     };
-    const t = new Task(this.kernel, pid, p, { space, fs, files, handlers: new SignalHandlers(), cred, ns, comm: 'init' });
+    const t = new Task(this.kernel, pid, p, { space, fs, files, handlers: new SignalHandlers(), cred, ns, comm });
     p.leader = t;
+    if (parent) {
+      p.parentTask = parent.leader;
+      parent.children.add(p);
+    }
     this.bindLimits(p, space, files);
-    this.threads++;
+    p.hidden = hidden;
+    if (!hidden) this.threads++;
     this.countUser(cred.uid, 1);
-    this.kernel.cgroups.root.add(t);
+    group.add(t);
     return t;
   }
 
@@ -356,7 +368,7 @@ export class Processes {
     }
     if (last) {
       p.pastUsage.maxRss = Math.max(p.pastUsage.maxRss, (t.space?.peakRss ?? 0) * 4);
-      if (t.process.parent) this.kernel.log(7, `${t.comm}[${t.pid}] ended with status ${p.exitStatus}`);
+      if (t.process.parent && !p.hidden) this.kernel.log(7, `${t.comm}[${t.pid}] ended with status ${p.exitStatus}`);
     }
     // The last process of a pid namespace takes everybody else along.
     if (last && p.isInit && p.pid.ns.parent) yield* this.emptyNamespace(t, p.pid.ns);
@@ -374,7 +386,7 @@ export class Processes {
     addUsage(p.pastUsage, t.usage);
     p.tasks.delete(t);
     t.cgroup.remove(t);
-    this.threads--;
+    if (!p.hidden) this.threads--;
     this.countUser(t.cred.uid, -1);
     t.state = 'dead';
     t.pidRef.task = null;

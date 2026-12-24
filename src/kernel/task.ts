@@ -114,6 +114,8 @@ export function addUsage(to: Usage, from: Usage): void {
 export class Process {
   readonly kernel: Kernel;
   readonly pid: Pid;
+  /** Works for the owner of the machine. Programs do not see it. */
+  hidden = false;
   readonly tasks = new Set<Task>();
   leader!: Task;
   parent: Process | null;

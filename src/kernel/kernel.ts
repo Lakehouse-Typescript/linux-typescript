@@ -31,6 +31,7 @@ import type { UserNamespace } from './cred.ts';
 import { EFAULT, EINTR, ENOSYS, Errno, fail } from './errno.ts';
 import type { Futexes } from './futex.ts';
 import type { PidNamespace } from './pid.ts';
+import type { Outside } from './outside.ts';
 import type { Processes } from './processes.ts';
 import { Scheduler } from './scheduler.ts';
 import type { KernelServices, Timer } from './services.ts';
@@ -104,6 +105,7 @@ export class Kernel implements KernelServices, Machine, CpuHost {
   files!: FileOps;
   filesystems!: FileSystems;
   devices!: Devices;
+  outside!: Outside;
   futexes!: Futexes;
   cgroups!: CgroupTree;
   messageQueues!: MqFsType;

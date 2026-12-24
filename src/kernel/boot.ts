@@ -33,9 +33,11 @@ import type { KernelOptions } from './kernel.ts';
 import { defaultLimits } from './limits.ts';
 import { TimeNamespace, UtsNamespace } from './namespaces.ts';
 import type { Namespaces } from './namespaces.ts';
+import { DEFAULT_PATH, Outside } from './outside.ts';
 import { PidNamespace } from './pid.ts';
 import { exitedStatus, Processes } from './processes.ts';
 import { Settings } from './settings.ts';
+import { SIG_IGN, SIGCHLD } from './signals.ts';
 import { stopAsync, sendIo } from './sys/fd.ts';
 import { installSyscalls } from './sys/index.ts';
 import { RELEASE, VERSION } from './sys/system.ts';
@@ -53,16 +55,17 @@ export interface ConsoleOptions {
 }
 
 export interface BootOptions extends KernelOptions {
-  hostname?: string;
   console?: ConsoleOptions;
 }
 
 export interface InitOptions {
-  argv: string[];
+  /** The first program. Without one, process 1 only waits, and everything else is started through Kernel.outside. */
+  argv?: string[];
   env?: string[];
   cwd?: string;
   /** Mount /proc, /sys, /dev and friends before the program starts, unless it wants to do that itself. */
   mounts?: boolean;
+  hostname?: string;
 }
 
 /** The kernel without any program. */
@@ -97,6 +100,7 @@ export function createKernel(options: BootOptions): Kernel {
   kernel.processes.onExec.push((t) => kernel.keys.executed(t));
   kernel.processes.onLeaveIpc = applyUndo;
   kernel.processes.writeCore = writeCore;
+  kernel.outside = new Outside(kernel);
   installSyscalls(kernel);
   if (options.console) kernel.devices.console = makeConsole(kernel, options.console);
   kernel.log(6, `Memory: ${kernel.phys.free * 4}K/${kernel.phys.total * 4}K available`);
@@ -141,6 +145,9 @@ function mountStandard(t: Task): void {
         const name = target.slice(5);
         if (!dev.child(name)) dev.adopt(name, dev.inode.mkdir(name, 0o755, { uid: 0, gid: 0 }));
       }
+      const root = t.fs.root.dentry;
+      // Images that hold just one program come without these.
+      if (/^\/\w+$/.test(target) && !root.child(target.slice(1)) && !root.inode.sb.readOnly) t.kernel.files.mkdir(t, target, 0o755, {});
       const at = walk(t, target);
       if (at.dentry === at.mount.root && at.mount !== t.fs.root.mount) continue;
       attachMount(filesystems.mountOf(filesystems.open(t, type, type, options, false), flags | MS_RELATIME), at.mount, at.dentry);
@@ -152,19 +159,17 @@ function mountStandard(t: Task): void {
 }
 
 /** Start the first process on a root filesystem. The machine stops when it ends. */
-export function startInit(kernel: Kernel, root: SuperBlock, options: InitOptions): Task {
+export function startInit(kernel: Kernel, root: SuperBlock | ((t: Task) => SuperBlock), options: InitOptions = {}): Task {
   const { filesystems, initUserns } = kernel;
   // A mount below the visible root, so that pivot_root(2) has something to hang the new root on.
   const base = filesystems.mountOf(memoryRoot(kernel), MS_RELATIME);
   const mounts = new MountNamespace(kernel.newInum(), initUserns).register(kernel.mountNamespaces);
   mounts.setRoot(base);
-  const top: MountNode = filesystems.mountOf(root, MS_RELATIME);
-  attachMount(top, base, base.root);
 
   const time = new TimeNamespace(kernel.newInum(), initUserns);
   const ns: Namespaces = {
     mount: mounts,
-    uts: new UtsNamespace(kernel.newInum(), initUserns, 'localhost', '(none)'),
+    uts: new UtsNamespace(kernel.newInum(), initUserns, options.hostname ?? 'localhost', '(none)'),
     ipc: new IpcNamespace(kernel.newInum(), initUserns),
     net: new NetNamespace(kernel.newInum(), kernel, initUserns),
     cgroup: new CgroupNamespace(kernel.newInum(), initUserns, kernel.cgroups.root),
@@ -174,8 +179,12 @@ export function startInit(kernel: Kernel, root: SuperBlock, options: InitOptions
   };
   const cred = new Cred(initUserns, { permitted: CAPS_ALL, effective: CAPS_ALL, bounding: CAPS_ALL });
   const space = new AddressSpace(kernel);
-  const fs = new FsContext(new PathRef(top, top.root), new PathRef(top, top.root), 0o022);
+  const fs = new FsContext(new PathRef(base, base.root), new PathRef(base, base.root), 0o022);
   const t = kernel.processes.createInit(space, fs, cred, ns, defaultLimits());
+  const top: MountNode = filesystems.mountOf(typeof root === 'function' ? root(t) : root, MS_RELATIME);
+  attachMount(top, base, base.root);
+  fs.setRoot({ mount: top, dentry: top.root });
+  fs.setCwd({ mount: top, dentry: top.root });
 
   if (options.mounts !== false) mountStandard(t);
   const console = kernel.devices.console;
@@ -192,15 +201,26 @@ export function startInit(kernel: Kernel, root: SuperBlock, options: InitOptions
     t.files.install(file, false);
     t.files.install(file.hold(), false);
     t.files.install(file.hold(), false);
-    console.attach(t.process);
+    if (options.argv) console.attach(t.process);
   }
-  t.routine = run(t, options);
+  if (options.argv) t.routine = run(t, options.argv, options);
+  else {
+    kernel.outside.quietInit = true;
+    // Children that nobody asks for any more go away by themselves.
+    t.handlers.actions[SIGCHLD]!.handler = SIG_IGN;
+    t.blocked = 2n ** 64n - 1n;
+    t.routine = pause(t);
+  }
   kernel.processes.launch(t);
   return t;
 }
 
-function* run(t: Task, options: InitOptions): Blocking<void> {
-  const { argv, env = ['HOME=/', 'TERM=linux', 'PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin'], cwd = '/' } = options;
+function* pause(t: Task): Blocking<void> {
+  for (;;) yield* t.sleep([]);
+}
+
+function* run(t: Task, argv: string[], options: InitOptions): Blocking<void> {
+  const { env = ['HOME=/', 'TERM=linux', `PATH=${DEFAULT_PATH}`], cwd = '/' } = options;
   try {
     t.fs.setCwd(walk(t, cwd));
     yield* new Exec().run(t, { path: argv[0]!, argv, envp: env });

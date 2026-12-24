@@ -160,7 +160,7 @@ export function fillRoot(fs: ProcFs, root: VirtualDir): void {
   file('key-users', (t) => kernel.keys.listUsers(t));
   file('loadavg', (t) => {
     const { load, scheduler, processes } = kernel;
-    return `${load.map((n) => n.toFixed(2)).join(' ')} ${Math.max(1, scheduler.runnable)}/${processes.threads} ${t.pidRef.ns.last}\n`;
+    return `${load.map((n) => n.toFixed(2)).join(' ')} ${Math.min(processes.threads, Math.max(1, scheduler.runnable))}/${processes.threads} ${t.pidRef.ns.last}\n`;
   });
   file('locks', () => filesystems.locks.table(fs.ns));
   file('meminfo', () => meminfo(kernel));
