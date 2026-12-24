@@ -60,7 +60,8 @@ export interface Cpu {
   dropCode(frame: number): void;
   /**
    * Guest code was changed by the guest itself (fence.i or riscv_flush_icache).
-   * Compares the code frames with what was decoded and drops those that differ.
+   * Compares the code frames that it wrote to with what was decoded, and drops
+   * those that differ. For writes from outside there is `dropCode`.
    */
   syncInstructionCache(): void;
 

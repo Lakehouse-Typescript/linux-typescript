@@ -22,6 +22,9 @@ export const NO_HEAT = STATE_PRIVATE + 20;
 /** How many translation cache entries were filled since they were last emptied (i32). Their addresses are in TLB_LOG. */
 export const TLB_FILLED = STATE_PRIVATE + 24;
 
+/** How many frames are in STORED_LOG, or would be if they all fitted (i32). */
+export const STORED_COUNT = STATE_PRIVATE + 28;
+
 /** Bytes gathered from two pages for a load that straddles them. */
 export const STRADDLE_DATA = SCRATCH;
 /** Decoded form of an instruction that straddles two pages. */
@@ -42,6 +45,12 @@ export const DECODED_MAP_ENTRIES = 16384;
 /** Addresses of filled translation cache entries (i32 each), as long as they fit. */
 export const TLB_LOG = 0x14000;
 export const TLB_LOG_ENTRIES = 1024;
+/** Frames that got their bit in STORED lately (i32 each), as long as they fit. */
+export const STORED_LOG = 0x15000;
+export const STORED_LOG_ENTRIES = 1024;
+/** One bit per frame: the program may have written to it. Above 2 GiB two frames share a bit. */
+export const STORED = 0x70000;
+export const STORED_FRAMES = 0x80000;
 
 /**
  * Compiled entry points by physical address, open addressing.

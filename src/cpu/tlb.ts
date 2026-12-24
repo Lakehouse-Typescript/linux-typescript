@@ -33,6 +33,10 @@ export function clearFetchTlb({ i32 }: Views): void {
   empty(i32, TLB_FETCH);
 }
 
+export function clearStoreTlb({ i32 }: Views): void {
+  empty(i32, TLB_STORE);
+}
+
 export function clearTlbPage({ i32 }: Views, page: number): void {
   const index = page % TLB_ENTRIES;
   const low = (page * PAGE_SIZE) | 0;

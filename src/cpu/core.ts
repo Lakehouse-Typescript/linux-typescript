@@ -12,7 +12,7 @@ import { buildCarefulInterpreter, buildFastInterpreter, jumpIndex, tlbIndex } fr
 import { CSR_CYCLE, CSR_TIME } from './ops.ts';
 import {
   DECODED_FRAME, DECODED_MAP, DECODED_MAP_ENTRIES, DEPENDS, DEPENDS_FULL, ENTRY_BITS, EXIT_CAREFUL, EXIT_HOT, HEAT, HEAT_ENTRIES, HOT_LIMIT, JUMP_GEN, MAX_DEPTH, NO_HEAT, REGION_MAP, REGION_MAP_ENTRIES,
-  REGION_MAP_PROBES, RUN_FUEL, SPACE_BYTES, SPACE_PROBES, STRADDLE_DATA, TLB_FILLED, TLB_LOG, TLB_LOG_ENTRIES,
+  REGION_MAP_PROBES, RUN_FUEL, SPACE_BYTES, SPACE_PROBES, STORED, STORED_COUNT, STORED_FRAMES, STORED_LOG, STORED_LOG_ENTRIES, STRADDLE_DATA, TLB_FILLED, TLB_LOG, TLB_LOG_ENTRIES,
 } from './private.ts';
 import { buildSoftFloat } from './softfloat.ts';
 import { call, callIndirect, F64, f64, type Fn, type Func, I32, i32, type I32x, I64, i64, type I64x, ifElse, type Local, ModuleBuilder, select, tee } from './wasm.ts';
@@ -120,6 +120,19 @@ export function buildCore(fusedMadd: boolean): Uint8Array<ArrayBuffer> {
     f.storeI32(zero, i32.add(count, n32(1)), TLB_FILLED);
   });
 
+  /** (phys): the page can be written to from now on, without anybody noticing. If it holds code, that has to be checked later. */
+  const logStore = m.func([I32], 0, (f) => {
+    const frame = f.keep(i32.shrU(f.param(0, I32), n32(12)));
+    const word = f.keep(i32.shl(i32.shrU(i32.and(frame, n32(STORED_FRAMES - 1)), n32(5)), n32(2)));
+    const bit = f.keep(i32.shl(n32(1), i32.and(frame, n32(31))));
+    const bits = f.keep(i32.load(word, STORED));
+    f.if(i32.and(bits, bit), () => f.ret());
+    f.storeI32(word, i32.or(bits, bit), STORED);
+    const count = f.keep(i32.load(zero, STORED_COUNT));
+    f.if(i32.ltU(count, n32(STORED_LOG_ENTRIES)), () => f.storeI32(i32.shl(count, n32(2)), frame, STORED_LOG));
+    f.storeI32(zero, i32.add(count, n32(1)), STORED_COUNT);
+  });
+
   /** (va, access, tlb) -> physical page or 0, through the translation cache. */
   const cached = m.func([I64, I32, I32], I32, (f) => {
     const page = f.keep(pageOf(f.param(0, I64)));
@@ -130,6 +143,7 @@ export function buildCore(fusedMadd: boolean): Uint8Array<ArrayBuffer> {
       f.storeI64(entry, page);
       f.storeI32(entry, i32.sub(phys, i32.wrap(page)), 8);
       f.call(logTlb, entry);
+      f.if(i32.eq(f.param(1, I32), n32(ACCESS_WRITE)), () => f.call(logStore, phys));
     });
     f.push(phys);
   });

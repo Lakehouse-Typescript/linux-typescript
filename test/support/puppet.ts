@@ -8,15 +8,8 @@ const DATA_SIZE = 1 << 20;
 /** The call: number, six arguments, and where the result goes. */
 const CALL = 64;
 
-function program(): Uint8Array {
-  const call = [asm.ecall()];
-  const body = [
-    ...li(A0, 0), ...li(A1, DATA), ...li(A2, CALL), ...li(A7, 63), ...call, // read
-    ...li(A1, CALL), asm.beq(A0, A1, 16), ...li(A0, 0), ...li(A7, 94), ...call, // exit_group at the end
-    ...li(S0, DATA), asm.ld(A7, S0, 0), asm.ld(A0, S0, 8), asm.ld(A1, S0, 16), asm.ld(A2, S0, 24), asm.ld(A3, S0, 32), asm.ld(A4, S0, 40), asm.ld(A5, S0, 48), ...call,
-    asm.sd(A0, S0, 56), ...li(A0, 1), ...li(A1, DATA + 56), ...li(A2, 8), ...li(A7, 64), ...call, // write
-  ];
-  const words = [...body, asm.jal(0, -body.length * 4)];
+/** A static program made of these instructions. It has DATA_SIZE bytes of memory at DATA. */
+export function programOf(words: readonly number[]): Uint8Array {
   const file = new Uint8Array(4096 + words.length * 4);
   const v = new DataView(file.buffer);
   file.set([0x7f, 0x45, 0x4c, 0x46, 2, 1, 1]);
@@ -37,6 +30,17 @@ function program(): Uint8Array {
   });
   words.forEach((w, i) => v.setUint32(4096 + i * 4, w, true));
   return file;
+}
+
+function program(): Uint8Array {
+  const call = [asm.ecall()];
+  const body = [
+    ...li(A0, 0), ...li(A1, DATA), ...li(A2, CALL), ...li(A7, 63), ...call, // read
+    ...li(A1, CALL), asm.beq(A0, A1, 16), ...li(A0, 0), ...li(A7, 94), ...call, // exit_group at the end
+    ...li(S0, DATA), asm.ld(A7, S0, 0), asm.ld(A0, S0, 8), asm.ld(A1, S0, 16), asm.ld(A2, S0, 24), asm.ld(A3, S0, 32), asm.ld(A4, S0, 40), asm.ld(A5, S0, 48), ...call,
+    asm.sd(A0, S0, 56), ...li(A0, 1), ...li(A1, DATA + 56), ...li(A2, 8), ...li(A7, 64), ...call, // write
+  ];
+  return programOf([...body, asm.jal(0, -body.length * 4)]);
 }
 
 export type Argument = number | bigint | string | Uint8Array;

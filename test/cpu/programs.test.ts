@@ -78,9 +78,11 @@ class Engine {
       // Half of the time the way the kernel does it, half of the time like a program that writes code.
       const kernel = noise.chance(0.5);
       frames.forEach((frame, i) => {
-        if (kernel && m.cpu.codeFrames[frame]) m.cpu.dropCode(frame);
+        const bytes = code.subarray(i * 4096, (i + 1) * 4096);
+        if (!kernel) return m.store(frame, bytes);
+        if (m.cpu.codeFrames[frame]) m.cpu.dropCode(frame);
         m.u8.fill(0, frame * 4096, frame * 4096 + 4096);
-        m.u8.set(code.subarray(i * 4096, (i + 1) * 4096), frame * 4096);
+        m.u8.set(bytes, frame * 4096);
       });
       if (!kernel) m.cpu.syncInstructionCache();
       return frames;
@@ -296,7 +298,6 @@ test('a time slice ends between two instructions with everything in place', () =
     for (const m of machines) {
       m.reset();
       m.write(CODE_AT[0]!, program.code);
-      m.cpu.syncInstructionCache();
       x.forEach((v, i) => m.setX(i, v));
       m.setX(DATA, DATA_AT[1]!);
       for (const p of POINTERS) m.setX(p, DATA_AT[1]! + 256);

@@ -591,6 +591,8 @@ export class AddressSpace implements UserMemory {
       }
     }
     if (growth > 0 && !this.machine.mayCommit(growth, this)) fail(ENOMEM);
+    // Code that was just written there may run from now on.
+    if (prot & PROT_EXEC) this.machine.cpu.syncInstructionCache();
     const base = AddressSpace.readable(prot);
     const u32 = this.phys.u32;
     for (const v of this.carve(start, end)) {

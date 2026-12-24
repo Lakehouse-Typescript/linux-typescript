@@ -32,9 +32,8 @@ class Bench {
     this.next += 8;
     for (const m of this.engines) {
       if (at % 4096 === 0) m.map(at, R | X);
-      m.view.setUint32(m.phys(at), word, true);
-      m.view.setUint32(m.phys(at + 4), asm.ecall(), true);
-      m.cpu.syncInstructionCache();
+      m.code(at, [word]);
+      m.code(at + 4, [asm.ecall()]);
     }
     const r = this.random;
     for (let round = 0; round < rounds; round++) {
@@ -123,7 +122,6 @@ test('a rounding mode that does not exist is an illegal instruction', () => {
     assert.equal(m.cpu.run(100), EXIT_ILLEGAL);
     assert.equal(m.pc, CODE + 12);
     m.code(CODE + 0x100, [asm.fadd_d(1, 2, 3, 5)]);
-    m.cpu.syncInstructionCache();
     m.pc = CODE + 0x100;
     assert.equal(m.cpu.run(100), EXIT_ILLEGAL);
   }

@@ -290,8 +290,11 @@ export const systemCalls: Table = {
     return 0;
   },
   riscv_hwprobe: (t, pairs, count, size, cpus, flags) => hwprobe(t, pairs, count, size, cpus, flags),
-  // Code is found again by its frame, and every write to a frame with code drops what was made from it.
-  riscv_flush_icache: (_t, _start, _end, flags) => (flags & ~1 ? fail(EINVAL) : 0),
+  riscv_flush_icache: (t, _start, _end, flags) => {
+    if (flags & ~1) fail(EINVAL);
+    t.kernel.cpu.syncInstructionCache();
+    return 0;
+  },
 
   acct: refuse(CAP_SYS_PACCT),
   init_module: (t) => (t.capable(CAP_SYS_MODULE) ? fail(ENOEXEC) : fail(EPERM)),

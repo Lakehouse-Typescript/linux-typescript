@@ -1,10 +1,11 @@
 /** A bare machine for tests: memory, page tables and a CPU, without a kernel. */
 import { createCpu } from '../../../src/cpu/cpu.ts';
 import {
-  type Access, ACCESS_EXEC, ACCESS_READ, ACCESS_WRITE, FIRST_FRAME, PAGE_SIZE, PTE_EXEC, PTE_PRESENT, PTE_READ, PTE_WRITE, STATE, STATE_F, STATE_FFLAGS, STATE_FP_PRECISE, STATE_FRM, STATE_PC,
+  type Access, ACCESS_EXEC, ACCESS_READ, ACCESS_WRITE, EXIT_ECALL, FIRST_FRAME, PAGE_SIZE, PTE_EXEC, PTE_PRESENT, PTE_READ, PTE_WRITE, STATE, STATE_F, STATE_FFLAGS, STATE_FP_PRECISE, STATE_FRM, STATE_PC,
   STATE_RES_ADDR, STATE_SAVE_BYTES, STATE_X,
 } from '../../../src/cpu/layout.ts';
 import type { Cpu, CpuOptions } from '../../../src/cpu/types.ts';
+import { asm } from './asm.ts';
 
 export const R = PTE_READ;
 export const W = PTE_WRITE;
@@ -23,6 +24,7 @@ export class Machine {
   time = 0n;
   root: number;
   private nextFrame = FIRST_FRAME;
+  private copier: { root: number; from: number; code: number } | null = null;
 
   constructor(options: CpuOptions = {}, megabytes = 16) {
     this.memory = new WebAssembly.Memory({ initial: megabytes * 16, maximum: megabytes * 16 });
@@ -86,8 +88,35 @@ export class Machine {
   mapRange(start: number, end: number, flags = R | W | X): void {
     for (let va = Math.floor(start / PAGE_SIZE) * PAGE_SIZE; va < end; va += PAGE_SIZE) this.map(va, flags);
   }
+  /** Writes from outside, like a kernel: code that was there is forgotten. */
   write(va: number, bytes: ArrayLike<number>): void {
-    for (let i = 0; i < bytes.length; i++) this.u8[this.phys(va + i)] = bytes[i]!;
+    for (let i = 0; i < bytes.length; i++) {
+      const phys = this.phys(va + i);
+      if (i === 0 || phys % PAGE_SIZE === 0) this.cpu.dropCode(Math.floor(phys / PAGE_SIZE));
+      this.u8[phys] = bytes[i]!;
+    }
+  }
+  /** Fills a frame the way a program does it, with store instructions. */
+  store(frame: number, bytes: Uint8Array): void {
+    this.copier ??= { root: this.newRoot(), from: this.frame(), code: this.frame() };
+    const { root, from, code } = this.copier;
+    const [CODE, FROM, TO] = [0x10000, 0x20000, 0x30000];
+    this.map(CODE, R | X, code, root);
+    this.map(FROM, R, from, root);
+    this.map(TO, R | W, frame, root);
+    [asm.ld(12, 10, 0), asm.sd(12, 11, 0), asm.addi(10, 10, 8), asm.addi(11, 11, 8), asm.bne(10, 13, -16), asm.ecall()].forEach((word, i) => this.view.setUint32(code * PAGE_SIZE + i * 4, word, true));
+    this.u8.fill(0, from * PAGE_SIZE, (from + 1) * PAGE_SIZE);
+    this.u8.set(bytes, from * PAGE_SIZE);
+    const state = this.u8.slice(STATE, STATE + STATE_SAVE_BYTES);
+    this.reset();
+    this.setX(10, FROM);
+    this.setX(11, TO);
+    this.setX(13, FROM + PAGE_SIZE);
+    this.pc = CODE;
+    this.cpu.setPageTable(root);
+    if (this.cpu.run(1e6) !== EXIT_ECALL) throw new Error('the copy did not work');
+    this.cpu.setPageTable(this.root);
+    this.u8.set(state, STATE);
   }
   read(va: number, length: number): Uint8Array {
     return Uint8Array.from({ length }, (_, i) => this.u8[this.phys(va + i)]!);

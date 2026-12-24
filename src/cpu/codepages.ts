@@ -6,9 +6,9 @@
 import { decode } from './decode.ts';
 import { PAGE_SIZE } from './layout.ts';
 import { OP_INFO } from './ops.ts';
-import { DECODED_FRAME, DECODED_MAP, DECODED_MAP_ENTRIES, DECODED_POOL, DECODED_STRIDE } from './private.ts';
+import { DECODED_FRAME, DECODED_MAP, DECODED_MAP_ENTRIES, DECODED_POOL, DECODED_STRIDE, STORED, STORED_COUNT, STORED_FRAMES, STORED_LOG, STORED_LOG_ENTRIES } from './private.ts';
 import { SLOT_EMPTY, SLOT_PAGE_END, SLOT_STRADDLE, writeSlot } from './slots.ts';
-import { clearFetchTlb } from './tlb.ts';
+import { clearFetchTlb, clearStoreTlb } from './tlb.ts';
 import type { CpuStats } from './types.ts';
 
 const WORDS = PAGE_SIZE / 4;
@@ -36,6 +36,9 @@ export class Views {
   }
 }
 
+/** Where the bit of a frame is. */
+const storedWord = (frame: number): number => (STORED >> 2) + ((frame & (STORED_FRAMES - 1)) >> 5);
+
 export class CodePages {
   readonly codeFrames = new Uint8Array(1 << 20);
   readonly known = new Map<number, CodeFrame>();
@@ -44,6 +47,8 @@ export class CodePages {
   private readonly mem: Views;
   private readonly stats: CpuStats;
   private readonly freeSlots: number[] = [];
+  /** Frames that the program could write to already when code was found in them. */
+  private readonly suspects = new Set<CodeFrame>();
   /** Decoded pages in the order they were made, oldest first. */
   private readonly inUse: CodeFrame[] = [];
 
@@ -65,6 +70,7 @@ export class CodePages {
       code = { frame, bytes: this.mem.i32.slice(start, start + WORDS), slots: 0 };
       this.known.set(frame, code);
       this.codeFrames[frame] = 1;
+      if (this.mem.i32[storedWord(frame)]! & (1 << (frame & 31))) this.suspects.add(code);
     }
     return code;
   }
@@ -81,14 +87,33 @@ export class CodePages {
     const code = this.known.get(frame);
     if (!code) return;
     this.known.delete(frame);
+    this.suspects.delete(code);
     this.codeFrames[frame] = 0;
     if (code.slots) this.releaseSlots(code);
     this.onDrop(code);
   }
 
-  /** Drops the frames whose bytes changed. */
+  /** Drops the frames whose bytes the program changed. Only those it wrote to since the last time are compared. */
   sync(): void {
-    for (const code of [...this.known.values()]) if (!this.unchanged(code)) this.drop(code.frame);
+    const { i32 } = this.mem;
+    const count = i32[STORED_COUNT >> 2]!;
+    const written = count > STORED_LOG_ENTRIES ? new Set(this.known.values()) : this.suspects;
+    for (let i = 0; i < count && count <= STORED_LOG_ENTRIES; i++) {
+      // Frames that share the bit are not in the log themselves.
+      for (let frame = i32[(STORED_LOG >> 2) + i]! & (STORED_FRAMES - 1); frame < this.codeFrames.length; frame += STORED_FRAMES) {
+        const code = this.known.get(frame);
+        if (code) written.add(code);
+      }
+    }
+    i32[STORED_COUNT >> 2] = 0;
+    if (written.size === 0) return;
+    for (const code of [...written]) {
+      i32[storedWord(code.frame)]! &= ~(1 << (code.frame & 31));
+      if (!this.unchanged(code)) this.drop(code.frame);
+    }
+    this.suspects.clear();
+    // The next store to each of them has to be noticed again.
+    clearStoreTlb(this.mem);
   }
 
   private releaseSlots(code: CodeFrame): void {
