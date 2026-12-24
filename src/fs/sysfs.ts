@@ -1,5 +1,6 @@
 /** /sys: devices, network interfaces and switches, see sysfs(5). Each network namespace sees its own interfaces. */
 import { CAP_NET_ADMIN } from '../kernel/cred.ts';
+import { NetStack } from '../net/stack.ts';
 import { EINVAL, EPERM, fail } from '../kernel/errno.ts';
 import type { Kernel } from '../kernel/kernel.ts';
 import type { Task } from '../kernel/task.ts';
@@ -271,7 +272,8 @@ export class SysFs extends VirtualFs {
     const ext4 = this.sub(root, 'fs', 'ext4');
     attributes(this.sub(ext4, 'features'), { lazy_itable_init: 'supported', metadata_csum_seed: 'supported' });
     attributes(this.sub(root, 'kernel'), {
-      address_bits: 64, cpu_byteorder: 'little', fscaps: 1, notes: '', profiling: 0, rcu_expedited: 0, rcu_normal: 0, uevent_seqnum: 1,
+      address_bits: 64, cpu_byteorder: 'little', fscaps: 1, notes: '', profiling: 0, rcu_expedited: 0, rcu_normal: 0,
+      uevent_seqnum: () => NetStack.of(this.kernel).ueventNumber,
     });
     attributes(this.sub(root, 'kernel', 'cgroup'), { delegate: DELEGATED.join('\n'), features: 'nsdelegate\nfavordynmods\nmemory_localevents\nmemory_recursiveprot\n' });
     attributes(this.sub(root, 'kernel', 'mm', 'transparent_hugepage'), { enabled: 'always madvise [never]', defrag: 'always defer defer+madvise madvise [never]', shmem_enabled: 'always within_size advise [never] deny force', hpage_pmd_size: 2097152 });

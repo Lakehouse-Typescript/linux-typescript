@@ -1,6 +1,7 @@
 import { PAGE_SIZE, STATE, STATE_F, STATE_FFLAGS, STATE_FRM, STATE_PC, STATE_RES_ADDR, STATE_SAVE_BYTES, STATE_X } from '../cpu/layout.ts';
 import type { AddressSpace } from '../mm/address-space.ts';
 import { PathRef } from '../fs/mount.ts';
+import { NsFile } from '../fs/nsfs.ts';
 import type { MountNode } from '../fs/mount.ts';
 import type { Place } from '../fs/walk.ts';
 import type { Inode } from '../fs/vfs.ts';
@@ -521,6 +522,14 @@ export class Task implements TaskContext, HeapItem, Waiter {
   setBlocked(mask: SigSet): void {
     this.blocked = mask & ALL_SIGNALS & ~UNBLOCKABLE;
     if (this.interrupted) this.attention = true;
+  }
+  findProcess(pid: number): ProcessIdentity | null {
+    return this.pidRef.ns.numbers.get(pid)?.process?.leader.identity ?? null;
+  }
+  findNetns(how: 'pid' | 'fd', n: number): NetNamespace | null {
+    if (how === 'pid') return this.pidRef.ns.numbers.get(n)?.process?.leader.ns.net ?? null;
+    const f = this.files.peek(n);
+    return f instanceof NsFile && f.target.kind === 'net' ? f.target.ns : null;
   }
   raise(signal: number): void {
     this.kernel.signals.sendToProcess(this.process, { signo: signal, code: SI_KERNEL });

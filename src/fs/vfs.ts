@@ -13,7 +13,7 @@ import type { UserNamespace } from '../kernel/cred.ts';
 import { EINVAL, ENODATA, ENOTDIR, ENOTTY, EOPNOTSUPP, EPERM, ESPIPE, ENODEV, fail } from '../kernel/errno.ts';
 import type { IoBuf } from '../kernel/iobuf.ts';
 import { NO_QUEUES, POLLIN, POLLOUT, POLLRDNORM, POLLWRNORM } from '../kernel/wait.ts';
-import type { Maybe, WaitQueue } from '../kernel/wait.ts';
+import type { Blocking, Maybe, WaitQueue } from '../kernel/wait.ts';
 import type { ByteString } from '../lib/bytes.ts';
 import type { PageCache } from './pagecache.ts';
 
@@ -539,6 +539,10 @@ export abstract class OpenFile {
   }
   /** One descriptor was closed (not necessarily the last). */
   flush(task: TaskContext): void {}
+  /** What close(2) waits for when it closes the last descriptor. */
+  lingering(task: TaskContext): Blocking<void> | null {
+    return null;
+  }
   /** The last reference is gone. */
   protected release(): void {}
   /** fcntl(F_SETFL) changed flags that matter to the file. */

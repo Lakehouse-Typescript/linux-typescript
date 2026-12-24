@@ -24,6 +24,7 @@ import type { DentryNode } from './dentry.ts';
 import type { MountNode } from './mount.ts';
 import { broadcastUevent } from '../net/netlink/uevent.ts';
 import { NetStack } from '../net/stack.ts';
+import { openTun } from '../net/tun.ts';
 import { PageCache } from './pagecache.ts';
 import { readPartitions } from './partitions.ts';
 import type { PartitionEntry } from './partitions.ts';
@@ -594,6 +595,7 @@ export class Devices {
       const pty = fs instanceof DevPts ? fs.ptys.get(devMinor(inode.rdev)) : undefined;
       return openSlave(t, pty ?? fail(EIO), path, flags);
     });
+    this.addMisc('net/tun', 200, 0o666, (t, inode, path, flags) => openTun(t, inode, path, flags));
     this.addMisc('loop-control', 237, 0o660, (_t, inode, path, flags) => new LoopControl(this, inode, path, flags));
     for (let i = 0; i < 8; i++) this.addLoop(i);
   }

@@ -697,7 +697,7 @@ export class TcpSocket extends InetSocket {
     } else conn.release();
   }
   /** close(2) waits for this when SO_LINGER is set: until everything has arrived, or time is up. */
-  *lingering(task: TaskContext): Blocking<void> {
+  override *lingering(task: TaskContext): Blocking<void> {
     const { conn, linger } = this;
     if (!linger || conn === null || this.accepting || conn.in.unread > 0) return;
     if (!this.writeShut) this.shutdown(C.SHUT_WR);
@@ -716,7 +716,8 @@ export class TcpSocket extends InetSocket {
         if (conn && !conn.handshaking) {
           const { in: q } = conn;
           v = q.unread;
-          if (conn.urgentAt >= q.copied && conn.urgentAt < q.next && !this.oobInline) v = conn.urgentAt === q.copied ? v - 1 : conn.urgentAt - q.copied;
+          // Up to the mark, and nothing while standing at it.
+          if (conn.urgentAt >= q.copied && !this.oobInline) v = Math.min(v, conn.urgentAt - q.copied);
         }
         break;
       case SIOCOUTQ:

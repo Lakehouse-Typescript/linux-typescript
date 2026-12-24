@@ -648,8 +648,21 @@ export const fdCalls: Table = {
     return to;
   },
   close: (t, fd) => {
-    t.files.get(fd | 0, true).flush(t);
-    return t.files.close(fd | 0);
+    const f = t.files.get(fd | 0, true);
+    f.flush(t);
+    const wait = f.useCount > 1 ? null : f.lingering(t);
+    if (!wait) return t.files.close(fd | 0);
+    // The number is free at once, only the call takes longer.
+    f.hold();
+    t.files.close(fd | 0);
+    return (function* () {
+      try {
+        yield* wait;
+      } finally {
+        f.drop();
+      }
+      return 0;
+    })();
   },
   close_range: (t, first, last, flags) => {
     first >>>= 0;
