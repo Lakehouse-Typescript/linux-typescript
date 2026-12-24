@@ -961,8 +961,20 @@ export class Ext4Inode extends Inode implements WindowOwner {
     });
   }
 
-  get project(): number {
-    return this.has(INO.project) ? this.view.getUint32(INO.project, true) : 0;
+  override get project(): number {
+    return this.keepsProject ? this.view.getUint32(INO.project, true) : 0;
+  }
+  private get keepsProject(): boolean {
+    return (this.fs.geo.roCompat & RO_COMPAT.PROJECT) !== 0 && this.has(INO.project);
+  }
+  /** Nobody counts what a project uses: images with quota files are never written to. */
+  setProject(project: number): void {
+    this.fs.mustBeWritable();
+    if (!this.keepsProject) fail(EOPNOTSUPP);
+    this.fs.atomic(() => {
+      this.touch();
+      this.view.setUint32(INO.project, project, true);
+    });
   }
 
   // ---- symbolic links

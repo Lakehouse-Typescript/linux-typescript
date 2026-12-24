@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { writeFileSync } from 'node:fs';
 import { test } from 'node:test';
+import type { Ext4Inode } from '../../src/fs/ext4/inode.ts';
 import { entryHash } from '../../src/fs/ext4/xattr.ts';
 import { decodeTime, encodeTime } from '../../src/fs/ext4/times.ts';
 import { EINVAL, EOPNOTSUPP } from '../../src/kernel/errno.ts';
@@ -229,6 +230,29 @@ test('what FS_IOC_SETFLAGS says to every flag', { skip: noTools }, () => {
     fs.shutdown();
     check(disk);
   }
+});
+
+test('numbers of projects', { skip: noTools }, () => {
+  const disk = makeImage(16 * MB, ['-t', 'ext4', '-O', 'project']);
+  let fs = mount(disk);
+  const dir = fs.root.mkdir('dir', 0o755, ROOT) as Ext4Inode;
+  dir.setProject(4_000_000_000);
+  (dir.create('before', 0o100644, ROOT, 0) as Ext4Inode).setProject(7);
+  dir.setFlags(dir.attributes | 0x20000000);
+  dir.mkdir('sub', 0o755, ROOT).create('after', 0o100644, ROOT, 0);
+  fs.shutdown();
+  check(disk);
+  // debugfs shows it as a signed number.
+  assert.match(debugfs(disk, 'stat dir/sub/after'), /Project: -294967296 /);
+  fs = mount(disk);
+  assert.deepEqual(['dir', 'dir/before', 'dir/sub', 'dir/sub/after', 'lost+found'].map((p) => get(fs, p).project), [4_000_000_000, 7, 4_000_000_000, 4_000_000_000, 0]);
+  fs.shutdown();
+
+  const plain = mount(makeImage(16 * MB));
+  assert.throws(() => (plain.root as Ext4Inode).setProject(1), { errno: EOPNOTSUPP });
+  assert.equal(plain.root.project, 0);
+  assert.equal(plain.sysfsPath, `ext4/${plain.device.name}`);
+  assert.match(debugfs(plain.device, 'show_super_stats -h'), new RegExp(Buffer.from(plain.uuid!).toString('hex').replace(/^(.{8})(.{4})(.{4})(.{4})/, '$1-$2-$3-$4-')));
 });
 
 test('flags about the storage are hidden, and stay', { skip: noTools }, () => {

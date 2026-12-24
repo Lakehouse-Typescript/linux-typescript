@@ -145,6 +145,9 @@ export class Ext4Super extends SuperBlock {
     const sectors = geo.roCompat & RO_COMPAT.HUGE_FILE ? 2 ** 48 : 2 ** 32;
     this.birthTimes = geo.inodeSize > OLD_INODE_SIZE;
     this.statxAttributes = STATX_ATTRIBUTES;
+    this.uuid = geo.uuid;
+    this.sysfsPath = `ext4/${this.device.name}`;
+    this.ignoresAttributes = true;
     this.maxFileSize = Math.min((2 ** 32 - 1) * geo.blockSize, sectors * 512 - geo.blockSize);
 
     const at = this.options.superBlock === null ? SUPER_OFFSET : this.options.superBlock * SUPER_SIZE;
