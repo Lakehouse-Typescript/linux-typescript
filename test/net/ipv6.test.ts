@@ -1,10 +1,11 @@
 /** How IPv6 packets with unusual headers are treated, RFC 8200, RFC 4443 and RFC 8201. */
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { formatIp, parseIp, readIp6, writeIp } from '../../src/net/addr.ts';
+import { formatIp, ipBytes, parseIp, readIp6, writeIp } from '../../src/net/addr.ts';
 import { checksum, get16, get32, put16, put32 } from '../../src/net/checksum.ts';
 import { Ethernet } from '../../src/net/device.ts';
 import { NetNamespace } from '../../src/net/namespace.ts';
+import { PacketFilter } from '../../src/net/nf/filter.ts';
 import { Packet } from '../../src/net/packet.ts';
 import { inet, nameOf, World } from './support/program.ts';
 import type { Program } from './support/program.ts';
@@ -359,4 +360,22 @@ test('sources that a member of a group wants to hear', () => {
   assert.equal(seen(), '0 3 fd00::7 fd00::8');
   const many = Array.from({ length: 65 }, (_, i) => `fd00::${i + 1}`);
   assert.equal(nameOf(p.setsockopt(s, IPV6, FILTER, filter(INCLUDE, 65, ...many))), 'ENOBUFS');
+});
+
+test('neighbours and group members are no connections', () => {
+  const w = new World();
+  const other = w.namespace();
+  const [a, b] = wire(w.ns, 'eth0', other, 'eth0');
+  const { conntrack } = PacketFilter.of(w.ns);
+  PacketFilter.of(w.ns).useTracking(1);
+  plug(a, 'fd00::1/64');
+  plug(b, 'fd00::2/64');
+  const p = w.program();
+  const s = p.socket(10, 2);
+  p.setsockopt(s, IPV6, 20, new Uint8Array([...ipBytes(parseIp('ff05::7')!), a.index, 0, 0, 0]));
+  w.pass(3);
+  assert.equal(conntrack.flows.size, 0);
+  p.send(s, 'x', 0, inet('fd00::2', 9));
+  w.settle();
+  assert.deepEqual([...conntrack.flows].map((f) => f.original.proto), [UDP]);
 });

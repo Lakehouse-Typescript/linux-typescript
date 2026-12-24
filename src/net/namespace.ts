@@ -7,7 +7,7 @@ import type { Bridge, FdbEntry } from './bridge.ts';
 import type { Ip } from './addr.ts';
 import { NetSettings } from './conf.ts';
 import { AF_INET, AF_INET6, ETH_P_8021AD, ETH_P_8021Q, ETH_P_ARP, ETH_P_IP, ETH_P_IPV6, IFF_UP, PACKET_MULTICAST } from './constants.ts';
-import { Loopback, Vlan } from './device.ts';
+import { Loopback, OPER_UP, Vlan } from './device.ts';
 import type { Address, NetDevice } from './device.ts';
 import type { Route, Rule } from './fib.ts';
 import type { Groups } from './groups.ts';
@@ -30,7 +30,10 @@ import type { UnixSocket } from './unix.ts';
 
 /** Tells programs that listen on netlink about changes. Only exists while someone listens. */
 export interface Announcer {
-  link(dev: NetDevice, gone: boolean, changed: number): void;
+  /** `changed` are the IFF_* that are new. Of the port of a bridge there are two views. */
+  link(dev: NetDevice, gone: boolean, changed: number, views?: 'both' | 'device' | 'port'): void;
+  /** Settings that only matter while a device is in use, and only then are news. */
+  settled(dev: NetDevice): void;
   address(dev: NetDevice, a: Address, gone: boolean): void;
   /** What sysctl shows below net/ipv4/conf is under a new name. */
   settings(dev: NetDevice): void;
@@ -232,16 +235,24 @@ export class NetNamespace {
     this.announcer?.settings(dev);
   }
 
-  /** `ip link set up` and `down`. */
-  setUp(dev: NetDevice, up: boolean): void {
+  /** `ip link set up` and `down`. `also` are other flags that changed with it. */
+  setUp(dev: NetDevice, up: boolean, also = 0): void {
     if (dev.up === up) return;
     if (up) {
       dev.flags |= IFF_UP;
       dev.scheduled = true;
+      // Whether it can carry anything is news of its own.
+      dev.starting = dev.operState === OPER_UP;
+      this.announcer?.link(dev, false, IFF_UP | also);
       this.addresses.up(dev);
+      if (dev.starting) {
+        dev.starting = false;
+        this.announcer?.link(dev, false, 0);
+      }
       dev.upChanged();
     } else {
       dev.flags &= ~IFF_UP;
+      this.announcer?.link(dev, false, IFF_UP | also);
       this.filter?.forget(dev);
       this.addresses.down(dev);
       this.ip4.neighbours.flush(dev, 'everything');
@@ -252,7 +263,6 @@ export class NetNamespace {
     dev.master?.carrierChanged();
     this.routes.changed();
     this.taps.deviceState(dev, up);
-    this.announcer?.link(dev, false, IFF_UP);
   }
 
   /** The carrier or another property of the link changed by itself. */
@@ -264,14 +274,15 @@ export class NetNamespace {
       }
       this.addresses.carrier(dev);
     }
+    if (dev.up) this.announcer?.settled(dev);
+    else this.announcer?.link(dev, false, 0);
     dev.master?.carrierChanged();
-    this.announcer?.link(dev, false, 0);
   }
-  /** Somebody set its address, MTU, alias or the like. */
-  deviceEdited(dev: NetDevice): void {
+  /** Somebody set its address, MTU or the like. */
+  deviceEdited(dev: NetDevice, what: 'address' | 'size'): void {
     dev.master?.portChanged(dev);
     this.routes.changed();
-    this.announcer?.link(dev, false, 0);
+    this.announcer?.link(dev, false, 0, what === 'address' ? 'both' : 'device');
   }
   neighbourChanged(n: Neighbour, gone: boolean): void {
     this.announcer?.neighbour(n, gone);

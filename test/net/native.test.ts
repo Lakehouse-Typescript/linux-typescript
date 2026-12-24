@@ -40,7 +40,12 @@ async function compare(script: string, args: string[], record: string | null): P
 
 const skip = remoteHelper() === null;
 suite('as on Linux', { skip, concurrency: 2 }, () => {
-  for (const script of ['tcp_states', 'tcp_ports', 'udp_sockets', 'udp_lite', 'unix_sockets', 'descriptors', 'netlink_dumps', 'netfilter', 'icmp_errors', 'ip_packets', 'router_news', 'own_addresses', 'group_sources', 'tcp_segments']) {
+  // The slow ones first, so that they do not end alone.
+  const scripts = [
+    'tcp_segments', 'link_news', 'ip_packets', 'netfilter', 'tcp_states', 'own_addresses', 'icmp_errors', 'tcp_ports',
+    'udp_sockets', 'netlink_dumps', 'unix_sockets', 'descriptors', 'udp_lite', 'router_news', 'group_sources',
+  ];
+  for (const script of scripts) {
     test(script, () => compare(script, [], script));
   }
   test('random calls', () => compare('random_calls', ['1', '60', '40'], 'random_calls'));

@@ -98,7 +98,9 @@ export abstract class NetDevice {
   alias = '';
   group = 0;
   master: Master | null = null;
-  /** Device below (vlan, macvlan) or the other end (veth), for IFLA_LINK. */
+  /** It was just switched on, and the link comes up in a moment. */
+  starting = false;
+  /** How many want to see every frame. */
   promiscuity = 0;
   /** IFF_PROMISC when the administrator asked for it. */
   wantsPromiscuous = 0;
@@ -167,7 +169,7 @@ export abstract class NetDevice {
   get shownFlags(): number {
     // What sockets and bridges asked for stays hidden.
     const f = (this.flags & ~IFF_PROMISC) | this.wantsPromiscuous;
-    return this.running ? f | IFF_RUNNING | IFF_LOWER_UP : f;
+    return this.running ? f | IFF_LOWER_UP | (this.starting ? 0 : IFF_RUNNING) : f;
   }
   /** Interface index that IFLA_LINK reports, and its namespace when it is another one. */
   get link(): { index: number; ns: NetNamespace } | null {
@@ -219,7 +221,7 @@ export abstract class NetDevice {
   protected lowerMtu(mtu: number): void {
     if (this.mtu <= mtu) return;
     this.setMtu(mtu);
-    this.ns.deviceEdited(this);
+    this.ns.deviceEdited(this, 'size');
   }
   /** Last words before the device disappears. */
   removed(): void {}

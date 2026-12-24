@@ -92,12 +92,17 @@ class RouteAnnouncer implements Announcer {
     if (r) this.hub.publishReply(NETLINK_ROUTE, group, r);
   }
 
-  link(dev: NetDevice, gone: boolean, changed: number): void {
+  link(...[dev, gone, changed, views = 'both']: Parameters<Announcer['link']>): void {
     const fresh = !gone && changed === 0xffffffff;
     if (fresh || gone) this.tell(M.GROUP_IPV4_NETCONF, () => netconfMessage(dev, AF_INET, gone));
     if (fresh || gone) this.tell(M.GROUP_IPV6_NETCONF, () => netconfMessage(dev, AF_INET6, gone));
-    this.tell(M.GROUP_LINK, () => linkMessage(dev, { gone, changed }));
-    if (dev.master instanceof Bridge) this.tell(M.GROUP_LINK, () => bridgeMessage(dev, 0, gone));
+    if (views !== 'port') this.tell(M.GROUP_LINK, () => linkMessage(dev, { gone, changed }));
+    if (views !== 'device' && dev.master instanceof Bridge) this.tell(M.GROUP_LINK, () => bridgeMessage(dev, 0, gone));
+  }
+  settled(dev: NetDevice): void {
+    if (!dev.up) return;
+    this.link(dev, false, 0, 'port');
+    this.link(dev, false, 0, 'device');
   }
   address(...[dev, a, gone]: Parameters<Announcer['address']>): void {
     this.tell(typeof a.ip === 'number' ? M.GROUP_IPV4_IFADDR : M.GROUP_IPV6_IFADDR, () => addressMessage(dev, a, gone));

@@ -328,7 +328,7 @@ export class PacketSocket extends Socket {
         const w: Wish = { dev, type, mac, count: 1 };
         this.wishes.push(w);
         this.want(w, 1);
-        this.ns.announcer?.link(dev, false, 0);
+        if (type === MR_PROMISC) this.ns.announcer?.link(dev, false, C.IFF_PROMISC, 'device');
       }
       return;
     }
@@ -337,7 +337,7 @@ export class PacketSocket extends Socket {
     if (--w.count > 0) return;
     this.wishes.splice(i, 1);
     this.want(w, -1);
-    this.ns.announcer?.link(w.dev, false, 0);
+    if (type === MR_PROMISC) this.ns.announcer?.link(w.dev, false, C.IFF_PROMISC, 'device');
   }
 
   // ---- options

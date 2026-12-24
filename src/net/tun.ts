@@ -373,7 +373,7 @@ export class TunFile extends OpenFile {
         if (new StructReader(b).at(16).u16() !== dev.type) fail(EINVAL);
         if (b[18]! & 1 || b.subarray(18, 24).every((x) => x === 0)) fail(EADDRNOTAVAIL);
         dev.setAddress(b.slice(18, 24));
-        dev.ns.deviceEdited(dev);
+        dev.ns.deviceEdited(dev, 'address');
         return 0;
       }
       case TUNGETDEVNETNS:

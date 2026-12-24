@@ -1,0 +1,457 @@
+# v2
+MTU 1500                 ok -
+MTU 1450                 ok v2 1002/0
+MTU 1500                 ok v2 1002/0
+group 3                  ok -
+group 3                  ok -
+group 0                  ok -
+queue 77                 ok v2 1002/0
+queue 77                 ok -
+GSO size 30000           ok -
+GSO size 65536           ok -
+link mode 01             ok -
+link mode 00             ok -
+alias x                  ok -
+alias x                  ok -
+broadcast ffffffffff01   ok v2 1002/0
+broadcast ffffffffffff   ok v2 1002/0
+address                  ok v2 1002/0
+same address             ok v2 1002/0
+alias, queue             ok v2 1002/0
+alias, MTU               ok v2 1002/0
+another name             ok -
+without it               ok -
+promiscuous              ok v2 1102/100
+the same                 ok -
+no longer                ok v2 1002/100
+all multicast            ok v2 1202/200
+the same                 ok -
+no longer                ok v2 1002/200
+no ARP                   ok v2 1082/80
+the same                 ok -
+no longer                ok v2 1002/80
+debug                    ok v2 1006/4
+the same                 ok -
+no longer                ok v2 1002/4
+dynamic                  ok v2 9002/8000
+the same                 ok -
+no longer                ok v2 1002/8000
+no multicast             ok v2 2/1000
+multicast                ok v2 1002/1000
+unknown kind             ok -
+with data                ENOTSUP -
+other kind               ok -
+with data                ENOTSUP -
+its kind                 ok -
+without data             ENOTSUP -
+data only                ENOTSUP -
+port data only           ENOTSUP -
+empty port data          ENOTSUP -
+kind of port             ok -
+with data                ENOTSUP -
+unknown kind of port     ok -
+with data                ENOTSUP -
+as ip does it            ENOTSUP -
+impossible cost          ENOTSUP -
+a socket wants multicast
+  -
+  -
+  -
+  -
+a socket wants promiscuous
+  v2 1002/100
+  -
+  -
+  v2 1002/100
+a socket wants all multicast
+  -
+  -
+  -
+  -
+a socket wants unicast
+  -
+  -
+  -
+  -
+# br0
+MTU 1500                 ok -
+MTU 1450                 ok br0 1002/0
+MTU 1500                 ok br0 1002/0
+group 3                  ok -
+group 3                  ok -
+group 0                  ok -
+queue 77                 ok br0 1002/0
+queue 77                 ok -
+GSO size 30000           ok -
+GSO size 65536           ok -
+link mode 01             ok -
+link mode 00             ok -
+alias x                  ok -
+alias x                  ok -
+broadcast ffffffffff01   ok br0 1002/0
+broadcast ffffffffffff   ok br0 1002/0
+address                  ok br0 1002/0
+same address             ok br0 1002/0
+alias, queue             ok br0 1002/0
+alias, MTU               ok br0 1002/0
+another name             ok -
+without it               ok -
+promiscuous              ok br0 1102/100
+the same                 ok -
+no longer                ok br0 1002/100
+all multicast            ok br0 1202/200
+the same                 ok -
+no longer                ok br0 1002/200
+no ARP                   ok br0 1082/80
+the same                 ok -
+no longer                ok br0 1002/80
+debug                    ok br0 1006/4
+the same                 ok -
+no longer                ok br0 1002/4
+dynamic                  ok br0 9002/8000
+the same                 ok -
+no longer                ok br0 1002/8000
+no multicast             ok br0 2/1000
+multicast                ok br0 1002/1000
+unknown kind             ok -
+with data                ENOTSUP -
+other kind               ok -
+with data                ENOTSUP -
+its kind                 ok -
+without data             ok -
+data only                ENOTSUP -
+port data only           ENOTSUP -
+empty port data          ENOTSUP -
+kind of port             ok -
+with data                ENOTSUP -
+unknown kind of port     ok -
+with data                ENOTSUP -
+as ip does it            ENOTSUP -
+impossible cost          ENOTSUP -
+forward delay            ok -
+a socket wants multicast
+  -
+  -
+  -
+  -
+a socket wants promiscuous
+  br0 1002/100
+  -
+  -
+  br0 1002/100
+a socket wants all multicast
+  -
+  -
+  -
+  -
+a socket wants unicast
+  -
+  -
+  -
+  -
+to a bridge              ok v0 1002/0, v0 1002/100, br0 1002/0, v0 as port 1002/0
+again                    ok -
+# v0
+MTU 1500                 ok -
+MTU 1450                 ok v0 1002/0
+MTU 1500                 ok v0 1002/0
+group 3                  ok -
+group 3                  ok -
+group 0                  ok -
+queue 77                 ok v0 1002/0
+queue 77                 ok -
+GSO size 30000           ok -
+GSO size 65536           ok -
+link mode 01             ok -
+link mode 00             ok -
+alias x                  ok -
+alias x                  ok -
+broadcast ffffffffff01   ok v0 1002/0, v0 as port 1002/0
+broadcast ffffffffffff   ok v0 1002/0, v0 as port 1002/0
+address                  ok v0 1002/0, v0 as port 1002/0
+same address             ok v0 1002/0, v0 as port 1002/0
+alias, queue             ok v0 1002/0
+alias, MTU               ok v0 1002/0
+another name             ok -
+without it               ok -
+promiscuous              ok v0 1102/100
+the same                 ok -
+no longer                ok v0 1002/100
+all multicast            ok v0 1202/200
+the same                 ok -
+no longer                ok v0 1002/200
+no ARP                   ok v0 1082/80
+the same                 ok -
+no longer                ok v0 1002/80
+debug                    ok v0 1006/4
+the same                 ok -
+no longer                ok v0 1002/4
+dynamic                  ok v0 9002/8000
+the same                 ok -
+no longer                ok v0 1002/8000
+no multicast             ok v0 2/1000
+multicast                ok v0 1002/1000
+unknown kind             ok -
+with data                ENOTSUP -
+other kind               ok -
+with data                ENOTSUP -
+its kind                 ok -
+without data             ENOTSUP -
+data only                ENOTSUP -
+port data only           ok -
+empty port data          ok -
+kind of port             ok -
+with data                ok -
+unknown kind of port     ok -
+with data                ok -
+as ip does it            ok -
+impossible cost          ERANGE -
+a socket wants multicast
+  -
+  -
+  -
+  -
+a socket wants promiscuous
+  v0 1002/100
+  -
+  -
+  v0 1002/100
+a socket wants all multicast
+  -
+  -
+  -
+  -
+a socket wants unicast
+  -
+  -
+  -
+  -
+# v2
+MTU 1500                 ok v2 11043/0
+MTU 1450                 ok v2 11043/0
+MTU 1500                 ok v2 11043/0
+group 3                  ok v2 11043/0
+group 3                  ok v2 11043/0
+group 0                  ok v2 11043/0
+queue 77                 ok v2 11043/0
+queue 77                 ok -
+GSO size 30000           ok -
+GSO size 65536           ok -
+link mode 01             ok v2 11043/0
+link mode 00             ok v2 11043/0
+alias x                  ok v2 11043/0
+alias x                  ok v2 11043/0
+broadcast ffffffffff01   ok v2 11043/0
+broadcast ffffffffffff   ok v2 11043/0
+address                  ok v2 11043/0
+same address             ok v2 11043/0
+alias, queue             ok v2 11043/0, v2 11043/0
+alias, MTU               ok v2 11043/0, v2 11043/0
+another name             ok v2 11043/0
+without it               ok v2 11043/0
+promiscuous              ok v2 11143/100
+the same                 ok -
+no longer                ok v2 11043/100
+all multicast            ok v2 11243/200
+the same                 ok -
+no longer                ok v2 11043/200
+no ARP                   ok v2 110c3/80
+the same                 ok -
+no longer                ok v2 11043/80
+debug                    ok v2 11047/4
+the same                 ok -
+no longer                ok v2 11043/4
+dynamic                  ok v2 19043/8000
+the same                 ok -
+no longer                ok v2 11043/8000
+no multicast             ok v2 10043/1000
+multicast                ok v2 11043/1000
+unknown kind             ok -
+with data                ENOTSUP -
+other kind               ok -
+with data                ENOTSUP -
+its kind                 ok -
+without data             ENOTSUP -
+data only                ENOTSUP -
+port data only           ENOTSUP -
+empty port data          ENOTSUP -
+kind of port             ok -
+with data                ENOTSUP -
+unknown kind of port     ok -
+with data                ENOTSUP -
+as ip does it            ENOTSUP -
+impossible cost          ENOTSUP -
+a socket wants multicast
+  -
+  -
+  -
+  -
+a socket wants promiscuous
+  v2 11043/100
+  -
+  -
+  v2 11043/100
+a socket wants all multicast
+  -
+  -
+  -
+  -
+a socket wants unicast
+  -
+  -
+  -
+  -
+# br0
+MTU 1500                 ok br0 11043/0
+MTU 1450                 ok br0 11043/0
+MTU 1500                 ok br0 11043/0
+group 3                  ok br0 11043/0
+group 3                  ok br0 11043/0
+group 0                  ok br0 11043/0
+queue 77                 ok br0 11043/0
+queue 77                 ok -
+GSO size 30000           ok -
+GSO size 65536           ok -
+link mode 01             ok br0 11043/0
+link mode 00             ok br0 11043/0
+alias x                  ok br0 11043/0
+alias x                  ok br0 11043/0
+broadcast ffffffffff01   ok br0 11043/0
+broadcast ffffffffffff   ok br0 11043/0
+address                  ok br0 11043/0
+same address             ok br0 11043/0
+alias, queue             ok br0 11043/0, br0 11043/0
+alias, MTU               ok br0 11043/0, br0 11043/0
+another name             ok br0 11043/0
+without it               ok br0 11043/0
+promiscuous              ok br0 11143/100
+the same                 ok -
+no longer                ok br0 11043/100
+all multicast            ok br0 11243/200
+the same                 ok -
+no longer                ok br0 11043/200
+no ARP                   ok br0 110c3/80
+the same                 ok -
+no longer                ok br0 11043/80
+debug                    ok br0 11047/4
+the same                 ok -
+no longer                ok br0 11043/4
+dynamic                  ok br0 19043/8000
+the same                 ok -
+no longer                ok br0 11043/8000
+no multicast             ok br0 10043/1000
+multicast                ok br0 11043/1000
+unknown kind             ok -
+with data                ENOTSUP -
+other kind               ok -
+with data                ENOTSUP -
+its kind                 ok -
+without data             ok br0 11043/0
+data only                ENOTSUP -
+port data only           ENOTSUP -
+empty port data          ENOTSUP -
+kind of port             ok -
+with data                ENOTSUP -
+unknown kind of port     ok -
+with data                ENOTSUP -
+as ip does it            ENOTSUP -
+impossible cost          ENOTSUP -
+forward delay            ok br0 11043/0
+a socket wants multicast
+  -
+  -
+  -
+  -
+a socket wants promiscuous
+  br0 11043/100
+  -
+  -
+  br0 11043/100
+a socket wants all multicast
+  -
+  -
+  -
+  -
+a socket wants unicast
+  -
+  -
+  -
+  -
+# v0
+MTU 1500                 ok v0 11043/0
+MTU 1450                 ok v0 11043/0
+MTU 1500                 ok v0 11043/0
+group 3                  ok v0 as port 11043/0, v0 11043/0
+group 3                  ok v0 as port 11043/0, v0 11043/0
+group 0                  ok v0 as port 11043/0, v0 11043/0
+queue 77                 ok v0 11043/0
+queue 77                 ok -
+GSO size 30000           ok -
+GSO size 65536           ok -
+link mode 01             ok v0 as port 11043/0, v0 11043/0
+link mode 00             ok v0 as port 11043/0, v0 11043/0
+alias x                  ok v0 as port 11043/0, v0 11043/0
+alias x                  ok v0 as port 11043/0, v0 11043/0
+broadcast ffffffffff01   ok v0 11043/0, v0 as port 11043/0
+broadcast ffffffffffff   ok v0 11043/0, v0 as port 11043/0
+address                  ok v0 11043/0, v0 as port 11043/0
+same address             ok v0 11043/0, v0 as port 11043/0
+alias, queue             ok v0 11043/0, v0 as port 11043/0, v0 11043/0
+alias, MTU               ok v0 11043/0, v0 as port 11043/0, v0 11043/0
+another name             ok v0 as port 11043/0, v0 11043/0
+without it               ok v0 as port 11043/0, v0 11043/0
+promiscuous              ok v0 11143/100
+the same                 ok -
+no longer                ok v0 11043/100
+all multicast            ok v0 11243/200
+the same                 ok -
+no longer                ok v0 11043/200
+no ARP                   ok v0 110c3/80, v0 as port 110c3/0
+the same                 ok -
+no longer                ok v0 11043/80, v0 as port 11043/0
+debug                    ok v0 11047/4, v0 as port 11047/0
+the same                 ok -
+no longer                ok v0 11043/4, v0 as port 11043/0
+dynamic                  ok v0 19043/8000, v0 as port 19043/0
+the same                 ok -
+no longer                ok v0 11043/8000, v0 as port 11043/0
+no multicast             ok v0 10043/1000, v0 as port 10043/0
+multicast                ok v0 11043/1000, v0 as port 11043/0
+unknown kind             ok -
+with data                ENOTSUP -
+other kind               ok -
+with data                ENOTSUP -
+its kind                 ok -
+without data             ENOTSUP -
+data only                ENOTSUP -
+port data only           ok v0 as port 11043/0, v0 11043/0
+empty port data          ok v0 as port 11043/0, v0 11043/0
+kind of port             ok -
+with data                ok v0 as port 11043/0, v0 11043/0
+unknown kind of port     ok -
+with data                ok v0 as port 11043/0, v0 11043/0
+as ip does it            ok v0 as port 11043/0, v0 11043/0
+impossible cost          ERANGE -
+a socket wants multicast
+  -
+  -
+  -
+  -
+a socket wants promiscuous
+  v0 11043/100
+  -
+  -
+  v0 11043/100
+a socket wants all multicast
+  -
+  -
+  -
+  -
+a socket wants unicast
+  -
+  -
+  -
+  -
+# alone
+down, no ARP v3 1082/81, v2 1003/0
+up, ARP v3 11003/81, v3 11043/0, v2 11043/0

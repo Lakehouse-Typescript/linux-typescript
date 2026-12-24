@@ -13,7 +13,7 @@ import type { Answer } from '../socket.ts';
 import { NLM_F_CREATE, NLM_F_ECHO, NLM_F_EXCL, NLM_F_REPLACE } from '../socket.ts';
 import { changePort, kinds } from './kinds.ts';
 import type { Creation } from './kinds.ts';
-import { BRIDGE_VLAN_PVID, BRIDGE_VLAN_UNTAGGED, findDevice, IFLA, INFO_DATA, INFO_KIND, INFO_SLAVE_DATA, INFO_SLAVE_KIND, linkMessage } from './links.ts';
+import { BRIDGE_VLAN_PVID, BRIDGE_VLAN_UNTAGGED, findDevice, IFLA, INFO_DATA, INFO_KIND, INFO_SLAVE_DATA, linkMessage } from './links.ts';
 import { namespaceById } from './message.ts';
 import type { Handler, Query } from './message.ts';
 
@@ -80,6 +80,7 @@ export function setFlags(dev: NetDevice, flags: number, change: number): void {
   if (flags === 0 && change === 0) return;
   const mask = (change === 0 ? 0xffffffff : change) & SETTABLE;
   const before = dev.flags;
+  const shown = dev.shownFlags;
   // Promiscuous mode is counted, because sockets ask for it as well.
   if (mask & IFF_PROMISC && ((flags ^ dev.wantsPromiscuous) & IFF_PROMISC) !== 0) {
     dev.wantsPromiscuous = flags & IFF_PROMISC;
@@ -88,25 +89,28 @@ export function setFlags(dev: NetDevice, flags: number, change: number): void {
   if (mask & IFF_ALLMULTI && ((flags ^ before) & IFF_ALLMULTI) !== 0) dev.allMulti += flags & IFF_ALLMULTI ? 1 : -1;
   const plain = mask & ~(IFF_UP | IFF_PROMISC);
   dev.flags = (dev.flags & ~plain) | (flags & plain);
+  const changed = (dev.shownFlags ^ shown) & SETTABLE;
+  if (mask & IFF_UP && ((flags ^ before) & IFF_UP) !== 0) dev.ns.setUp(dev, (flags & IFF_UP) !== 0, changed);
+  else if (changed) {
+    // The bridge does not care who listens.
+    const quiet = !dev.up || (changed & ~(IFF_PROMISC | IFF_ALLMULTI)) === 0;
+    dev.ns.announcer?.link(dev, false, changed, quiet ? 'device' : 'both');
+  }
   if ((dev.flags ^ before) & IFF_NOARP) {
     dev.ns.ip4.neighbours.flush(dev, 'all');
     dev.ns.ip6.neighbours.flush(dev, 'all');
   }
-  if (mask & IFF_UP) dev.ns.setUp(dev, (flags & IFF_UP) !== 0);
 }
 
 export function setMaster(dev: NetDevice, index: number): void {
   if (index === (dev.master?.index ?? 0)) return;
   // The old master lets go first, whatever happens then.
-  const old = dev.master;
-  old?.removePort(dev);
-  if (old) dev.ns.announcer?.link(old, false, 0);
+  dev.master?.removePort(dev);
   if (index === 0) return;
   const to = dev.ns.devices.get(index) ?? refuse(EINVAL);
   if (!(to instanceof Bridge)) refuse(EOPNOTSUPP);
   if (dev instanceof Bridge) refuse(ELOOP, 'Can not enslave a bridge to a bridge');
   (to as Bridge).addPort(dev);
-  dev.ns.announcer?.link(to, false, 0);
 }
 
 function setFamilySettings(dev: NetDevice, a: Attributes): void {
@@ -130,7 +134,17 @@ const DEVCONF4: Partial<Record<keyof DeviceConf4, number>> = {
 
 // ---- changing
 
-const summary = (d: NetDevice): string => [d.mtu, d.address, d.queueLength, d.group, d.alias, d.broadcast, d.linkMode].join('|');
+/** What is only news while the device is up, even if nothing changes. */
+const QUIET = [IFLA.IFALIAS, IFLA.GROUP, IFLA.LINKMODE];
+
+/** Set the plain properties of a device that others know already. */
+function edit(dev: NetDevice, a: Attributes): void {
+  const { mtu, queueLength } = dev;
+  configure(dev, a);
+  if (dev.mtu !== mtu || (dev.up && a.has(IFLA.MTU))) dev.ns.deviceEdited(dev, 'size');
+  for (const type of [IFLA.ADDRESS, IFLA.BROADCAST]) if (a.has(type)) dev.ns.deviceEdited(dev, 'address');
+  if (dev.queueLength !== queueLength) dev.ns.deviceEdited(dev, 'size');
+}
 
 function change(q: Query, dev: NetDevice): void {
   const a = q.attributes;
@@ -140,9 +154,7 @@ function change(q: Query, dev: NetDevice): void {
     if (dev.immovable) refuse(EINVAL, 'The interface netns is immutable');
     dev.ns.moveDevice(dev, ns, name || null);
   }
-  const before = summary(dev);
-  configure(dev, a);
-  if (summary(dev) !== before) dev.ns.deviceEdited(dev);
+  edit(dev, a);
   if (name !== '' && name !== dev.name) dev.ns.rename(dev, name);
   const master = a.get(IFLA.MASTER);
   if (master) setMaster(dev, master.u32);
@@ -150,30 +162,24 @@ function change(q: Query, dev: NetDevice): void {
   const families = a.get(IFLA.AF_SPEC);
   if (families) setFamilySettings(dev, families.nested);
   const info = a.get(IFLA.LINKINFO)?.nested;
-  if (info) changeKind(dev, info);
+  const kindChanged = info !== undefined && changeKind(dev, info);
+  if (kindChanged || QUIET.some((type) => a.has(type))) dev.ns.announcer?.settled(dev);
   if (a.has(IFLA.NUM_VF) || a.has(22)) refuse(EOPNOTSUPP);
 }
 
-function changeKind(dev: NetDevice, info: Attributes): void {
-  const kind = info.get(INFO_KIND)?.text;
+/** Names alone change nothing, and `ip` calls the kind of a port "bridge_slave": what counts is the master it has. */
+function changeKind(dev: NetDevice, info: Attributes): boolean {
   const data = info.get(INFO_DATA)?.nested;
-  if (kind !== undefined) {
-    if (kind !== dev.kind) refuse(EOPNOTSUPP);
-    if (data) {
-      const apply = kinds.get(kind)?.change ?? refuse(EOPNOTSUPP);
-      apply(dev, data);
-      dev.ns.announcer?.link(dev, false, 0);
-    }
-  }
   const portData = info.get(INFO_SLAVE_DATA)?.nested;
-  const portKind = info.get(INFO_SLAVE_KIND)?.text;
-  if (portKind === undefined && !portData) return;
-  const port = dev.master instanceof Bridge && portKind === 'bridge' ? dev.master.ports.get(dev) : undefined;
-  if (!port) refuse(EOPNOTSUPP);
   if (portData) {
-    changePort(port, portData);
-    dev.ns.announcer?.link(dev, false, 0);
+    const port = dev.master instanceof Bridge ? dev.master.ports.get(dev) : undefined;
+    changePort(port ?? refuse(EOPNOTSUPP), portData);
   }
+  if (data) {
+    const apply = info.get(INFO_KIND)?.text === dev.kind ? kinds.get(dev.kind)?.change : undefined;
+    (apply ?? refuse(EOPNOTSUPP))(dev, data);
+  }
+  return data !== undefined || portData !== undefined;
 }
 
 // ---- creating
@@ -370,6 +376,6 @@ export const linkProperty = (remove: boolean): Handler => ({
         dev.altNames.push(name);
       }
     }
-    q.ns.announcer?.link(dev, false, 0);
+    q.ns.announcer?.settled(dev);
   },
 });

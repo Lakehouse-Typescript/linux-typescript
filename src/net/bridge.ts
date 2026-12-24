@@ -88,8 +88,8 @@ export class Bridge extends NetDevice implements Master {
   readonly vlans = new Map<number, VlanEntry>();
   private macChosen = false;
   private mtuChosen = false;
-  /** A bridge claims to have a carrier until its first port shows how things really are. */
-  private hadPorts = false;
+  /** A bridge claims to have a carrier until its first port, or an address of its own, makes it look how things really are. */
+  private settled = false;
 
   constructor(ns: NetNamespace, name: string) {
     super(ns, name);
@@ -104,13 +104,13 @@ export class Bridge extends NetDevice implements Master {
     return true;
   }
   override get carrier(): boolean {
-    if (!this.hadPorts) return true;
+    if (!this.settled) return true;
     for (const p of this.ports.values()) if (p.state === PORT_FORWARDING) return true;
     return false;
   }
   override get operState(): number {
     if (!this.running) return OPER_DOWN;
-    return this.hadPorts ? OPER_UP : OPER_UNKNOWN;
+    return this.settled ? OPER_UP : OPER_UNKNOWN;
   }
   /** Ports do the work of cutting big segments, if they have to. */
   override get offloads(): boolean {
@@ -136,18 +136,24 @@ export class Bridge extends NetDevice implements Master {
     dev.allMulti++;
     this.learnFixed(dev.address, port);
     this.adjust();
-    const had = this.hadPorts && this.carrier;
-    const first = !this.hadPorts;
-    this.hadPorts = true;
+    const had = this.settled && this.carrier;
+    const first = !this.settled;
+    this.settled = true;
+    const news = this.ns.announcer;
+    news?.link(dev, false, 0, 'device');
+    news?.link(dev, false, IFF_PROMISC, 'device');
+    news?.link(this, false, 0);
     this.updateState(port);
-    this.ns.announcer?.link(dev, false, IFF_PROMISC);
+    news?.link(dev, false, 0, 'port');
     if (first || this.carrier !== had) this.linkChanged();
   }
   removePort(dev: NetDevice): void {
     const port = this.ports.get(dev);
     if (!port) return;
     const had = this.carrier;
-    this.ns.announcer?.leaving(dev);
+    const news = this.ns.announcer;
+    news?.link(dev, false, IFF_PROMISC);
+    news?.leaving(dev);
     this.ports.delete(dev);
     dev.master = null;
     dev.intercept = null;
@@ -155,7 +161,8 @@ export class Bridge extends NetDevice implements Master {
     dev.allMulti--;
     for (const e of [...this.fdb.values()]) if (e.port === port) this.drop(e);
     this.adjust();
-    this.ns.announcer?.link(dev, false, IFF_PROMISC);
+    news?.link(dev, false, 0);
+    news?.link(this, false, 0);
     if (this.carrier !== had) this.linkChanged();
   }
   private updateState(port: BridgePort): void {
@@ -192,11 +199,14 @@ export class Bridge extends NetDevice implements Master {
     this.adjust();
   }
   override setAddress(mac: Uint8Array): void {
+    const had = this.carrier;
+    if (fromBytes(mac) !== fromBytes(this.address)) this.settled = true;
     const old = this.macChosen ? this.fdb.get(this.key(macKey(this.address), 0)) : undefined;
     if (old) this.drop(old);
     super.setAddress(mac);
     this.macChosen = true;
     if (this.index !== 0) this.learnFixed(mac, null);
+    if (this.carrier !== had) this.linkChanged();
   }
   override attach(): void {
     if (this.macChosen) this.learnFixed(this.address, null);

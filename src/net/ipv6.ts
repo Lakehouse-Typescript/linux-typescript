@@ -301,6 +301,11 @@ export class Ipv6 {
     p.src = path.src;
     p.dst = path.dst;
     p.proto = o.protocol;
+    if (o.protocol === IPPROTO_HOPOPTS) {
+      // Reports of groups bring this header themselves. Filters want to know what comes after it.
+      const last = skipExtensions(b, at, p.end);
+      if (last.protocol >= 0) [p.proto, p.transport] = [last.protocol, last.at];
+    }
     p.ttl = o.ttl;
     p.tos = o.tos;
     if (o.noLoop) p.looped = true;

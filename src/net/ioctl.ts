@@ -147,7 +147,7 @@ function general(task: TaskContext, ns: NetNamespace, request: number, arg: numb
     case SIOCGIFMTU: mem.writeU32(at, dev.mtu); break;
     case SIOCSIFMTU:
       dev.setMtu(mem.readI32(at));
-      dev.ns.deviceEdited(dev);
+      dev.ns.deviceEdited(dev, 'size');
       break;
     case SIOCSIFNAME: ns.rename(dev, readName(task, at)); break;
     case SIOCGIFHWADDR: {
@@ -160,12 +160,12 @@ function general(task: TaskContext, ns: NetNamespace, request: number, arg: numb
     case SIOCSIFHWADDR:
       if (mem.readU16(at) !== dev.type) fail(EINVAL);
       setHardwareAddress(dev, mem.read(at + 2, 14).slice());
-      dev.ns.deviceEdited(dev);
+      dev.ns.deviceEdited(dev, 'address');
       break;
     case SIOCSIFHWBROADCAST:
       if (mem.readU16(at) !== dev.type) fail(EINVAL);
       dev.broadcast = mem.read(at + 2, dev.address.length).slice();
-      dev.ns.deviceEdited(dev);
+      dev.ns.deviceEdited(dev, 'address');
       break;
     case SIOCGIFSLAVE: return fail(EINVAL);
     case SIOCGIFINDEX: mem.writeU32(at, dev.index); break;
@@ -174,7 +174,7 @@ function general(task: TaskContext, ns: NetNamespace, request: number, arg: numb
       const n = mem.readI32(at);
       if (n < 0) fail(EINVAL);
       dev.queueLength = n;
-      dev.ns.deviceEdited(dev);
+      dev.ns.deviceEdited(dev, 'size');
       break;
     }
     case SIOCGIFMAP: mem.zero(at, 24); break;
