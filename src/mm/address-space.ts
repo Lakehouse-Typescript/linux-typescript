@@ -20,13 +20,15 @@ import {
 import type { Access } from '../cpu/layout.ts';
 import type { Cpu } from '../cpu/types.ts';
 import type { PageCache } from '../fs/pagecache.ts';
-import { EACCES, EFAULT, EINVAL, ENAMETOOLONG, ENOMEM, EPERM, Errno, fail } from '../kernel/errno.ts';
+import { EACCES, EBUSY, EEXIST, EFAULT, EHWPOISON, EINVAL, ENAMETOOLONG, ENOMEM, EPERM, Errno, fail } from '../kernel/errno.ts';
 import type { UserMemory } from '../kernel/iobuf.ts';
 import { fromBytes } from '../lib/bytes.ts';
 import { getI64, getU64, setU64 } from '../lib/struct.ts';
-import { GuardPages } from './guard.ts';
+import { PageSet } from './page-set.ts';
 import type { PhysMem } from './phys.ts';
 import { PROT_EXEC, PROT_READ, PROT_WRITE, Vma } from './vma.ts';
+import { FAULT_IS_WRITE, FAULT_MINOR, FAULT_WRITE_PROTECTED, PageNeeded, WATCH_MINOR, WATCH_MISSING, WATCH_WRITES } from './watch.ts';
+import type { LateStore, PageWatcher, WatchedChange, WatchedFault } from './watch.ts';
 
 /** The page stays, but the program may not touch it (PROT_NONE). PTE_PRESENT is clear then. */
 const PTE_HIDDEN = PTE_SOFT0;
@@ -44,6 +46,10 @@ export const SEGV_ACCERR = 2;
 export const BUS_ADRERR = 2;
 /** The machine is out of memory and this program has to go. */
 export const FAULT_OOM = -1;
+/** A watcher in user space has to do something first. `waitsFor` tells more. */
+export const FAULT_WATCHED = -2;
+/** Not an address: the bytes are stored when the system call is over. */
+const LATER = -3;
 
 /** Untouched pages between a growing stack and the mapping below it. */
 const STACK_GUARD = 256 * PAGE_SIZE;
@@ -63,6 +69,12 @@ export interface Machine {
   /** Whether `pages` more may be promised. */
   mayCommit(pages: number, space: AddressSpace): boolean;
   realtime(): bigint;
+  /**
+   * Set while a system call runs that can wait for pages from user space. What
+   * it stores into such pages is collected in `late`, or refused with
+   * PageNeeded when that is null.
+   */
+  readonly patience: { readonly late: LateStore[] | null } | null;
 }
 
 export interface MapRequest {
@@ -91,7 +103,13 @@ export class AddressSpace implements UserMemory {
   /** Sorted by address, never overlapping. */
   vmas: Vma[] = [];
   private lastHit: Vma | null = null;
-  guards: GuardPages | null = null;
+  /** Pages that madvise(MADV_GUARD_INSTALL) made off limits, whatever the mapping allows. */
+  guards: PageSet | null = null;
+  /** Pages that a watcher declared broken, and those it write protected. */
+  private poisoned: PageSet | null = null;
+  private writeProtected: PageSet | null = null;
+  /** What watchers have to hear about. The running system call takes it from here. */
+  changes: WatchedChange[] = [];
   /** Physical address of the top page table. */
   readonly root: number;
   private tables = 1;
@@ -140,6 +158,7 @@ export class AddressSpace implements UserMemory {
   /** Details of the last refused fault. */
   faultSignal = 0;
   faultCode = 0;
+  waitsFor: WatchedFault | null = null;
 
   constructor(machine: Machine) {
     this.machine = machine;
@@ -451,11 +470,25 @@ export class AddressSpace implements UserMemory {
     if (list.some((v) => v.sealed)) fail(EPERM);
     for (const v of list) {
       this.release(v.start, v.end);
-      this.guards?.take(v.start, v.end);
+      this.forgetMarks(v.start, v.end);
+      if (v.watcher?.hearsUnmaps) this.noteUnmap(v.watcher, v.start, v.end);
       this.remove(v);
     }
     const i = this.position(start);
     this.freeTables(i > 0 ? this.vmas[i - 1]!.end : 0, i < this.vmas.length ? this.vmas[i]!.start : TASK_SIZE);
+  }
+
+  private forgetMarks(start: number, end: number): void {
+    this.guards?.take(start, end);
+    this.poisoned?.take(start, end);
+    this.writeProtected?.take(start, end);
+  }
+  /** Neighbours with the same watcher are one piece for it. */
+  private noteUnmap(watcher: PageWatcher, start: number, end: number): void {
+    const last = this.changes.at(-1);
+    if (last?.kind === 'unmap' && last.watcher === watcher && last.end === start) this.changes.pop();
+    else return void this.changes.push({ kind: 'unmap', watcher, start, end });
+    this.changes.push({ ...last, end });
   }
 
   /** Hardware permissions for a protection, without the right to write. */
@@ -491,10 +524,10 @@ export class AddressSpace implements UserMemory {
       if (v.prot === prot) continue;
       this.modify(v, () => (v.prot = prot));
       const ownWrite = !v.shared && (prot & PROT_WRITE) !== 0;
-      this.eachEntry(v.start, v.end, (i, _va, e) => {
+      this.eachEntry(v.start, v.end, (i, va, e) => {
         let next = (e & ~(PTE_PRESENT | PTE_READ | PTE_WRITE | PTE_EXEC | PTE_HIDDEN)) | base;
         // Spare a fault for pages that only this program has.
-        if (ownWrite && !(e & (PTE_FILE | PTE_SHMEM | PTE_ZERO)) && this.phys.uses[e >>> PAGE_SHIFT] === 1) next |= PTE_WRITE;
+        if (ownWrite && !(e & (PTE_FILE | PTE_SHMEM | PTE_ZERO)) && this.phys.uses[e >>> PAGE_SHIFT] === 1 && !this.writeProtected?.has(va)) next |= PTE_WRITE;
         u32[i] = next;
       });
       this.flush(v.start, v.end);
@@ -554,17 +587,25 @@ export class AddressSpace implements UserMemory {
     const moved = source!.slice(old, old + oldLength);
     moved.start = at;
     moved.end = at + newLength;
+    const { watcher } = moved;
+    if (watcher && !watcher.hearsMoves) {
+      moved.watcher = null;
+      moved.watched = 0;
+      this.writeProtected?.take(old, old + oldLength);
+    }
     this.insert(moved);
     const u32 = this.phys.u32;
     this.eachEntry(old, old + oldLength, (i, va, e) => {
       u32[i] = 0;
       u32[this.makeEntry(at + (va - old))] = e;
     });
-    this.guards?.move(old, at, oldLength);
+    for (const set of [this.guards, this.poisoned, this.writeProtected]) set?.move(old, at, oldLength);
+    if (watcher?.hearsMoves) this.changes.push({ kind: 'move', watcher, from: old, to: at, length: oldLength });
     this.flush(old, old + oldLength);
     if (keepOld) {
       if (source!.locked) this.modify(source!, (s) => (s.locked = false));
     } else {
+      if (watcher?.hearsUnmaps) this.noteUnmap(watcher, old, old + oldLength);
       this.remove(source!);
     }
     this.join(at, at + newLength);
@@ -574,7 +615,13 @@ export class AddressSpace implements UserMemory {
 
   /** Forget the content of private pages, and the view of shared ones (MADV_DONTNEED). */
   discard(start: number, end: number): void {
-    for (const v of this.overlapping(start, end)) this.release(Math.max(v.start, start), Math.min(v.end, end));
+    for (const v of this.overlapping(start, end)) {
+      const from = Math.max(v.start, start);
+      const to = Math.min(v.end, end);
+      this.release(from, to);
+      this.poisoned?.take(from, to);
+      if (v.pages === null) this.writeProtected?.take(from, to);
+    }
   }
 
   /** Throw away up to `most` pages of a droppable mapping. Returns how many went. */
@@ -592,7 +639,8 @@ export class AddressSpace implements UserMemory {
   /** madvise(MADV_GUARD_INSTALL): the content goes, and every access is an error. */
   guard(start: number, end: number): void {
     this.release(start, end);
-    (this.guards ??= new GuardPages()).add(start, end);
+    this.forgetMarks(start, end);
+    (this.guards ??= new PageSet()).add(start, end);
   }
   unguard(start: number, end: number): void {
     this.guards?.take(start, end);
@@ -610,8 +658,9 @@ export class AddressSpace implements UserMemory {
         const i = this.entry(va);
         if (i >= 0 && (this.phys.u32[i]! & need) === need) continue;
         if (!this.fault(va, access)) {
-          if (strict) fail(this.faultSignal === FAULT_OOM ? ENOMEM : EFAULT);
-          break;
+          if (!strict) break;
+          if (this.faultSignal === FAULT_WATCHED && this.waitsFor!.watcher.servesKernel) throw new PageNeeded(this.waitsFor!);
+          fail(this.faultSignal === FAULT_OOM ? ENOMEM : this.poisoned?.has(va) ? EHWPOISON : EFAULT);
         }
       }
     }
@@ -641,6 +690,150 @@ export class AddressSpace implements UserMemory {
     };
   }
 
+  /** What else /proc/PID/pagemap shows: a page of zeros that everybody shares, guards, and what a watcher did. */
+  marks(va: number): { zero: boolean; guarded: boolean; poisoned: boolean; writeProtected: boolean } {
+    const i = this.entry(va);
+    const zero = i >= 0 && (this.phys.u32[i]! & PTE_ZERO) !== 0;
+    const [guarded, poisoned, writeProtected] = [this.guards, this.poisoned, this.writeProtected].map((set) => set?.has(va) ?? false) as [boolean, boolean, boolean];
+    return { zero, guarded, poisoned, writeProtected };
+  }
+
+  // -------------------------------------------------------------------------
+  // Watchers in user space, see userfaultfd(2)
+  // -------------------------------------------------------------------------
+
+  /** Report faults of the kinds in `mode` to `watcher` from now on. Mappings that do so already stay as they are. */
+  watch(start: number, end: number, watcher: PageWatcher, mode: number): void {
+    for (const v of this.overlapping(start, end)) {
+      if (v.watcher === watcher && (v.watched & mode) === mode) continue;
+      for (const part of this.carve(Math.max(start, v.start), Math.min(end, v.end))) {
+        part.watcher = watcher;
+        part.watched = mode;
+        if (!(mode & WATCH_WRITES)) this.writeProtected?.take(part.start, part.end);
+      }
+    }
+    this.join(start, end);
+  }
+  unwatch(start: number, end: number, watcher: PageWatcher): void {
+    if (!this.overlapping(start, end).some((v) => v.watcher === watcher)) return;
+    for (const v of this.carve(start, end)) {
+      if (v.watcher !== watcher) continue;
+      v.watcher = null;
+      v.watched = 0;
+      this.writeProtected?.take(v.start, v.end);
+    }
+    this.join(start, end);
+  }
+
+  /** What to tell the watcher of a mapping about an access (FAULT_…), or -1 when it is none of its business. */
+  private watchedFault(vma: Vma, page: number, write: boolean): number {
+    const mode = vma.watched;
+    const i = this.entry(page);
+    if (i < 0 || this.phys.u32[i] === 0) {
+      const cache = vma.pages;
+      const index = vma.objectPage(page);
+      if (cache && index * PAGE_SIZE >= cache.inode.size) return -1;
+      const known = cache?.peek(index) !== undefined;
+      if (mode & WATCH_MISSING && !known) return write ? FAULT_IS_WRITE : 0;
+      if (mode & WATCH_MINOR && known) return FAULT_MINOR | (write ? FAULT_IS_WRITE : 0);
+    }
+    if (!write || !(mode & WATCH_WRITES) || !this.writeProtected?.has(page)) return -1;
+    if (!vma.watcher!.liftsAlone) return FAULT_WRITE_PROTECTED | FAULT_IS_WRITE;
+    this.writeProtected.delete(page);
+    return -1;
+  }
+
+  /** Whether an entry or a mark stands in the way of a new page. */
+  private occupied(page: number, marksToo: boolean): boolean {
+    const i = this.entry(page);
+    if (i >= 0 && this.phys.u32[i] !== 0) return true;
+    return marksToo && [this.guards, this.poisoned, this.writeProtected].some((set) => set?.has(page));
+  }
+  /** Entry bits of a page that a watcher puts in place. */
+  private placed(vma: Vma, page: number, writable: boolean, protect: boolean): number {
+    this.forgetMarks(page, page + PAGE_SIZE);
+    if (protect) (this.writeProtected ??= new PageSet()).add(page);
+    return AddressSpace.readable(vma.prot) | PTE_ACCESSED | (writable && !protect && vma.prot & PROT_WRITE ? PTE_WRITE : 0);
+  }
+
+  /** Give the program a page with this content, or with zeros. */
+  provide(vma: Vma, page: number, content: Uint8Array | null, protect: boolean): void {
+    const { phys } = this;
+    const cache = vma.shared ? vma.pages : null;
+    if (cache) {
+      const index = vma.objectPage(page);
+      if (index * PAGE_SIZE >= cache.inode.size) fail(EFAULT);
+      if (cache.peek(index) !== undefined || this.occupied(page, content === null)) fail(EEXIST);
+      cache.inode.prepareWrite(index * PAGE_SIZE, PAGE_SIZE);
+      const frame = cache.fresh(index);
+      if (content) phys.u8.set(content, frame * PAGE_SIZE);
+      phys.get(frame);
+      this.fill(this.makeEntry(page), page, frame, this.placed(vma, page, true, protect) | PTE_SHMEM | PTE_DIRTY);
+      return;
+    }
+    if (this.occupied(page, content === null)) fail(EEXIST);
+    if (!content) {
+      this.setEntry(this.makeEntry(page), page, ((this.machine.zeroFrame << PAGE_SHIFT) | this.placed(vma, page, false, protect) | PTE_ZERO) >>> 0);
+      return;
+    }
+    const frame = phys.alloc(false);
+    phys.u8.set(content, frame * PAGE_SIZE);
+    this.fill(this.makeEntry(page), page, frame, this.placed(vma, page, true, protect) | PTE_DIRTY);
+  }
+
+  /** Let the program see a page that the object has already. */
+  reveal(vma: Vma, page: number, protect: boolean): void {
+    const cache = vma.pages!;
+    const frame = cache.peek(vma.objectPage(page));
+    if (frame === undefined) return fail(EFAULT);
+    if (this.occupied(page, false)) fail(EEXIST);
+    this.phys.get(frame);
+    this.fill(this.makeEntry(page), page, frame, this.placed(vma, page, vma.shared, protect) | PTE_SHMEM);
+  }
+
+  /** Every access to the page is an error from now on. */
+  poison(page: number): void {
+    if (this.occupied(page, true)) fail(EEXIST);
+    (this.poisoned ??= new PageSet()).add(page);
+  }
+
+  /** Take a page away from one private mapping and give it to another. False when there is none at `from`. */
+  transplant(from: number, vma: Vma, page: number): boolean {
+    if (this.occupied(page, false)) fail(EEXIST);
+    if (this.occupied(page, true)) fail(EBUSY);
+    const i = this.entry(from);
+    const e = i < 0 ? 0 : this.phys.u32[i]!;
+    if (e === 0) return false;
+    // A page that a fork made read-only may still have other users. The next store sorts that out.
+    const own = !(e & (PTE_FILE | PTE_SHMEM)) && this.phys.uses[e >>> PAGE_SHIFT] === 1 && ((e & PTE_WRITE) !== 0 || this.writeProtected?.has(from));
+    if (!(e & PTE_ZERO) && !own) fail(EBUSY);
+    this.setEntry(i, from, 0);
+    this.forgetMarks(from, from + PAGE_SIZE);
+    this.setEntry(this.makeEntry(page), page, e);
+    return true;
+  }
+
+  /** Report the next store to these pages. Untouched private memory is left out unless `untouchedToo`. */
+  protectWrites(start: number, end: number, untouchedToo: boolean): void {
+    const set = (this.writeProtected ??= new PageSet());
+    for (const v of this.overlapping(start, end)) {
+      const from = Math.max(v.start, start);
+      const to = Math.min(v.end, end);
+      if (untouchedToo || v.pages) {
+        set.add(from, to);
+        for (const others of [this.guards, this.poisoned]) for (const va of others?.addresses(from, to) ?? []) set.delete(va);
+      }
+      this.eachEntry(from, to, (i, va, e) => {
+        set.add(va);
+        this.phys.u32[i] = (e & ~PTE_WRITE) >>> 0;
+      });
+    }
+    this.flush(start, end);
+  }
+  permitWrites(start: number, end: number): void {
+    this.writeProtected?.take(start, end);
+  }
+
   // -------------------------------------------------------------------------
   // Page faults
   // -------------------------------------------------------------------------
@@ -653,6 +846,15 @@ export class AddressSpace implements UserMemory {
     const need = access === ACCESS_WRITE ? PROT_WRITE : access === ACCESS_EXEC ? PROT_EXEC : PROT_READ | PROT_WRITE;
     if ((vma.prot & need) === 0) return this.refuse(SIGSEGV, SEGV_ACCERR);
     if (this.guards?.has(va)) return this.refuse(SIGSEGV, SEGV_MAPERR);
+    if (this.poisoned?.has(va)) return this.refuse(SIGBUS, BUS_ADRERR);
+    if (vma.watcher) {
+      const flags = this.watchedFault(vma, pageDown(va), access === ACCESS_WRITE);
+      if (flags >= 0) {
+        if (vma.watcher.onlySignals) return this.refuse(SIGBUS, BUS_ADRERR);
+        this.waitsFor = { watcher: vma.watcher, address: va, flags };
+        return this.refuse(FAULT_WATCHED, 0);
+      }
+    }
     try {
       this.resolve(vma, pageDown(va), access === ACCESS_WRITE);
       this.minorFaults++;
@@ -718,11 +920,11 @@ export class AddressSpace implements UserMemory {
     }
     if (write) this.announceStore(vma, index);
     const kind = cache.permanent ? PTE_SHMEM : PTE_FILE;
-    const direct = write || (vma.shared && cache.permanent && (vma.prot & PROT_WRITE) !== 0);
+    const direct = write || (vma.shared && cache.permanent && (vma.prot & PROT_WRITE) !== 0 && !this.writeProtected?.has(page));
     const frame = cache.load(index);
     phys.get(frame);
     this.fill(i, page, frame, base | kind | (direct ? PTE_WRITE : 0) | (write ? PTE_DIRTY : 0));
-    if (!write) this.mapAround(vma, page, base | kind | (direct ? PTE_WRITE : 0));
+    if (!write && !(vma.watched & (WATCH_WRITES | WATCH_MINOR))) this.mapAround(vma, page, base | kind | (direct ? PTE_WRITE : 0));
   }
 
   private fill(index: number, va: number, frame: number, bits: number): void {
@@ -813,6 +1015,8 @@ export class AddressSpace implements UserMemory {
     for (const f of fields) (child as unknown as Record<string, unknown>)[f] = this[f];
     child.exe = this.exe?.hold() ?? null;
     child.guards = this.guards?.copy() ?? null;
+    child.poisoned = this.poisoned?.copy() ?? null;
+    const watchers = new Map<PageWatcher, PageWatcher | null>();
     let promised = 0;
     for (const v of this.vmas) if (v.accounted && !v.dontFork) promised += v.pageCount;
     if (!this.machine.mayCommit(promised, this)) {
@@ -825,10 +1029,16 @@ export class AddressSpace implements UserMemory {
         if (v.dontFork) continue;
         const copy = v.slice(v.start, v.end, child);
         copy.locked = copy.lockOnFault = false;
+        if (v.watcher) {
+          if (!watchers.has(v.watcher)) watchers.set(v.watcher, v.watcher.forChild(child));
+          copy.watcher = watchers.get(v.watcher)!;
+          if (!copy.watcher) copy.watched = 0;
+        }
         child.vmas.push(copy);
         copy.attach();
         child.account(copy, 1);
-        if (v.wipeOnFork) child.unguard(v.start, v.end);
+        if (v.wipeOnFork) child.forgetMarks(v.start, v.end);
+        if (copy.watcher && !v.wipeOnFork) for (const va of this.writeProtected?.addresses(v.start, v.end) ?? []) (child.writeProtected ??= new PageSet()).add(va);
         if (v.shared || v.wipeOnFork) continue;
         this.eachEntry(v.start, v.end, (i, va, e) => {
           // Pages of files and zeros are found again by a fault.
@@ -847,6 +1057,7 @@ export class AddressSpace implements UserMemory {
     } finally {
       if (this.machine.activeSpace === this) this.machine.cpu.flushAll();
     }
+    for (const [watcher, copy] of watchers) if (copy) this.changes.push({ kind: 'fork', watcher, child: copy });
     return child;
   }
 
@@ -889,8 +1100,8 @@ export class AddressSpace implements UserMemory {
   // The kernel reads and writes the program's memory
   // -------------------------------------------------------------------------
 
-  /** Physical address behind `va`, or -1 when the program itself could not access it that way. */
-  locate(va: number, write: boolean): number {
+  /** Physical address behind `va`, or -1 when the program itself could not access it that way. LATER only for stores. */
+  private locate(va: number, write: boolean, mayWait = true): number {
     const need = write ? PTE_PRESENT | PTE_WRITE : PTE_PRESENT | PTE_READ;
     const mark = write ? PTE_ACCESSED | PTE_DIRTY : PTE_ACCESSED;
     for (let round = 0; round < 3; round++) {
@@ -903,16 +1114,31 @@ export class AddressSpace implements UserMemory {
           return ((e & ~PAGE_MASK) >>> 0) + ((va >>> 0) & PAGE_MASK);
         }
       }
-      if (!this.fault(va, write ? ACCESS_WRITE : ACCESS_READ)) return -1;
+      if (!this.fault(va, write ? ACCESS_WRITE : ACCESS_READ)) return this.faultSignal === FAULT_WATCHED && mayWait ? this.waitForPage(write) : -1;
     }
     return -1;
+  }
+  /** Only system calls can wait for a page from user space. */
+  private waitForPage(write: boolean): number {
+    const { patience } = this.machine;
+    if (!patience || !this.waitsFor!.watcher.servesKernel) return -1;
+    if (write && patience.late) return LATER;
+    throw new PageNeeded(this.waitsFor!);
+  }
+  private storeLater(addr: number, bytes: Uint8Array): void {
+    this.machine.patience!.late!.push({ space: this, addr, bytes });
+  }
+  /** Wait for the pages of a range now, before the call that needs them all has done anything. */
+  expect(addr: number, length: number): void {
+    if (!this.machine.patience) return;
+    for (let va = pageDown(addr); va < addr + length; va += PAGE_SIZE) if (this.locate(va, false) < 0) return;
   }
 
   private at(va: number, size: number, write: boolean): number {
     // Values that straddle two pages go through a buffer instead, see the callers.
     if (((va >>> 0) & PAGE_MASK) + size > PAGE_SIZE) return -2;
     const p = this.locate(va, write);
-    return p < 0 ? fail(EFAULT) : p;
+    return p >= 0 ? p : p === LATER ? -2 : fail(EFAULT);
   }
 
   readSome(addr: number, dst: Uint8Array): number {
@@ -935,8 +1161,9 @@ export class AddressSpace implements UserMemory {
       const va = addr + done;
       const n = Math.min(src.length - done, PAGE_SIZE - ((va >>> 0) & PAGE_MASK));
       const p = this.locate(va, true);
-      if (p < 0) break;
-      u8.set(n === src.length ? src : src.subarray(done, done + n), p);
+      if (p >= 0) u8.set(n === src.length ? src : src.subarray(done, done + n), p);
+      else if (p === LATER) this.storeLater(va, src.slice(done, done + n));
+      else break;
       done += n;
     }
     return done;
@@ -957,8 +1184,9 @@ export class AddressSpace implements UserMemory {
       const va = addr + done;
       const n = Math.min(length - done, PAGE_SIZE - ((va >>> 0) & PAGE_MASK));
       const p = this.locate(va, true);
-      if (p < 0) fail(EFAULT);
-      this.phys.u8.fill(0, p, p + n);
+      if (p >= 0) this.phys.u8.fill(0, p, p + n);
+      else if (p === LATER) this.storeLater(va, new Uint8Array(n));
+      else fail(EFAULT);
       done += n;
     }
   }
@@ -990,7 +1218,9 @@ export class AddressSpace implements UserMemory {
     return p < 0 ? new DataView(this.read(a, 8).buffer).getBigUint64(0, true) : this.phys.view.getBigUint64(p, true);
   }
   writeU8(a: number, v: number): void {
-    this.phys.u8[this.at(a, 1, true)] = v;
+    const p = this.at(a, 1, true);
+    if (p >= 0) this.phys.u8[p] = v;
+    else this.write(a, Uint8Array.of(v));
   }
   writeU16(a: number, v: number): void {
     this.write(a, Uint8Array.of(v, v >>> 8));
@@ -1044,13 +1274,17 @@ export class AddressSpace implements UserMemory {
       const need = write ? PROT_WRITE : PROT_READ;
       let p: number;
       if (vma.prot & need) {
-        p = this.locate(va, write);
+        p = this.locate(va, write, false);
       } else {
         if (write && (vma.shared || !(vma.maxProt & PROT_WRITE))) break;
         // Lift the protection for the length of the copy.
         const prot = vma.prot;
         vma.prot |= need | PROT_READ;
         const page = pageDown(va);
+        if (vma.watcher && this.watchedFault(vma, page, write) >= 0) {
+          vma.prot = prot;
+          break;
+        }
         try {
           this.resolve(vma, page, write);
           const i = this.entry(va);

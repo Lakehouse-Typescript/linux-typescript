@@ -20,6 +20,9 @@ import { READ_IMPLIES_EXEC } from '../exec.ts';
 import { PidFile } from '../pidfd.ts';
 import { mayInspect } from '../ptrace.ts';
 import type { Task } from '../task.ts';
+import type { Userfault } from '../userfaultfd.ts';
+import { settle } from '../wait.ts';
+import type { Blocking, Maybe } from '../wait.ts';
 import { checkFlags } from './common.ts';
 import type { Table } from './common.ts';
 
@@ -319,7 +322,7 @@ const MADV = {
 } as const;
 const KNOWN_ADVICE = new Set<number>(Object.values(MADV));
 
-function madvise(t: Task, space: AddressSpace, addr: number, length: number, advice: number): number {
+function madvise(t: Task, space: AddressSpace, addr: number, length: number, advice: number): Maybe<number> {
   if (!KNOWN_ADVICE.has(advice)) return advice === 100 || advice === 101 ? (t.capable(CAP_SYS_ADMIN) ? fail(EINVAL) : fail(EPERM)) : fail(EINVAL);
   if (addr % PAGE_SIZE !== 0) fail(EINVAL);
   const end = addr + pageUp(length);
@@ -329,13 +332,26 @@ function madvise(t: Task, space: AddressSpace, addr: number, length: number, adv
   // Advice is given to what is mapped. A hole in between is an error, but only at the end.
   let hole = false;
   let at = addr;
-  for (const v of space.overlapping(addr, end)) {
+  const next = (v: Vma): void => {
     if (v.start > at) hole = true;
     const from = Math.max(v.start, addr);
     const to = Math.min(v.end, end);
     adviseOne(t, space, v, from, to, advice);
     at = to;
+  };
+  const list = space.overlapping(addr, end);
+  const removes = advice === MADV.DONTNEED || advice === MADV.DONTNEED_LOCKED || advice === MADV.FREE || advice === MADV.REMOVE;
+  if (removes && list.some((v) => (v.watcher as Userfault | null)?.hearsRemovals)) {
+    return (function* (): Blocking<number> {
+      for (const v of list) {
+        const w = v.watcher as Userfault | null;
+        if (w?.hearsRemovals) yield* w.tellRemoval(t, Math.max(v.start, addr), Math.min(v.end, end));
+        next(v);
+      }
+      return hole || at < end ? -ENOMEM : 0;
+    })();
   }
+  for (const v of list) next(v);
   if (hole || at < end) fail(ENOMEM);
   return 0;
 }
@@ -415,7 +431,7 @@ function adviseOne(t: Task, space: AddressSpace, v: Vma, from: number, to: numbe
   }
 }
 
-function processMadvise(t: Task, pidfd: number, vecs: number, count: number, advice: number, flags: number): number {
+function* processMadvise(t: Task, pidfd: number, vecs: number, count: number, advice: number, flags: number): Blocking<number> {
   if (flags !== 0) fail(EINVAL);
   if (count < 0 || count > 1024) fail(EINVAL);
   const f = t.files.get(pidfd);
@@ -430,7 +446,7 @@ function processMadvise(t: Task, pidfd: number, vecs: number, count: number, adv
     const addr = t.mem.readU64(vecs + i * 16);
     const length = t.mem.readU64(vecs + i * 16 + 8);
     try {
-      madvise(t, space, addr, length, advice);
+      yield* settle(madvise(t, space, addr, length, advice));
     } catch (e) {
       if (done > 0) return done;
       throw e;

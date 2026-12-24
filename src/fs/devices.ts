@@ -10,6 +10,7 @@ import { KernelBuf } from '../kernel/iobuf.ts';
 import type { IoBuf } from '../kernel/iobuf.ts';
 import type { Kernel, LogRecord } from '../kernel/kernel.ts';
 import type { Task } from '../kernel/task.ts';
+import { UserfaultDevice } from '../kernel/userfaultfd.ts';
 import { POLLERR, POLLIN, POLLOUT, POLLPRI, POLLRDNORM, POLLWRNORM, WaitQueue } from '../kernel/wait.ts';
 import type { Blocking, Maybe } from '../kernel/wait.ts';
 import { cString, fromBytes, toBytes } from '../lib/bytes.ts';
@@ -598,6 +599,7 @@ export class Devices {
       return openSlave(t, pty ?? fail(EIO), path, flags);
     });
     this.addMisc('net/tun', 200, 0o666, (t, inode, path, flags) => openTun(t, inode, path, flags));
+    this.addMisc('userfaultfd', 257, 0o600, (_t, inode, path, flags) => new UserfaultDevice(inode, path, flags));
     this.addMisc('loop-control', 237, 0o660, (_t, inode, path, flags) => new LoopControl(this, inode, path, flags));
     for (let i = 0; i < 8; i++) this.addLoop(i);
   }

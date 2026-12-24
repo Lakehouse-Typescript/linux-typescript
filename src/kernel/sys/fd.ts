@@ -21,6 +21,7 @@ import { EpollFile, EPOLL_CTL_DEL } from '../epoll.ts';
 import {
   EACCES, EBADF, EBADR, EBUSY, EFAULT, EFBIG, EINVAL, EISDIR, EMFILE, ENODEV, ENOTDIR, ENOTTY, EOPNOTSUPP, EOVERFLOW, EPERM, ESRCH, EXDEV, fail, EINTR, RESTART_UNLESS_HANDLED,
 } from '../errno.ts';
+import { userfaultfd } from '../userfaultfd.ts';
 import { EventFile, SignalFile, TFD_TIMER_ABSTIME, TFD_TIMER_CANCEL_ON_SET, TimerFile } from '../eventfd.ts';
 import { RLIMIT_NOFILE } from '../limits.ts';
 import type { Pid } from '../pid.ts';
@@ -744,6 +745,7 @@ export const fdCalls: Table = {
   },
   epoll_pwait2: (t, fd, addr, max, timeout, mask, size) => epollWait(t, fd | 0, addr, max | 0, optionalDeadline(t, timeout), mask, size),
 
+  userfaultfd: (t, flags) => userfaultfd(t, flags | 0),
   eventfd2: (t, count, flags) => {
     if (flags & ~(O_CLOEXEC | O_NONBLOCK | 1)) fail(EINVAL);
     const f = new EventFile(t.kernel, count >>> 0, (flags & 1) !== 0, O_RDWR | (flags & O_NONBLOCK));

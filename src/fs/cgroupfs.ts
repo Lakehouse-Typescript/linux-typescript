@@ -389,8 +389,8 @@ class CgroupFile extends TextFile {
     this.fs = inode.sb;
     this.opener = this.fs.caller.cred;
   }
-  override write(task: TaskContext, buf: IoBuf): Maybe<number> {
-    return buf.left === 0 ? 0 : super.write(task, buf);
+  override write(task: TaskContext, buf: IoBuf, at: number): Maybe<number> {
+    return buf.left === 0 ? 0 : super.write(task, buf, at);
   }
 }
 

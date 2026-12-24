@@ -6,6 +6,8 @@ export class Settings {
   protectedRegular = 1;
   overcommitMemory = 0;
   overcommitRatio = 50;
+  /** Everybody may hold up system calls with userfaultfd(2). */
+  unprivilegedUserfaultfd = 0;
   overcommitKbytes = 0;
   maxMapCount = 65530;
   mmapMinAddr = 65536;
@@ -34,6 +36,7 @@ export class Settings {
   dirtyWritebackCentisecs = 500;
   leaseBreakTime = 45;
   printk = [4, 4, 1, 7];
+  sysctlWritesStrict = 1;
   dmesgRestrict = 0;
   panicOnOops = 0;
   kptrRestrict = 0;

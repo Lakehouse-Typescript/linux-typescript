@@ -33,6 +33,7 @@ import {
 import type { SigInfo } from '../signals.ts';
 import { noUsage } from '../task.ts';
 import type { Process, Task, Usage } from '../task.ts';
+import { reportChanges } from '../userfaultfd.ts';
 import type { Blocking, Maybe } from '../wait.ts';
 import { AT_EMPTY_PATH, AT_SYMLINK_NOFOLLOW, baseOf, checkFlags, pathArg, readGrowing, readVecs, timevalBytes } from './common.ts';
 import type { Table } from './common.ts';
@@ -58,6 +59,8 @@ function* clone(t: Task, r: CloneRequest): Blocking<number> {
     else kernel.signals.sendToTask(child, { signo: SIGSTOP, code: SI_USER }, true);
   }
   const p = child.process;
+  // Whoever watches the memory knows about the child before that touches it.
+  if (t.space!.changes.length > 0) yield* reportChanges(t, t.space!.changes.splice(0));
   kernel.processes.launch(child);
   if (event !== 0 && t.tracing) yield* t.tracing.event(t, event, child.pidRef.in(t.tracing.tracer.pidRef.ns));
   if (has(flags, CLONE_VFORK)) {

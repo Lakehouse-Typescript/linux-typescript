@@ -1,7 +1,7 @@
 import { PAGE_SIZE } from '../cpu/layout.ts';
 
-/** Pages that madvise(MADV_GUARD_INSTALL) made off limits, whatever the mapping allows. */
-export class GuardPages {
+/** Some pages of a program, by address. */
+export class PageSet {
   private readonly pages: Set<number>;
   constructor(pages: Iterable<number> = []) {
     this.pages = new Set(pages);
@@ -12,10 +12,13 @@ export class GuardPages {
   has(va: number): boolean {
     return this.pages.has(Math.floor(va / PAGE_SIZE));
   }
-  add(start: number, end: number): void {
+  delete(va: number): boolean {
+    return this.pages.delete(Math.floor(va / PAGE_SIZE));
+  }
+  add(start: number, end = start + PAGE_SIZE): void {
     for (let p = start / PAGE_SIZE; p < end / PAGE_SIZE; p++) this.pages.add(p);
   }
-  /** Take the guards of a range out, and return their pages. */
+  /** Empty a range, and return the pages that were in it. */
   take(start: number, end: number): number[] {
     const out = this.inside(start, end);
     for (const p of out) this.pages.delete(p);
@@ -27,8 +30,11 @@ export class GuardPages {
   move(from: number, to: number, length: number): void {
     for (const p of this.take(from, from + length)) this.pages.add(p + (to - from) / PAGE_SIZE);
   }
-  copy(): GuardPages {
-    return new GuardPages(this.pages);
+  addresses(start: number, end: number): number[] {
+    return this.inside(start, end).map((p) => p * PAGE_SIZE);
+  }
+  copy(): PageSet {
+    return new PageSet(this.pages);
   }
   private inside(start: number, end: number): number[] {
     const [first, last] = [start / PAGE_SIZE, end / PAGE_SIZE];

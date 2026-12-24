@@ -2,6 +2,7 @@ import type { OpenFile } from '../fs/vfs.ts';
 import type { PageCache, PageUser } from '../fs/pagecache.ts';
 import { PAGE_SIZE } from '../cpu/layout.ts';
 import type { AddressSpace } from './address-space.ts';
+import type { PageWatcher } from './watch.ts';
 
 export const PROT_READ = 1;
 export const PROT_WRITE = 2;
@@ -40,6 +41,10 @@ export class Vma implements PageUser {
   label = '';
   /** Attached by shmat: tells the segment about attach and detach. */
   segment: { attach(space: AddressSpace): void; detach(space: AddressSpace): void } | null = null;
+
+  /** Who hears about faults instead of the kernel, and about which (WATCH_…), see userfaultfd(2). */
+  watcher: PageWatcher | null = null;
+  watched = 0;
 
   constructor(space: AddressSpace, start: number, end: number, prot: number) {
     this.space = space;
@@ -100,6 +105,8 @@ export class Vma implements PageUser {
     v.huge = this.huge;
     v.label = this.label;
     v.segment = this.segment;
+    v.watcher = this.watcher;
+    v.watched = this.watched;
     return v;
   }
 
@@ -124,6 +131,8 @@ export class Vma implements PageUser {
       this.droppable === next.droppable &&
       this.huge === next.huge &&
       this.label === next.label &&
+      this.watcher === next.watcher &&
+      this.watched === next.watched &&
       this.segment === null &&
       next.segment === null
     );

@@ -21,6 +21,7 @@ import type { ByteString } from '../../lib/bytes.ts';
 import { StructReader, StructWriter } from '../../lib/struct.ts';
 import type { AddressSpace } from '../../mm/address-space.ts';
 import { PROT_EXEC, PROT_READ, PROT_WRITE } from '../../mm/vma.ts';
+import { WATCH_MINOR, WATCH_MISSING, WATCH_WRITES } from '../../mm/watch.ts';
 import type { Vma } from '../../mm/vma.ts';
 import type { MountNode } from '../mount.ts';
 import { NS_NAMES, namespaceOf, nsTitle } from '../nsfs.ts';
@@ -447,6 +448,9 @@ function vmFlags(space: AddressSpace, v: Vma): string {
   if (v.locked) out.push('lo');
   if (v.lockOnFault) out.push('lf');
   if (v.dontFork) out.push('dc');
+  if (v.watched & WATCH_MISSING) out.push('um');
+  if (v.watched & WATCH_WRITES) out.push('uw');
+  if (v.watched & WATCH_MINOR) out.push('ui');
   if (v.accounted) out.push('ac');
   if (v.noReserve) out.push('nr');
   if (v.wipeOnFork) out.push('wf');
@@ -559,9 +563,13 @@ class PageMapFile extends MemoryFile {
     if (count <= 0) return 0;
     const w = new StructWriter(count * 8);
     for (let i = 0; i < count; i++) {
-      const page = this.target.inspect((at / 8 + i) * PAGE_SIZE);
-      let bits = 0n;
-      if (page) bits = (1n << 63n) | (page.anon ? 0n : 1n << 61n) | (page.uses <= 1 ? 1n << 56n : 0n) | (1n << 55n) | BigInt(this.showFrames ? page.frame : 0);
+      const va = (at / 8 + i) * PAGE_SIZE;
+      const page = this.target.inspect(va);
+      const { zero, guarded, poisoned, writeProtected } = this.target.marks(va);
+      let bits = (writeProtected ? 1n << 57n : 0n) | (guarded ? 1n << 58n : 0n);
+      if (page) bits |= (1n << 63n) | (page.anon ? 0n : 1n << 61n) | (page.uses <= 1 ? 1n << 56n : 0n) | BigInt(this.showFrames ? page.frame : 0);
+      else if (zero) bits |= 1n << 63n;
+      else if (guarded || poisoned || writeProtected) bits |= 1n << 62n;
       w.u64(bits);
     }
     return buf.put(w.bytes);

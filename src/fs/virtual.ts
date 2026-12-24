@@ -91,8 +91,8 @@ export class VirtualDir extends VirtualInode {
 
 export interface TextSpec {
   read?(t: Task): string | Uint8Array;
-  /** Gets each write(2) as a whole. */
-  write?(t: Task, text: ByteString): Maybe<void>;
+  /** Gets each write(2) as a whole, and where in the file it goes. */
+  write?(t: Task, text: ByteString, at: number): Maybe<void>;
   /** Checked when it is opened, on top of the permission bits. */
   open?(t: Task, flags: number): void;
   /** For files that poll(2) can watch for changes: the queue, and a number that grows with each change. */
@@ -136,12 +136,12 @@ export class TextFile extends OpenFile {
     const part = this.content.subarray(at, at + buf.left);
     return part.length === 0 ? 0 : buf.put(part);
   }
-  override write(task: TaskContext, buf: IoBuf): Maybe<number> {
+  override write(task: TaskContext, buf: IoBuf, at: number): Maybe<number> {
     if (!this.spec.write) return fail(EIO);
     if (buf.left > MAX_WRITE) fail(EINVAL);
     const data = buf.takeAll();
     this.content = null;
-    return after(this.spec.write(task as Task, fromBytes(data)), () => data.length);
+    return after(this.spec.write(task as Task, fromBytes(data), at), () => data.length);
   }
   override seek(_task: TaskContext, offset: number, whence: number): number {
     if (whence === SEEK_CUR) offset += this.pos;

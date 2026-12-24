@@ -84,6 +84,8 @@ export interface SleepOptions {
   deadline?: number;
   /** Do not wake up for signals. Only for waits that are certain to end soon. */
   uninterruptible?: boolean;
+  /** Wake up only for a signal that ends the thread. */
+  killable?: boolean;
   exclusive?: boolean;
 }
 

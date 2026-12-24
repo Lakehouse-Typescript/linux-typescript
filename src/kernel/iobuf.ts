@@ -21,6 +21,8 @@ export interface UserMemory {
   writeU16(addr: number, v: number): void;
   writeU32(addr: number, v: number): void;
   writeU64(addr: number, v: number | bigint): void;
+  /** The call needs all of this range. If part of it has to come from user space first, wait before anything else happens. */
+  expect(addr: number, length: number): void;
   /** A NUL-terminated byte string. Throws ENAMETOOLONG when there is no NUL within `max` bytes. */
   readString(addr: number, max?: number, tooLong?: number): string;
 }
@@ -101,6 +103,7 @@ export class UserBuf extends IoBuf {
   private index = 0;
   private offset = 0;
   private rest: number;
+  private begun = false;
 
   constructor(mem: UserMemory, vecs: readonly IoVec[]) {
     super();
@@ -144,6 +147,10 @@ export class UserBuf extends IoBuf {
     return done;
   }
   override take(dst: Uint8Array): number {
+    if (!this.begun) {
+      this.begun = true;
+      for (const v of this.vecs) this.mem.expect(v.addr, v.length);
+    }
     let done = 0;
     while (done < dst.length && this.index < this.vecs.length) {
       const v = this.vecs[this.index]!;

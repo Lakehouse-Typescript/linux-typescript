@@ -455,17 +455,19 @@ export class Task implements TaskContext, HeapItem, Waiter {
 
   // ---- sleeping and waking
 
+  private onlyKillable = false;
   *sleep(queues: Queue | readonly Queue[], options: SleepOptions = {}): Blocking<WakeReason> {
     const interruptible = options.uninterruptible !== true;
-    if (interruptible && this.interrupted) return 'signal';
+    if (interruptible && (options.killable ? this.dying : this.interrupted)) return 'signal';
     const list = queues instanceof WaitQueue ? [queues] : (queues as readonly Queue[]);
     this.wakeReason = null;
     this.interruptible = interruptible;
+    this.onlyKillable = options.killable === true;
     for (const q of list) q.add(this, options.exclusive);
     const { deadline } = options;
     let timer: Timer | null = null;
     if (deadline !== undefined && deadline !== Infinity) timer = this.kernel.addTimer(deadline, () => this.wake('timeout'));
-    this.state = interruptible ? 'sleeping' : 'blocked';
+    this.state = interruptible && !options.killable ? 'sleeping' : 'blocked';
     try {
       yield;
     } finally {
@@ -485,7 +487,7 @@ export class Task implements TaskContext, HeapItem, Waiter {
 
   wake(reason: WakeReason): boolean {
     if (this.state !== 'sleeping' && this.state !== 'blocked') return false;
-    if (reason === 'signal' && !this.interruptible) return false;
+    if (reason === 'signal' && (!this.interruptible || (this.onlyKillable && !this.dying))) return false;
     this.wakeReason = reason;
     this.state = 'runnable';
     this.kernel.scheduler.wake(this);

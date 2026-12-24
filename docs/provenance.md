@@ -63,6 +63,7 @@ This table names the document behind each part.
 | statmount and listmount, open_tree_attr, ioctls of mount namespaces | statmount(2), listmount(2), open_tree(2), mount_setattr(2) of man-pages 6.17, programs run on a real 6.18 system |
 | file_getattr and file_setattr | ioctl_xfs_fsgetxattr(2), programs run on a real 6.18 system with tmpfs and ext4 |
 | Mounts with mapped owners, capabilities of files in user namespaces | `Documentation/filesystems/idmappings.rst`, mount_setattr(2), capabilities(7), programs run on a real 6.18 system |
+| Page faults answered by programs | man-pages: userfaultfd(2), ioctl_userfaultfd(2), UFFDIO_*(2const), `Documentation/admin-guide/mm/userfaultfd.rst`, `Documentation/admin-guide/mm/pagemap.rst`, messages and results of programs run on a real 6.18 system |
 | Overlay filesystem | `Documentation/filesystems/overlayfs.rst`, layouts of layers, messages and results of programs run on a real 6.18 system |
 | Mounts stacked on a root directory | programs run on a real 6.18 system |
 | Security module list and securityfs | `Documentation/userspace-api/lsm.rst`, programs run on a real 6.18 system |

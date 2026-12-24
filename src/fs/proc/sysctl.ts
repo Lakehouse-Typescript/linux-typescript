@@ -5,6 +5,7 @@ import type { Settings } from '../../kernel/settings.ts';
 import { releaseFor, VERSION } from '../../kernel/sys/system.ts';
 import type { Task } from '../../kernel/task.ts';
 import type { Maybe } from '../../kernel/wait.ts';
+import { fromBytes } from '../../lib/bytes.ts';
 import type { ByteString } from '../../lib/bytes.ts';
 import type { NetNamespace } from '../../net/namespace.ts';
 import { netSysctls } from '../../net/sysctl.ts';
@@ -17,6 +18,27 @@ import type { ProcFs } from './index.ts';
 
 export interface Sysctl extends TextSpec {
   mode?: number;
+  /** Words, even when they look like a number. */
+  words?: boolean;
+}
+
+const NUMBERS = /^-?\d+(\s+-?\d+)*\s*$/;
+
+/** Numbers count only at the start of the file. Words continue the old ones, unless that would leave a gap. */
+function strict(spec: Sysctl, settings: Settings): Sysctl {
+  const { read, write } = spec;
+  if (!read || !write) return spec;
+  return {
+    ...spec,
+    write: (t, text, at) => {
+      if (text === '') return;
+      if (at === 0 || settings.sysctlWritesStrict < 1) return write(t, text, at);
+      const made = read(t);
+      const old = (typeof made === 'string' ? made : fromBytes(made)).replace(/\n$/, '');
+      if ((!spec.words && NUMBERS.test(old)) || at > old.length) return;
+      return write(t, old.slice(0, at) + text, 0);
+    },
+  };
 }
 
 type NumberField<T> = { [K in keyof T]: T[K] extends number ? K : never }[keyof T];
@@ -25,7 +47,7 @@ type NumberField<T> = { [K in keyof T]: T[K] extends number ? K : never }[keyof 
 function number(get: (t: Task) => number, set: ((v: number, t: Task) => void) | null, min = 0, max = 0x7fffffff): Sysctl {
   return {
     read: (t) => `${get(t)}\n`,
-    write: set ? (t, text) => set(parseNumber(text.replace(/[\s\0].*$/s, ''), min, max), t) : undefined,
+    write: set ? (t, text) => set(parseNumber(text.trimStart().replace(/[\s\0].*$/s, ''), min, max), t) : undefined,
     mode: set ? 0o644 : 0o444,
   };
 }
@@ -33,8 +55,9 @@ const fixed = (value: string | number): Sysctl => ({ read: () => `${value}\n`, m
 /** Kept for programs that look at it. Changes nothing here. */
 function kept(initial: string | number): Sysctl {
   let value = String(initial);
-  const numeric = /^-?\d+(\t-?\d+)*$/.test(value);
+  const numeric = NUMBERS.test(value);
   return {
+    words: !numeric,
     read: () => `${value}\n`,
     write: (_t, text) => {
       const s = text.replace(/\n$/, '');
@@ -73,8 +96,9 @@ function table(fs: ProcFs): Record<string, Sysctl> {
   const setting = (name: NumberField<Settings>, min = 0, max = 0x7fffffff): Sysctl => number(() => s[name], (v) => void (s[name] = v), min, max);
   const flag = (name: 'protectedSymlinks' | 'protectedHardlinks'): Sysctl => number(() => (s[name] ? 1 : 0), (v) => void (s[name] = v !== 0), 0, 1);
   /** For the few that only a privileged process may tighten or loosen. */
-  const guarded = (inner: Sysctl): Sysctl => ({ ...inner, write: (t, text) => (admin(t), inner.write!(t, text)) });
+  const guarded = (inner: Sysctl): Sysctl => ({ ...inner, write: (t, text) => (admin(t), inner.write!(t, text, 0)) });
   const uts = (name: 'hostname' | 'domainname'): Sysctl => ({
+    words: true,
     read: (t) => `${t.ns.uts[name]}\n`,
     write: (t, text) => {
       if (!t.cred.capable(CAP_SYS_ADMIN, t.ns.uts.userns)) fail(EPERM);
@@ -96,7 +120,7 @@ function table(fs: ProcFs): Record<string, Sysctl> {
     'kernel/cap_last_cap': fixed(40),
     'kernel/cad_pid': { ...kept(1), mode: 0o600 },
     'kernel/core_modes': fixed('file\npipe'),
-    'kernel/core_pattern': { read: () => `${s.corePattern}\n`, write: (_t, v) => void (s.corePattern = v.replace(/\n.*$/s, '').slice(0, 127)) },
+    'kernel/core_pattern': { words: true, read: () => `${s.corePattern}\n`, write: (_t, v) => void (s.corePattern = v.replace(/\n.*$/s, '').slice(0, 127)) },
     'kernel/core_pipe_limit': kept(0),
     'kernel/core_uses_pid': setting('coreUsesPid', 0, 1),
     'kernel/ctrl-alt-del': kept(0),
@@ -181,7 +205,7 @@ function table(fs: ProcFs): Record<string, Sysctl> {
     'kernel/shmmax': big('shmMax'),
     'kernel/shmmni': ipc('shmMni', 0, 32768),
     'kernel/softlockup_panic': kept(0),
-    'kernel/sysctl_writes_strict': kept(1),
+    'kernel/sysctl_writes_strict': setting('sysctlWritesStrict', -1, 1),
     'kernel/sysrq': kept(1),
     'kernel/tainted': kept(0),
     'kernel/threads-max': setting('threadsMax', 20, 2 ** 29),
@@ -264,7 +288,7 @@ function table(fs: ProcFs): Record<string, Sysctl> {
     'vm/panic_on_oom': kept(0),
     'vm/stat_interval': kept(1),
     'vm/swappiness': kept(60),
-    'vm/unprivileged_userfaultfd': kept(0),
+    'vm/unprivileged_userfaultfd': setting('unprivilegedUserfaultfd', 0, 1),
     'vm/user_reserve_kbytes': kept(Math.min(131072, Math.floor((kernel.phys.total * 4) / 32))),
     'vm/vfs_cache_pressure': kept(100),
     'vm/zone_reclaim_mode': kept(0),
@@ -279,6 +303,9 @@ function table(fs: ProcFs): Record<string, Sysctl> {
 
 /** Only the owner bits count for the root user of the machine: these files know no other privileges. */
 class SysctlInode extends TextInode {
+  constructor(fs: ProcFs, mode: number, spec: Sysctl) {
+    super(fs, mode, strict(spec, fs.kernel.settings));
+  }
   override permission(task: unknown, mask: number): boolean | null {
     const { cred } = task as Task;
     if (cred.fsuid === this.uid) return (((this.mode >>> 6) & 7) & mask) === mask ? true : fail(EACCES);
@@ -290,7 +317,7 @@ class SysctlInode extends TextInode {
 class NetSysctlInode extends TextInode {
   private readonly ns: NetNamespace;
   constructor(fs: ProcFs, ns: NetNamespace, s: NetSysctl) {
-    super(fs, s.set ? 0o644 : 0o444, { read: () => `${s.get()}\n`, write: s.set ? (_t, text): Maybe<void> => s.set!(text) : undefined });
+    super(fs, s.set ? 0o644 : 0o444, strict({ read: () => `${s.get()}\n`, write: s.set ? (_t, text): Maybe<void> => s.set!(text) : undefined }, fs.kernel.settings));
     this.ns = ns;
   }
   override permission(task: unknown, mask: number): boolean | null {

@@ -17,16 +17,18 @@ import type { Devices } from '../fs/devices.ts';
 import type { FileOps } from '../fs/ops.ts';
 import type { FileSystems } from '../fs/registry.ts';
 import { getU64 } from '../lib/struct.ts';
-import { FAULT_OOM, SIGBUS as FAULT_BUS } from '../mm/address-space.ts';
+import { FAULT_OOM, FAULT_WATCHED, SIGBUS as FAULT_BUS } from '../mm/address-space.ts';
 import type { AddressSpace, Machine } from '../mm/address-space.ts';
 import { PhysMem } from '../mm/phys.ts';
+import { PageNeeded } from '../mm/watch.ts';
+import type { LateStore, WatchedChange } from '../mm/watch.ts';
 import type { CgroupTree } from './cgroup.ts';
 import { Keys } from './keys.ts';
 import type { MqFsType } from './ipc/mqueue.ts';
 import { Clock } from './clock.ts';
 import type { TimeSource } from './clock.ts';
 import type { UserNamespace } from './cred.ts';
-import { EFAULT, ENOSYS, Errno } from './errno.ts';
+import { EFAULT, EINTR, ENOSYS, Errno, fail } from './errno.ts';
 import type { Futexes } from './futex.ts';
 import type { PidNamespace } from './pid.ts';
 import type { Processes } from './processes.ts';
@@ -48,6 +50,8 @@ import {
 } from './signals.ts';
 import type { SyscallHandler } from './syscall.ts';
 import type { Task } from './task.ts';
+import { reportChanges } from './userfaultfd.ts';
+import type { Userfault } from './userfaultfd.ts';
 import type { Vdso } from './vdso.ts';
 import { isBlocking, POLLIN, WaitQueue } from './wait.ts';
 import type { Blocking, Maybe } from './wait.ts';
@@ -112,6 +116,9 @@ export class Kernel implements KernelServices, Machine, CpuHost {
   activeSpace: AddressSpace | null = null;
   readonly zeroFrame: number;
   committed = 0;
+  /** Everybody who answers page faults from user space. System calls take a slower path while there is one. */
+  readonly watchers = new Set<Userfault>();
+  patience: { readonly late: LateStore[] | null } | null = null;
 
   /** By number. */
   readonly syscalls: (SyscallHandler<Task> | undefined)[] = [];
@@ -374,7 +381,7 @@ export class Kernel implements KernelServices, Machine, CpuHost {
         if (!done || t.state === 'dead') return chargeSystem();
       }
       if (t.attention) {
-        const r = this.signals.work(t);
+        const r = this.watchers.size > 0 ? this.patiently(t, () => this.signals.work(t)) : this.signals.work(t);
         if (isBlocking(r)) {
           t.routine = r;
           continue;
@@ -433,6 +440,11 @@ export class Kernel implements KernelServices, Machine, CpuHost {
 
   private refusedFault(t: Task): void {
     const space = t.space!;
+    if (space.faultSignal === FAULT_WATCHED) {
+      const fault = space.waitsFor!;
+      t.routine = (fault.watcher as Userfault).wait(t, fault, false);
+      return;
+    }
     const addr = this.phys.view.getBigUint64(STATE_FAULT_ADDR, true);
     if (space.faultSignal === FAULT_OOM) {
       this.processes.outOfMemory(t);
@@ -472,12 +484,83 @@ export class Kernel implements KernelServices, Machine, CpuHost {
     const handler = this.syscalls[nr];
     this.tracer?.(t, nr, null);
     if (handler === undefined) return -ENOSYS;
+    if (this.watchers.size > 0) return this.patientCall(t, handler);
     try {
       return handler(t, t.x(10), t.x(11), t.x(12), t.x(13), t.x(14), t.x(15));
     } catch (e) {
       return this.errorResult(e);
     }
   }
+  /** A call while somebody watches memory: it may have to wait for pages, and watchers want to know what it changed. */
+  private *patientCall(t: Task, handler: SyscallHandler<Task>): Blocking<number> {
+    const changes: WatchedChange[] = [];
+    let result: number;
+    try {
+      result = yield* this.patiently(t, () => handler(t, t.x(10), t.x(11), t.x(12), t.x(13), t.x(14), t.x(15)), changes);
+    } catch (e) {
+      result = this.errorResult(e);
+    }
+    if (changes.length > 0) yield* reportChanges(t, changes);
+    return result;
+  }
+
+  /**
+   * Do kernel work that uses pages which a watcher has to provide first. What
+   * it reads is needed at the beginning, so the work simply starts again when
+   * the page is there. What it writes comes at the end and is stored after it.
+   */
+  private *patiently<T>(t: Task, work: () => Maybe<T>, changes: WatchedChange[] = []): Blocking<T> {
+    const space = t.space;
+    // Another thread may be the one that reads the news, so it must never find ours and wait for itself.
+    const step = <R>(late: LateStore[], run: () => R): R => {
+      try {
+        return this.withPatience(late, run);
+      } finally {
+        if (space && space.changes.length > 0) changes.push(...space.changes.splice(0));
+      }
+    };
+    for (;;) {
+      const late: LateStore[] = [];
+      try {
+        let r = step(late, work);
+        if (isBlocking(r)) {
+          const routine = r;
+          let s = step(late, () => routine.next());
+          for (; !s.done; s = step(late, () => routine.next())) yield;
+          r = s.value;
+        }
+        const value = r as T;
+        for (const s of late) yield* this.storeLate(t, s);
+        return value;
+      } catch (e) {
+        if (!(e instanceof PageNeeded)) throw e;
+        yield* this.waitForPage(t, e);
+      }
+    }
+  }
+  private withPatience<T>(late: LateStore[] | null, work: () => T): T {
+    this.patience = { late };
+    try {
+      return work();
+    } finally {
+      this.patience = null;
+    }
+  }
+  private *storeLate(t: Task, s: LateStore): Blocking<void> {
+    while (s.space.users > 0) {
+      try {
+        return this.withPatience(null, () => s.space.write(s.addr, s.bytes));
+      } catch (e) {
+        if (!(e instanceof PageNeeded)) throw e;
+        yield* this.waitForPage(t, e);
+      }
+    }
+  }
+  private *waitForPage(t: Task, e: PageNeeded): Blocking<void> {
+    yield* (e.fault.watcher as Userfault).wait(t, e.fault, true);
+    if (t.dying) fail(EINTR);
+  }
+
   private errorResult(e: unknown): number {
     if (e instanceof Errno) return -e.errno;
     return this.oops(e);
