@@ -1,0 +1,362 @@
+/**
+ * A learning Ethernet switch, see ip-link(8) and bridge(8). Works after IEEE
+ * 802.1D, without the spanning tree protocol, and with the VLAN filtering of 802.1Q.
+ */
+import { EBUSY, EINVAL, ELOOP, EOPNOTSUPP, fail } from '../kernel/errno.ts';
+import { fromBytes, toBytes } from '../lib/bytes.ts';
+import type { ByteString } from '../lib/bytes.ts';
+import { macKey } from './addr.ts';
+import { put16 } from './checksum.ts';
+import { ARPHRD_ETHER, ETH_P_8021Q, IFF_LOOPBACK, PACKET_HOST } from './constants.ts';
+import { ETH_HEADER, NetDevice, OPER_DOWN, OPER_UP, randomMac } from './device.ts';
+import type { Master } from './device.ts';
+import type { NetNamespace } from './namespace.ts';
+import { ethertype } from './packet.ts';
+import type { Packet } from './packet.ts';
+
+export interface VlanEntry {
+  /** Frames without a tag belong to this VLAN. Only one per port. */
+  pvid: boolean;
+  /** The tag is taken off on the way out. */
+  untagged: boolean;
+}
+
+export const PORT_DISABLED = 0;
+export const PORT_FORWARDING = 3;
+
+export class BridgePort {
+  readonly bridge: Bridge;
+  readonly dev: NetDevice;
+  readonly number: number;
+  state = PORT_DISABLED;
+  priority = 32;
+  cost = 2;
+  // Switches of `ip link set type bridge_slave`.
+  hairpin = false;
+  guard = false;
+  rootBlock = false;
+  fastLeave = false;
+  learning = true;
+  flood = true;
+  multicastFlood = true;
+  broadcastFlood = true;
+  isolated = false;
+  readonly vlans = new Map<number, VlanEntry>();
+
+  constructor(bridge: Bridge, dev: NetDevice, number: number) {
+    this.bridge = bridge;
+    this.dev = dev;
+    this.number = number;
+  }
+}
+
+export interface FdbEntry {
+  mac: ByteString;
+  vlan: number;
+  /** Null for the bridge itself. */
+  port: BridgePort | null;
+  /** An address of the bridge or a port: frames for it stay here. */
+  local: boolean;
+  /** Set by hand, so it neither ages nor moves. */
+  fixed: boolean;
+  updated: number;
+  used: number;
+}
+
+export class Bridge extends NetDevice implements Master {
+  readonly ports = new Map<NetDevice, BridgePort>();
+  readonly fdb = new Map<ByteString, FdbEntry>();
+  /** Seconds after which a learned address is forgotten. */
+  ageing = 300;
+  forwardDelay = 15;
+  helloTime = 2;
+  maxAge = 20;
+  priority = 0x8000;
+  stp = 0;
+  groupForwardMask = 0;
+  vlanFiltering = false;
+  vlanProtocol = ETH_P_8021Q;
+  defaultPvid = 1;
+  multicastSnooping = 1;
+  multicastRouter = 1;
+  multicastQuerier = 0;
+  callIptables = 0;
+  callIp6tables = 0;
+  callArptables = 0;
+  /** VLANs of the bridge device itself. */
+  readonly vlans = new Map<number, VlanEntry>();
+  private macChosen = false;
+  private mtuChosen = false;
+  /** Lets the packet filter look at bridged IP packets (br_netfilter). Null when it does not want to. */
+  filter: ((p: Packet, from: NetDevice, to: NetDevice) => boolean) | null = null;
+
+  constructor(ns: NetNamespace, name: string) {
+    super(ns, name);
+    this.address = randomMac(ns);
+    this.addressOrigin = 1;
+    this.vlans.set(1, { pvid: true, untagged: true });
+  }
+  override get kind(): string {
+    return 'bridge';
+  }
+  override get carrier(): boolean {
+    for (const p of this.ports.values()) if (p.state === PORT_FORWARDING) return true;
+    return false;
+  }
+  override get operState(): number {
+    return this.running ? OPER_UP : OPER_DOWN;
+  }
+  /** Ports do the work of cutting big segments, if they have to. */
+  override get offloads(): boolean {
+    return true;
+  }
+
+  // ---- ports
+
+  addPort(dev: NetDevice): void {
+    if (dev.type !== ARPHRD_ETHER || dev.flags & IFF_LOOPBACK || !dev.framed) fail(EINVAL);
+    if (dev instanceof Bridge) fail(ELOOP);
+    if (dev.master) fail(EBUSY);
+    if (dev.intercept) fail(EBUSY);
+    let number = 1;
+    const used = new Set([...this.ports.values()].map((p) => p.number));
+    while (used.has(number)) number++;
+    const port = new BridgePort(this, dev, number);
+    if (this.defaultPvid) port.vlans.set(this.defaultPvid, { pvid: true, untagged: true });
+    this.ports.set(dev, port);
+    dev.master = this;
+    dev.intercept = (p) => this.arrived(port, p);
+    dev.promiscuous(1);
+    this.learnFixed(dev.address, port);
+    this.adjust();
+    const had = this.carrier;
+    this.updateState(port);
+    if (this.carrier !== had) this.linkChanged();
+  }
+  removePort(dev: NetDevice): void {
+    const port = this.ports.get(dev);
+    if (!port) return;
+    const had = this.carrier;
+    this.ports.delete(dev);
+    dev.master = null;
+    dev.intercept = null;
+    dev.promiscuous(-1);
+    for (const [key, e] of this.fdb) if (e.port === port) this.fdb.delete(key);
+    this.adjust();
+    if (this.carrier !== had) this.linkChanged();
+  }
+  private updateState(port: BridgePort): void {
+    port.state = port.dev.running ? PORT_FORWARDING : PORT_DISABLED;
+    if (port.state === PORT_DISABLED) for (const [key, e] of this.fdb) if (e.port === port && !e.fixed && !e.local) this.fdb.delete(key);
+  }
+  /** Called when the state of a port changes. */
+  override carrierChanged(): void {
+    const had = this.carrier;
+    for (const p of this.ports.values()) this.updateState(p);
+    if (this.carrier !== had) this.linkChanged();
+  }
+  private linkChanged(): void {
+    if (this.up) super.carrierChanged();
+  }
+  /** The bridge takes the lowest address and the smallest MTU of its ports, unless told otherwise. */
+  private adjust(): void {
+    const devs = [...this.ports.keys()];
+    if (!this.macChosen && devs.length > 0) {
+      const lowest = devs.map((d) => d.address).sort((a, b) => (fromBytes(a) < fromBytes(b) ? -1 : 1))[0]!;
+      if (fromBytes(lowest) !== fromBytes(this.address)) {
+        this.address = lowest;
+        this.ns.routes.changed();
+      }
+    }
+    if (!this.mtuChosen) this.mtu = devs.length > 0 ? Math.min(...devs.map((d) => d.mtu)) : 1500;
+  }
+  /** Address or MTU of a port changed. */
+  portChanged(dev: NetDevice): void {
+    const port = this.ports.get(dev);
+    if (!port) return;
+    for (const [key, e] of this.fdb) if (e.port === port && e.local) this.fdb.delete(key);
+    this.learnFixed(dev.address, port);
+    this.adjust();
+  }
+  override setAddress(mac: Uint8Array): void {
+    super.setAddress(mac);
+    this.macChosen = true;
+  }
+  override setMtu(mtu: number): void {
+    super.setMtu(mtu);
+    this.mtuChosen = true;
+  }
+  override removed(): void {
+    for (const dev of [...this.ports.keys()]) this.removePort(dev);
+  }
+
+  // ---- addresses
+
+  private key(mac: ByteString, vlan: number): ByteString {
+    return vlan === 0 ? mac : `${mac}${String.fromCharCode(vlan >> 8, vlan & 255)}`;
+  }
+  private learnFixed(mac: Uint8Array, port: BridgePort): void {
+    const now = this.ns.kernel.now();
+    this.fdb.set(this.key(macKey(mac), 0), { mac: macKey(mac), vlan: 0, port, local: true, fixed: true, updated: now, used: now });
+  }
+  setEntry(mac: ByteString, vlan: number, port: BridgePort | null, local: boolean, fixed: boolean): FdbEntry {
+    const now = this.ns.kernel.now();
+    const e: FdbEntry = { mac, vlan, port, local, fixed, updated: now, used: now };
+    this.fdb.set(this.key(mac, vlan), e);
+    return e;
+  }
+  entry(mac: ByteString, vlan: number): FdbEntry | undefined {
+    const e = this.fdb.get(this.key(mac, vlan));
+    if (e && !e.fixed && this.ns.kernel.now() - e.updated > this.ageing * 1e9) {
+      this.fdb.delete(this.key(mac, vlan));
+      return undefined;
+    }
+    return e;
+  }
+  forgetEntry(mac: ByteString, vlan: number): boolean {
+    return this.fdb.delete(this.key(mac, vlan));
+  }
+  private learn(p: Packet, port: BridgePort, vlan: number): void {
+    const mac = macKey(p.buf, p.mac + 6);
+    if (p.buf[p.mac + 6]! & 1) return;
+    const e = this.fdb.get(this.key(mac, vlan));
+    const now = this.ns.kernel.now();
+    if (!e) {
+      this.setEntry(mac, vlan, port, false, false);
+      return;
+    }
+    if (e.fixed || e.local) return;
+    e.updated = now;
+    e.port = port;
+  }
+
+  // ---- frames
+
+  /** Which VLAN a frame belongs to: 0 when nobody cares, -1 when it is not allowed in. */
+  private vlanOf(p: Packet, vlans: Map<number, VlanEntry>): number {
+    if (!this.vlanFiltering) return 0;
+    let id = 0;
+    if (p.protocol === ETH_P_8021Q && p.length >= 4) {
+      id = ((p.buf[p.off]! << 8) | p.buf[p.off + 1]!) & 0xfff;
+      if (id !== 0) {
+        // Inside of the bridge the tag travels next to the frame.
+        p.buf.copyWithin(p.mac + 4, p.mac, p.mac + 12);
+        p.mac += 4;
+        p.off = p.mac + ETH_HEADER;
+        p.net = p.off;
+        p.protocol = ethertype(p.buf, p.mac);
+      }
+    }
+    if (id === 0) for (const [v, e] of vlans) if (e.pvid) id = v;
+    return id !== 0 && vlans.has(id) ? id : -1;
+  }
+
+  /** A frame came in through a port. Always taken, except when it is for nobody here. */
+  private arrived(port: BridgePort, p: Packet): boolean {
+    if (port.state !== PORT_FORWARDING || !this.up) return true;
+    const first = p.buf[p.mac]!;
+    // Addresses 01:80:c2:00:00:0x are for the switch itself, never forwarded.
+    if (first === 1 && p.buf[p.mac + 1] === 0x80 && p.buf[p.mac + 2] === 0xc2 && p.buf[p.mac + 3] === 0 && p.buf[p.mac + 4] === 0 && p.buf[p.mac + 5]! < 16) {
+      return (this.groupForwardMask & (1 << p.buf[p.mac + 5]!)) === 0;
+    }
+    if (p.segmentSize === 0 && p.tail === null) p = this.owned(p);
+    else p = p.copy();
+    const vlan = this.vlanOf(p, port.vlans);
+    if (vlan < 0) return true;
+    if (port.learning) this.learn(p, port, vlan);
+    if (first & 1) {
+      this.flood(p, port, vlan);
+      this.deliver(p, vlan);
+      return true;
+    }
+    const mac = macKey(p.buf, p.mac);
+    if (mac === macKey(this.address)) {
+      this.deliver(p, vlan);
+      return true;
+    }
+    const e = this.entry(mac, vlan) ?? (vlan ? this.entry(mac, 0) : undefined);
+    if (!e) this.flood(p, port, vlan);
+    else if (e.local) this.deliver(p, vlan);
+    else if (e.port) this.forward(p, port, e.port, vlan);
+    return true;
+  }
+  /** Frames can be shared with a packet socket or the sender, so work on our own. */
+  private owned(p: Packet): Packet {
+    return p.copy();
+  }
+
+  /** Hand a frame to the bridge device, as if it had come in there. */
+  private deliver(p: Packet, vlan: number): void {
+    if (vlan > 0) {
+      const e = this.vlans.get(vlan);
+      if (!e) return;
+      if (!e.untagged) this.tag(p, vlan);
+    }
+    p.off = p.mac;
+    // The filter for bridged packets has seen it. Now it is a packet for this host.
+    p.kind = PACKET_HOST;
+    this.receive(p);
+  }
+  private tag(p: Packet, vlan: number): void {
+    p.off = p.mac;
+    p.push(4);
+    p.buf.copyWithin(p.off, p.off + 4, p.off + 16);
+    put16(p.buf, p.off + 12, ETH_P_8021Q);
+    put16(p.buf, p.off + 14, vlan);
+    p.mac = p.off;
+  }
+
+  private may(from: BridgePort | null, to: BridgePort, vlan: number): boolean {
+    if (to.state !== PORT_FORWARDING || (from === to && !to.hairpin)) return false;
+    if (from?.isolated && to.isolated) return false;
+    return vlan === 0 || to.vlans.has(vlan);
+  }
+  private forward(p: Packet, from: BridgePort | null, to: BridgePort, vlan: number): void {
+    if (!this.may(from, to, vlan)) return;
+    if (p.segmentSize === 0 && p.length > to.dev.mtu + 4) {
+      if (from) this.stats.rxDropped++;
+      return;
+    }
+    if (from !== null && this.filter !== null && !this.filter(p, from.dev, to.dev)) return;
+    if (vlan > 0 && !to.vlans.get(vlan)!.untagged) this.tag(p, vlan);
+    p.off = p.mac;
+    to.dev.send(p);
+  }
+  private flood(p: Packet, from: BridgePort | null, vlan: number): void {
+    const group = p.buf[p.mac]! & 1;
+    const everyone = group && p.buf[p.mac]! === 255;
+    for (const to of [...this.ports.values()]) {
+      if (!this.may(from, to, vlan)) continue;
+      if (group ? !(everyone ? to.broadcastFlood : to.multicastFlood) : !to.flood) continue;
+      this.forward(p.copy(), from, to, vlan);
+    }
+  }
+
+  /** This host sends through the bridge device. */
+  protected override transmit(p: Packet): void {
+    p.off = p.mac + ETH_HEADER;
+    p.net = p.off;
+    p.protocol = ethertype(p.buf, p.mac);
+    const vlan = this.vlanOf(p, this.vlans);
+    if (vlan < 0) return;
+    if (p.buf[p.mac]! & 1) {
+      this.flood(p, null, vlan);
+      return;
+    }
+    const mac = macKey(p.buf, p.mac);
+    const e = this.entry(mac, vlan) ?? (vlan ? this.entry(mac, 0) : undefined);
+    if (e?.port && !e.local) this.forward(p, null, e.port, vlan);
+    else if (!e) this.flood(p, null, vlan);
+  }
+
+  setVlan(vlans: Map<number, VlanEntry>, id: number, pvid: boolean, untagged: boolean): void {
+    if (id < 1 || id > 4094) fail(EINVAL);
+    if (pvid) for (const e of vlans.values()) e.pvid = false;
+    vlans.set(id, { pvid, untagged });
+  }
+  checkProtocol(protocol: number): void {
+    if (protocol !== ETH_P_8021Q) fail(EOPNOTSUPP);
+  }
+}
+
+export const macBytes = (key: ByteString): Uint8Array => toBytes(key);

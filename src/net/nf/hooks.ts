@@ -17,5 +17,9 @@ export interface Netfilter {
   pass(hook: number, family: number, p: Packet, input: NetDevice | null, output: NetDevice | null): boolean;
   /** SO_ORIGINAL_DST: where a connection went before it was redirected. */
   originalDestination(s: Socket, family: number): Uint8Array | null;
+  /** Connections that are tracked now. */
+  readonly tracked: number;
+  /** Files that connection tracking adds to /proc/net. */
+  procFiles(): Record<string, () => string>;
   destroy(): void;
 }

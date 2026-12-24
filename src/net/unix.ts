@@ -94,6 +94,12 @@ export class UnixSocket extends Socket {
     ns.unixSockets.add(this);
   }
 
+  get connected(): boolean {
+    return this.everConnected;
+  }
+  /** In the queue of a listener. */
+  awaited = false;
+
   private get stream(): boolean {
     return this.type === SOCK_STREAM;
   }
@@ -229,6 +235,7 @@ export class UnixSocket extends Socket {
     far.join(this);
     far.credentials = credOf(task.identity, task.cred);
     this.credentials = server.credentials;
+    far.awaited = true;
     server.pending.push(far);
     server.incoming.wake(READABLE);
     return 0;
@@ -276,6 +283,7 @@ export class UnixSocket extends Socket {
   private takePending(task: TaskContext): UnixSocket | null {
     const s = this.pending.shift();
     if (!s) return null;
+    s.awaited = false;
     s.inode.uid = task.cred.fsuid;
     s.inode.gid = task.cred.fsgid;
     this.outgoing.wake(WRITABLE);

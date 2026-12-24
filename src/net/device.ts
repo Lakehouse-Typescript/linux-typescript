@@ -153,6 +153,10 @@ export abstract class NetDevice {
   get link(): { index: number; ns: NetNamespace } | null {
     return null;
   }
+  /** Bytes of the frame header that the statistics leave out. */
+  protected get uncounted(): number {
+    return 0;
+  }
   /** Frames start with an Ethernet header. */
   get framed(): boolean {
     return true;
@@ -210,7 +214,7 @@ export abstract class NetDevice {
   }
   private countSent(p: Packet): void {
     this.stats.txPackets++;
-    this.stats.txBytes += p.length;
+    this.stats.txBytes += p.length - this.uncounted;
   }
 
   /** Write the link header in front of a network packet. */
@@ -303,6 +307,8 @@ export class Loopback extends NetDevice {
     this.minMtu = 0;
     this.maxMtu = 0;
     this.broadcast = new Uint8Array(6);
+    this.conf4.disable_policy = this.conf4.disable_xfrm = 1;
+    this.conf6.disable_policy = 1;
   }
   override get virtual(): boolean {
     return true;
@@ -312,6 +318,9 @@ export class Loopback extends NetDevice {
   }
   override get offloads(): boolean {
     return true;
+  }
+  protected override get uncounted(): number {
+    return ETH_HEADER;
   }
   protected override transmit(p: Packet): void {
     p.kind = PACKET_HOST;

@@ -164,6 +164,16 @@ export class Addresses {
     }));
   }
 
+  /** The disable_ipv6 setting of a device. */
+  switch6(dev: NetDevice, off: boolean): void {
+    const was = dev.conf6.disable_ipv6 !== 0;
+    dev.conf6.disable_ipv6 = off ? 1 : 0;
+    if (off) {
+      for (const a of dev.addresses6.slice()) this.remove6(dev, a);
+      this.dropRoutes(dev, true, true);
+    } else if (was && dev.up) this.up(dev);
+  }
+
   /** RFC 4862 5.4: ask whether someone else has the address before using it. */
   detectDuplicate(dev: NetDevice, a: Address): void {
     if (!(a.flags & IFA_F_TENTATIVE)) return;
@@ -267,9 +277,9 @@ export class Addresses {
     this.dropRoutes(dev, true);
   }
 
-  private dropRoutes(dev: NetDevice, all: boolean): void {
+  private dropRoutes(dev: NetDevice, all: boolean, only6 = false): void {
     const uses = (r: Route): boolean => r.hops.some((h) => h.dev === dev);
-    for (const v6 of [false, true]) {
+    for (const v6 of only6 ? [true] : [false, true]) {
       const fib = this.ns.routes.fib(v6 ? 10 : 2);
       // A route with several next hops survives as long as one of them does.
       for (const r of fib.all()) if (r.hops.length > 1 && uses(r)) for (const h of r.hops) if (h.dev === dev) h.flags |= RTNH_F_DEAD;

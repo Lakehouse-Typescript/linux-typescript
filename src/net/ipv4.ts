@@ -272,6 +272,13 @@ export class Ipv4 {
     return this.output(p, path);
   }
 
+  /** Send a complete packet that comes from a device on top of this network (ipvlan). */
+  adopt(p: Packet): void {
+    if (!this.parse(p, this.ns.lo)) return;
+    const path = this.ns.routes.output(query(p.dst, { src: p.src, tos: p.tos, protocol: p.proto }));
+    if (typeof path !== 'number') this.output(p, path);
+  }
+
   /** Send a packet that has its IP header already. */
   output(p: Packet, path: Path): number {
     const { mib, filter } = this.ns;

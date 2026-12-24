@@ -35,7 +35,7 @@ export class DeviceConf4 {
   src_valid_mark = 0;
   tag = 0;
 
-  constructor(from?: DeviceConf4) {
+  constructor(from?: Partial<DeviceConf4>) {
     if (from) Object.assign(this, from);
   }
 }
@@ -100,9 +100,11 @@ export class NeighbourConf {
 /** Settings of a whole namespace, by their name under /proc/sys/net. */
 export class NetSettings {
   readonly all4 = new DeviceConf4();
-  readonly default4 = new DeviceConf4();
+  readonly default4 = new DeviceConf4({ accept_source_route: 1 });
   readonly all6 = new DeviceConf6();
   readonly default6 = new DeviceConf6();
+  /** Values of settings that change nothing, once somebody wrote to them. See sysctl.ts. */
+  readonly others = new Map<string, string>();
   readonly neigh4 = new NeighbourConf();
   readonly neigh6 = new NeighbourConf();
 

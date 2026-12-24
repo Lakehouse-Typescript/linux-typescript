@@ -244,11 +244,13 @@ export class NetNamespace {
     }
     const { stats } = dev;
     stats.rxPackets++;
-    stats.rxBytes += p.length;
+    if (dev !== this.lo) stats.rxBytes += p.length;
     if (!dev.parse(p)) {
       stats.rxErrors++;
       return;
     }
+    // The loopback device has no real frames, so it counts packets without their header.
+    if (dev === this.lo) stats.rxBytes += p.length;
     if (p.kind === PACKET_MULTICAST) stats.rxMulticast++;
     if (this.taps.active) this.taps.received(p, dev, true);
     if (p.protocol === ETH_P_8021Q && dev.uppers.size > 0 && Vlan.accept(p, dev)) return;

@@ -154,7 +154,7 @@ export class Conn {
     this.path = path;
     this.oif = oif;
     const { kernel } = ns;
-    this.created = this.lastReceived = kernel.now();
+    this.created = this.lastReceived = this.lastSent = kernel.now();
     this.iss = ns.tcp.isn.first(localIp, localPort, remoteIp, remotePort);
     this.timeOffset = ns.tcp.isn.timeOffset(localIp, remoteIp);
     this.next = this.iss;

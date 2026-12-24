@@ -141,7 +141,7 @@ export class TcpSocket extends InetSocket {
       if (known !== null) return known;
       if (nonBlocking) return -EALREADY;
     } else {
-      if (this.pendingError) return -this.takeError();
+      this.pendingError = 0;
       this.open(address);
       if (nonBlocking) return -EINPROGRESS;
     }
