@@ -198,7 +198,8 @@ export function transmit(c: Conn, s: Segment): void {
 
 /** Whether a segment that is not full has to wait for more, RFC 9293 3.7.4. */
 function heldBack(c: Conn, s: Segment): boolean {
-  if (s.flags & FIN || (c.urgentEnd > s.seq)) return false;
+  // Nothing waits until the other side has the urgent byte.
+  if (s.flags & FIN || c.urgentEnd > c.out.una) return false;
   const { sock } = c;
   if (c.more || sock.cork) return true;
   // Only one small segment may be under way.

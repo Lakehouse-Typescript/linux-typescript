@@ -1,6 +1,7 @@
 """How reads of a stream that want more than there is treat errors, and whether peeking waits."""
 import ctypes
 import errno
+import fcntl
 import select
 import socket
 import struct
@@ -80,3 +81,32 @@ for inline in 0, 1:
                 ctypes.set_errno(0)
                 out += [libc.recv(a.fileno(), ctypes.c_void_p(where), size, flags), errno.errorcode.get(ctypes.get_errno()), mask(a)]
             print('urgent', inline, hex(flags), where, size, *out)
+
+
+def unsent(s):
+    return struct.unpack('i', fcntl.ioctl(s, 0x894b, b'\0' * 4))[0]
+
+
+# Data that may wait goes out at once while the other side has not confirmed an urgent byte. A socket
+# that is connected to itself confirms late.
+MORE = 0x8000
+for own in 0, 1:
+    for cork in 0, 1:
+        for steps in 'm', '2m', '2Um', '2Urm', '2Umrm', '2UmUm', '2UnUm':
+            a, b = pair('tcp')
+            if own:
+                a.close()
+                a = b = socket.socket()
+                a.bind(('127.0.0.1', 0))
+                a.connect(a.getsockname())
+            a.setblocking(False)
+            b.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+            b.setsockopt(socket.IPPROTO_TCP, socket.TCP_CORK, cork)
+            out = []
+            for step in steps:
+                if step == 'r':
+                    out.append(tried(lambda: a.recv(99)))
+                else:
+                    b.send(*{'m': (b'mm', MORE), '2': (b'ab',), 'U': (b'U', OOB), 'n': (b'n',)}[step])
+                out.append('%s %d' % (step, unsent(b)))
+            print('held back', own, cork, *out)
