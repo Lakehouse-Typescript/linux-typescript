@@ -32,7 +32,7 @@ import type { PartitionEntry } from './partitions.ts';
 import { checkSeek, readPages, writePages } from './regular.ts';
 import { MemFs, MemInode } from './tmpfs.ts';
 import {
-  devMajor, devMinor, isDir, makeDev, O_CLOEXEC, O_EXCL, O_NOCTTY, OpenFile, S_IFBLK, S_IFCHR, S_IFMT, SEEK_CUR, SEEK_END, SEEK_SET,
+  devMajor, devMinor, isDir, makeDev, O_CLOEXEC, O_DIRECT, O_EXCL, O_NOCTTY, OpenFile, S_IFBLK, S_IFCHR, S_IFMT, SEEK_CUR, SEEK_END, SEEK_SET,
 } from './vfs.ts';
 import type { FileSystemType, Inode, Mappable, Path } from './vfs.ts';
 
@@ -212,6 +212,9 @@ class BlockFile extends OpenFile {
     if (this.exclusive) this.content.device.claims--;
     this.devices.released(this.content.device);
   }
+  override get direct(): boolean {
+    return true;
+  }
   override get seekable(): boolean {
     return true;
   }
@@ -341,6 +344,7 @@ class BlockFile extends OpenFile {
 const LO_FLAGS_READ_ONLY = 1;
 const LO_FLAGS_AUTOCLEAR = 4;
 const LO_FLAGS_PARTSCAN = 8;
+const LO_FLAGS_DIRECT_IO = 16;
 
 /** A file used as a disk, see loop(4). */
 export class LoopDisk implements BlockDevice {
@@ -804,6 +808,7 @@ export class Devices {
     return this.addLoop(this.loops.length).index;
   }
   private capacityChanged(loop: LoopDisk): void {
+    if (loop.offset % loop.sectorSize !== 0) loop.flags &= ~LO_FLAGS_DIRECT_IO;
     this.syncBlockDevice(loop, true);
     const node = this.disks.get(makeDev(7, loop.index));
     if (!node) return;
@@ -817,6 +822,7 @@ export class Devices {
     if (!f.inode.pages) fail(EINVAL);
     loop.file = f.hold();
     if (!f.writable || !via.writable) loop.flags |= LO_FLAGS_READ_ONLY;
+    if (f.flags & O_DIRECT) loop.flags |= LO_FLAGS_DIRECT_IO;
     loop.title = f.path ? (f.path.dentry.name as string) : '';
     this.capacityChanged(loop);
   }
@@ -901,6 +907,9 @@ export class Devices {
         return 0;
       case 0x4c08: // LOOP_SET_DIRECT_IO
         bound();
+        if (arg !== 0 && loop.offset % loop.sectorSize !== 0) fail(EINVAL);
+        // Pages of the file stay in the cache either way.
+        loop.flags = arg !== 0 ? loop.flags | LO_FLAGS_DIRECT_IO : loop.flags & ~LO_FLAGS_DIRECT_IO;
         return 0;
       case 0x4c09: // LOOP_SET_BLOCK_SIZE
         bound();

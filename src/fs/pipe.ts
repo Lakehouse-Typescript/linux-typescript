@@ -342,8 +342,9 @@ export function makePipe(t: TaskContext, fs: HiddenFs, quota: PipeQuota, flags: 
   return [read, write];
 }
 
-/** Opening a FIFO waits for the other side, see fifo(7). */
+/** Opening a FIFO waits for the other side, see fifo(7). Pipes without a name, as in /dev/fd, open at once. */
 export function openFifo(task: TaskContext, inode: Inode, path: Path, flags: number, quota: PipeQuota): Maybe<PipeFile> {
+  if (inode instanceof HiddenInode) return new PipeFile(inode, null, flags, inode.attached.get(fifoPipe) as Pipe);
   let pipe = inode.attached.get(fifoPipe) as Pipe | undefined;
   if (!pipe) inode.attached.set(fifoPipe, (pipe = quota.create(task)));
   const mode = flags & O_ACCMODE;

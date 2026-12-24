@@ -184,7 +184,7 @@ const SETTABLE = O_APPEND | O_NONBLOCK | O_ASYNC | O_DIRECT | O_NOATIME;
 function setStatus(t: Task, f: OpenFile, fd: number, flags: number): number {
   if (f.flags & O_APPEND && !(flags & O_APPEND) && f.inode.attributes & FS_APPEND_FL) fail(EPERM);
   if (flags & O_NOATIME && !(f.flags & O_NOATIME) && t.cred.fsuid !== ownerOfFile(f).uid && !t.capableOver(CAP_FOWNER, ownerOfFile(f))) fail(EPERM);
-  if (flags & O_DIRECT && !(f instanceof RegularFile) && !(f instanceof PipeFile)) fail(EINVAL);
+  if (flags & O_DIRECT && !f.direct && !(f instanceof PipeFile)) fail(EINVAL);
   if ((flags ^ f.flags) & O_ASYNC) {
     if (f.pollQueues(t).length > 0) setAsync(t, f, fd, (flags & O_ASYNC) !== 0);
     else flags &= ~O_ASYNC;

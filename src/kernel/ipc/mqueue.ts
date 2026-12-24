@@ -271,9 +271,11 @@ export class MqFsType implements FileSystemType {
 // System calls
 // ---------------------------------------------------------------------------
 
-function nameArg(t: Task, addr: number): ByteString {
+function nameArg(t: Task, addr: number, reserve = false): ByteString {
   const name = pathArg(t, addr);
   if (name === '') fail(ENOENT);
+  // A queue that nobody can have a descriptor for would only be left behind.
+  if (reserve) t.files.reserve();
   if (name.includes('/') || name === '.' || name === '..') fail(EACCES);
   if (name.length > 255) fail(ENAMETOOLONG);
   return name;
@@ -293,7 +295,7 @@ function checkAttributes(t: Task, a: Attributes): void {
 
 function open(t: Task, nameAt: number, flags: number, mode: number, attrAt: number): number {
   const wanted = attributesArg(t, attrAt);
-  const name = nameArg(t, nameAt);
+  const name = nameArg(t, nameAt, true);
   const { dir } = t.kernel.messageQueues.of(t.ns.ipc);
   let q = dir.lookup(name) as QueueInode | null;
   const access = flags & O_ACCMODE;

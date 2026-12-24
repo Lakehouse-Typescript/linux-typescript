@@ -66,6 +66,7 @@ import {
   O_APPEND,
   O_CLOEXEC,
   O_CREAT,
+  O_DIRECT,
   O_DIRECTORY,
   O_EXCL,
   O_NOATIME,
@@ -209,14 +210,17 @@ export class FileOps {
     }
   }
 
+  /** Flags that contradict each other. */
+  checkFlags(flags: number): void {
+    if (flags & O_PATH) return;
+    if ((flags & O_TMPFILE) === O_TMPFILE ? (flags & O_ACCMODE) === O_RDONLY : flags & O_CREAT && flags & O_DIRECTORY) fail(EINVAL);
+  }
   open(t: Task, path: ByteString, flags: number, mode: number, options: WalkOptions = {}): Maybe<OpenFile> {
+    this.checkFlags(flags);
     if (flags & O_PATH) flags &= O_PATH | O_DIRECTORY | O_NOFOLLOW | 0o2000000;
-    const accessMode = flags & O_ACCMODE;
     if ((flags & O_TMPFILE) === O_TMPFILE) {
-      if (accessMode === O_RDONLY) fail(EINVAL);
       return this.openTmpfile(t, walk(t, path, options), flags, mode);
     }
-    if (flags & O_CREAT && flags & O_DIRECTORY) fail(EINVAL);
     const follow = !(flags & O_NOFOLLOW);
     if (flags & O_CREAT && !(flags & O_PATH)) {
       const slot = walkCreate(t, path, { ...options, follow: follow && !(flags & O_EXCL) });
@@ -309,6 +313,10 @@ export class FileOps {
 
   private openAllowed(t: Task, place: Place, flags: number, created: boolean): Maybe<OpenFile> {
     const opened = (file: OpenFile): OpenFile => {
+      if (flags & O_DIRECT && !file.direct) {
+        file.drop();
+        fail(EINVAL);
+      }
       if (file.quiet || this.notifier.total === 0) return file;
       this.notifier.event(place.dentry, IN_OPEN, place.mount);
       if (flags & O_TRUNC && !created && isReg(place.dentry.inode.mode)) this.notifier.event(place.dentry, IN_MODIFY);

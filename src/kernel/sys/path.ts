@@ -35,6 +35,8 @@ const options = (t: Task, dirfd: number, path: ByteString): WalkOptions => ({ ba
 // ---------------------------------------------------------------------------
 
 function open(t: Task, dirfd: number, path: ByteString, flags: number, mode: number, resolve: number): Maybe<number> {
+  t.kernel.files.checkFlags(flags);
+  if (path === '') fail(ENOENT);
   // Before anything is created, make sure there is a descriptor for it.
   t.files.reserve();
   const r = t.kernel.files.open(t, path, flags, mode, { base: baseOf(t, dirfd, path, resolve), resolve });

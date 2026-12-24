@@ -588,6 +588,10 @@ export abstract class OpenFile {
   get nonBlocking(): boolean {
     return (this.flags & O_NONBLOCK) !== 0;
   }
+  /** Whether it can be opened with O_DIRECT. */
+  get direct(): boolean {
+    return false;
+  }
 
   hold(): this {
     this.uses++;

@@ -140,6 +140,9 @@ export class RegularFile extends OpenFile {
   override get pollable(): boolean {
     return false;
   }
+  override get direct(): boolean {
+    return this.path !== null;
+  }
 
   override read(task: TaskContext, buf: IoBuf, at: number): Maybe<number> {
     if (this.flags & O_DIRECT && at < this.inode.size) this.checkDirect(buf, at);
