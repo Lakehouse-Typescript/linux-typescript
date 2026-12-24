@@ -9,6 +9,7 @@ import type { Ext4Super } from '../../src/fs/ext4/filesystem.ts';
 import type { Ext4Inode } from '../../src/fs/ext4/inode.ts';
 import { ext4FileSystem } from '../../src/fs/ext4/index.ts';
 import { isDir } from '../../src/fs/vfs.ts';
+import { Errno } from '../../src/kernel/errno.ts';
 import type { Inode } from '../../src/fs/vfs.ts';
 import { FakeKernel, FakeTask } from '../support/fake.ts';
 
@@ -88,9 +89,13 @@ export function onImage(disk: BlockDevice, tool: string, args: readonly string[]
   }
 }
 
-/** e2fsck must not find anything. */
-export function check(disk: BlockDevice): void {
-  onImage(disk, 'e2fsck', ['-fn', '{}']);
+/** e2fsck must not find anything, except for what matches `tolerate`. */
+export function check(disk: BlockDevice, tolerate?: RegExp): void {
+  const output = onImage(disk, 'e2fsck', ['-fn', '{}'], tolerate ? [0, 4] : [0]);
+  if (!tolerate) return;
+  // Our clock is ahead of the real one.
+  const found = output.split(/\? no\n/).slice(0, -1).filter((part) => !/in the future/.test(part) && !tolerate.test(part));
+  if (found.length > 0) throw new Error(`e2fsck found:\n${found.join('\n')}`);
 }
 /** Let e2fsck recover the journal, and nothing else. */
 export function recovered(disk: BlockDevice): MemoryDisk {
@@ -142,14 +147,21 @@ export const messages = (fs: Ext4Super): string[] => (fs.kernel as FakeKernel).m
 
 // ---- files, the way the common code uses them
 
-export function write(inode: Inode, offset: number, data: Uint8Array): void {
+/** Returns how much was written. Fails only when that is nothing. */
+export function write(inode: Inode, offset: number, data: Uint8Array): number {
   const cache = inode.pages!;
-  for (let done = 0; done < data.length; ) {
+  let done = 0;
+  while (done < data.length) {
     const pos = offset + done;
     const within = pos % PAGE;
     const n = Math.min(data.length - done, PAGE - within);
     const index = Math.floor(pos / PAGE);
-    inode.prepareWrite(pos, n);
+    try {
+      inode.prepareWrite(pos, n);
+    } catch (e) {
+      if (done > 0 && e instanceof Errno) break;
+      throw e;
+    }
     const whole = (within === 0 && (n === PAGE || pos + n >= inode.size)) || index * PAGE >= inode.size;
     const frame = whole ? cache.fresh(index) : cache.load(index);
     cache.phys.u8.set(data.subarray(done, done + n), frame * PAGE + within);
@@ -159,6 +171,7 @@ export function write(inode: Inode, offset: number, data: Uint8Array): void {
   }
   inode.mtime = inode.ctime = (inode as Ext4Inode).fs.kernel.realtime();
   inode.markDirty();
+  return done;
 }
 
 export function read(inode: Inode, offset = 0, length = inode.size - offset): Uint8Array {

@@ -157,7 +157,10 @@ export class Ext4Inode extends Inode implements WindowOwner {
     this.last = null;
     if (this.flags & FL.INLINE_DATA) return;
     if (!isReg(this.mode) && !isDir(this.mode) && !(isLink(this.mode) && !this.isShortLink)) return;
-    this.map = this.flags & FL.EXTENTS ? new ExtentTree(this) : new IndirectMap(this);
+    this.map = this.newMap();
+  }
+  private newMap(): BlockMap {
+    return this.flags & FL.EXTENTS ? new ExtentTree(this) : new IndirectMap(this);
   }
 
   /** Is the target of this symbolic link in the inode itself? */
@@ -251,7 +254,8 @@ export class Ext4Inode extends Inode implements WindowOwner {
     this.setFlagBits(this.flags & ~(FL.INLINE_DATA | FL.EXTENTS) | (this.fs.useExtents ? FL.EXTENTS : 0));
     if (this.fs.useExtents) this.fs.emptyTree(this.view);
     else this.raw.fill(0, INO.map, INO.map + MAP_BYTES);
-    this.openMap();
+    this.last = null;
+    this.map = this.newMap();
   }
 
   // ---- blocks
@@ -352,6 +356,11 @@ export class Ext4Inode extends Inode implements WindowOwner {
       if (run) {
         physical = run.physical - run.logical + logical;
         count = Math.min(count, per - within);
+      } else {
+        // The same goes for the last cluster. It has its turn after the others.
+        const end = logical + count;
+        const last = end - (end % per);
+        if (last > logical && last < end && this.mappedIn(end, last + per)) count = last - logical;
       }
     }
     if (physical === 0) {

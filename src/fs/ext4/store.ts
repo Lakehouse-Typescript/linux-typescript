@@ -239,9 +239,9 @@ export class Store {
     }
   }
 
-  /** Forget everything that is not waiting to be written. */
+  /** Forget everything that can be read again. */
   clear(): void {
-    for (const nr of [...this.cache.keys()]) if (!this.changed.has(nr) && !this.logged.has(nr)) this.cache.delete(nr);
+    for (const [nr, block] of this.cache) if (!block.pinned && !this.changed.has(nr) && !this.logged.has(nr)) this.cache.delete(nr);
   }
 
   /** Write blocks to their places, neighbours in one go. */
