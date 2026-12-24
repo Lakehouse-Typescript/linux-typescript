@@ -1,5 +1,6 @@
 /** What all kinds of sockets have in common. See socket(7). */
 import { O_RDWR, OpenFile } from '../fs/vfs.ts';
+import type { Cgroup } from '../kernel/cgroup.ts';
 import type { TaskContext } from '../kernel/context.ts';
 import { EAGAIN, EINTR, EINVAL, ENOENT, ENOTCONN, ENOTTY, EOPNOTSUPP, EPIPE, fail, RESTART_IF_ALLOWED } from '../kernel/errno.ts';
 import type { IoBuf } from '../kernel/iobuf.ts';
@@ -11,6 +12,7 @@ import {
 import type { ControlMessage } from './cmsg.ts';
 import { SocketFilter } from './filter.ts';
 import type { PacketProgram, Team } from './filter.ts';
+import { groupOf } from './group-programs.ts';
 import type { NetNamespace } from './namespace.ts';
 import { getSocketOption, setSocketOption } from './sockopt.ts';
 import type { OptionInput, OptionValue } from './sockopt.ts';
@@ -96,6 +98,8 @@ export abstract class Socket extends OpenFile {
   readonly outgoing = new WaitQueue();
   private readonly both = [this.incoming, this.outgoing];
   readonly creator: { uid: number; gid: number };
+  /** Whose programs see its packets. */
+  group: Cgroup | null;
   private cookieValue = 0;
   closed = false;
   /** Whatever it sends from now on is no longer on behalf of a program. */
@@ -163,6 +167,7 @@ export abstract class Socket extends OpenFile {
     this.type = type;
     this.protocol = protocol;
     this.creator = { uid, gid };
+    this.group = groupOf(task);
     this.receiveBuffer = ns.sysctl.rmem_default;
     this.sendBuffer = ns.sysctl.wmem_default;
     ns.sockets.add(this);

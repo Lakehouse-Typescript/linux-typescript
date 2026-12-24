@@ -13,6 +13,7 @@ import type { Blocking, Maybe, SleepOptions, Waiter, WakeReason } from '../../sr
 import { fromBytes, view } from '../../src/lib/bytes.ts';
 import { getI64, getU64, setU64 } from '../../src/lib/struct.ts';
 import { PhysMem } from '../../src/mm/phys.ts';
+import { O_PATH } from '../../src/fs/vfs.ts';
 import type { Inode, OpenFile } from '../../src/fs/vfs.ts';
 import type { NetNamespace } from '../../src/net/namespace.ts';
 
@@ -112,8 +113,9 @@ export class FakeMemory implements UserMemory {
 
 class FakeFiles implements FileTable {
   readonly slots: (OpenFile | undefined)[] = [];
-  get(fd: number): OpenFile {
-    return this.slots[fd] ?? fail(EBADF);
+  get(fd: number, allowPath = false): OpenFile {
+    const f = this.slots[fd] ?? fail(EBADF);
+    return f.flags & O_PATH && !allowPath ? fail(EBADF) : f;
   }
   install(file: OpenFile, _closeOnExec: boolean, min = 0): number {
     for (let fd = min; fd < 1024; fd++) {

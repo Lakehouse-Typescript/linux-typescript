@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { inet, World } from './support/program.ts';
+import { O_PATH } from '../../src/fs/vfs.ts';
+import { SCM_RIGHTS, SOL_SOCKET } from '../../src/net/constants.ts';
+import { inet, nameOf, World } from './support/program.ts';
 
 test('tcp over loopback', () => {
   const w = new World();
@@ -32,4 +34,17 @@ test('unix sockets', () => {
   const [a, b] = p.pair();
   assert.equal(p.send(a, 'x'), 1);
   assert.equal(p.recv(b), 'x');
+});
+
+test('a descriptor that is only a place can be sent, not used', () => {
+  const w = new World();
+  const p = w.program();
+  const [a, b] = p.pair();
+  const [place] = p.pair();
+  p.task.files.get(place).flags |= O_PATH;
+  assert.equal(nameOf(p.send(place, 'x')), 'EBADF');
+  const rights = { level: SOL_SOCKET, type: SCM_RIGHTS, data: new Uint8Array([place, 0, 0, 0]) };
+  assert.equal(p.sendmsg(a, 'x', [rights]), 1);
+  const got = p.recvmsg(b);
+  assert.ok(typeof got !== 'string' && got.controls[0]?.type === SCM_RIGHTS);
 });

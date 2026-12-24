@@ -86,7 +86,7 @@ export function segmentArrived(c: Conn, p: Packet, h: Header): void {
       if (seq === c.irs) {
         if (!c.held) sendSyn(c);
       } else if (c.listener) {
-        c.ns.tcp.resetFor(p, h);
+        c.ns.tcp.resetFor(p, h, false, { sock: c.sock, conn: c });
         c.finish();
       } else challenge(c);
       return;
@@ -144,7 +144,7 @@ function marks(c: Conn, p: Packet, h: Header, length: number): void {
 function answerArrived(c: Conn, p: Packet, h: Header): void {
   const { flags } = h;
   if (flags & ACK && near(c.next, h.ack) !== c.next) {
-    if (!(flags & RST)) c.ns.tcp.resetFor(p, h);
+    if (!(flags & RST)) c.ns.tcp.resetFor(p, h, false, { sock: c.sock, conn: c });
     // The other end remembered an old connection, and now it does not any more.
     if (c.ack.timeouts === 0) c.waitFor(WAIT_RTO, SOON);
     return;
@@ -175,7 +175,7 @@ function answerArrived(c: Conn, p: Packet, h: Header): void {
 function openingAck(c: Conn, p: Packet, h: Header, length: number): boolean {
   const ack = near(c.next, h.ack);
   if (ack !== c.next) {
-    c.ns.tcp.resetFor(p, h);
+    c.ns.tcp.resetFor(p, h, false, { sock: c.sock, conn: c });
     return false;
   }
   const { listener } = c;
@@ -270,7 +270,7 @@ function text(c: Conn, p: Packet, h: Header, seq: number, length: number): void 
     if (c.orphan || (c.sock.deaf && c.state !== ESTABLISHED)) {
       // Nobody is left who could read it, RFC 9293 3.6.1.
       ns.mib.tcpExt.TCPAbortOnData++;
-      ns.tcp.resetFor(p, h);
+      ns.tcp.resetFor(p, h, false, { sock: c.sock, conn: c });
       if (c.orphan) c.finish();
       else c.reset();
       return;

@@ -47,6 +47,7 @@ function ship(c: Conn, p: Packet, packets: number, capable = false): void {
   p.mark = sock.mark;
   p.priority = sock.priority;
   p.sock = sock;
+  p.conn = c;
   c.segmentsOut += packets;
   ns.mib.tcp.OutSegs += packets;
   const path = c.currentPath();

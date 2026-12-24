@@ -354,7 +354,7 @@ export class UnixSocket extends Socket {
           const n = data.length >> 2;
           if (n + (files?.length ?? 0) > MAX_FILES) fail(EINVAL);
           const r = new StructReader(data);
-          for (let i = 0; i < n; i++) (files ??= []).push(task.files.get(r.i32()).hold());
+          for (let i = 0; i < n; i++) (files ??= []).push(task.files.get(r.i32(), true).hold());
         } else if (type === SCM_CREDENTIALS) cred = this.claimed(task, data);
         else fail(EINVAL);
       }

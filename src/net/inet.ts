@@ -18,7 +18,7 @@ import type { NetNamespace } from './namespace.ts';
 import type { Packet } from './packet.ts';
 import { describe6, SentHeaders, setsHeader } from './headers6.ts';
 import { answerOptions, pathWith, programOptions } from './options4.ts';
-import { query } from './routing.ts';
+import { nearest, query } from './routing.ts';
 import type { Path } from './routing.ts';
 import { addressFamily, inetAddress, readInet } from './sockaddr.ts';
 import type { Endpoint } from './sockaddr.ts';
@@ -47,6 +47,8 @@ export interface SendChoice {
   headers: SentHeaders | null;
   dontFragment: number;
   segment: number;
+  /** Only to hosts that are on the link, SO_DONTROUTE. */
+  direct: boolean;
 }
 
 export abstract class InetSocket extends Socket {
@@ -173,7 +175,7 @@ export abstract class InetSocket extends Socket {
       if (isMulticast(dst)) return scope || this.multicastDevice6;
       return isLinkLocal6(dst) ? scope : this.unicastDevice;
     }
-    return isMulticast(dst) || dst === 0xffffffff ? this.multicastDevice || this.unicastDevice : this.unicastDevice;
+    return isMulticast(dst) ? this.multicastDevice : this.unicastDevice;
   }
 
   /** The way for connect(2), which does not care about source routes. They only matter for what is sent later. */
@@ -189,7 +191,10 @@ export abstract class InetSocket extends Socket {
     if (src !== null && typeof src !== typeof dst) fail(typeof dst === 'number' ? ENETUNREACH : EINVAL);
     const path = pathWith(
       this.ns.routes,
-      query(dst, { src, oif: choice.oif, tos: choice.tos, mark: choice.mark, uid: this.creator.uid, protocol: this.protocol, sport: this.localPort, dport: port }),
+      query(dst, {
+        src, oif: choice.oif, tos: choice.tos, mark: choice.mark, uid: this.creator.uid, protocol: this.protocol,
+        sport: this.localPort, dport: port, minScope: nearest(dst, choice.direct),
+      }),
       typeof dst === 'number' ? (choice.options ?? this.ipOptions) : null,
     );
     if (typeof path === 'number') {
@@ -232,7 +237,7 @@ export abstract class InetSocket extends Socket {
     const sender = typeof dst === 'string' ? this.sender6 : null;
     return {
       oif: this.boundDevice || sender?.oif || this.deviceFor(dst, scope), src: sender?.src ?? null, ttl: -1, tos: typeof dst === 'number' ? this.tos : this.tclass,
-      mark: this.mark, options: null, headers: null, dontFragment: -1, segment: 0,
+      mark: this.mark, options: null, headers: null, dontFragment: -1, segment: 0, direct: this.dontRoute,
     };
   }
 

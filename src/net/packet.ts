@@ -5,6 +5,7 @@ import { ETH_P_IP, IPPROTO_UDPLITE, PACKET_HOST } from './constants.ts';
 import type { NetDevice } from './device.ts';
 import type { Flow } from './nf/flow.ts';
 import type { Socket } from './socket.ts';
+import type { Conn } from './tcp/conn.ts';
 
 /** Room kept in front of the first header, so that lower layers can add theirs without copying. */
 export const HEADROOM = 80;
@@ -42,6 +43,8 @@ export class Packet {
   vlan = -1;
   /** Sender on this machine. */
   sock: Socket | null = null;
+  /** The connection it belongs to, if it is one of our segments. */
+  conn: Conn | null = null;
   /** Connection tracking, see nf/conntrack.ts. */
   flow: Flow | null = null;
   flowReply = false;
@@ -153,6 +156,7 @@ export class Packet {
     p.stamp = this.stamp;
     p.vlan = this.vlan;
     p.sock = this.sock;
+    p.conn = this.conn;
     p.flow = this.flow;
     p.flowReply = this.flowReply;
     p.untracked = this.untracked;

@@ -454,6 +454,7 @@ export class Veth extends NetDevice {
 /** Forget what only makes sense on the sending side. */
 export function leaveHost(p: Packet): void {
   p.sock = null;
+  p.conn = null;
   p.flow = null;
   p.flowReply = false;
   p.flowState = 0;

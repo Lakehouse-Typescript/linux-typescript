@@ -12,6 +12,7 @@ import type { NetDevice } from './device.ts';
 import { Discovery } from './discovery.ts';
 import { RTN_LOCAL, RTN_MULTICAST, RTN_UNICAST } from './fib.ts';
 import { Reassembler } from './fragment.ts';
+import { isWatched, mayLeave } from './group-programs.ts';
 import { ICMP6_PARAM_PROBLEM, ICMP6_TIME_EXCEEDED, ICMP6_TOO_BIG, ICMP6_UNREACHABLE, Icmp6 } from './icmp6.ts';
 import type { SendOptions } from './ipv4.ts';
 import { Mld } from './mld.ts';
@@ -313,13 +314,17 @@ export class Ipv6 {
   }
 
   output(p: Packet, path: Path): number {
-    const { mib, filter } = this.ns;
-    mib.ip6.OutRequests++;
+    this.ns.mib.ip6.OutRequests++;
+    return this.outputWhole(p, path);
+  }
+  /** The same for a header that a program wrote, which does not count as a request. */
+  outputWhole(p: Packet, path: Path): number {
+    const { filter } = this.ns;
     if (filter !== null) {
       const before = p.dst;
       const { mark } = p;
       const q = filter.pass(HOOK_OUT, AF_INET6, p, null, path.dev);
-      if (!q) return -EPERM;
+      if (!q) return this.discarded(p, -EPERM);
       p = q;
       if (p.dst !== before || p.mark !== mark) {
         const again = this.ns.routes.output(query(p.dst, { src: p.src, tos: p.tos, mark: p.mark, protocol: p.proto }));
@@ -336,8 +341,10 @@ export class Ipv6 {
     this.ns.mib.ip6.OutMcastPkts++;
     this.ns.mib.ip6.OutMcastOctets += p.length;
     if (p.looped || path.dev === this.ns.lo || !inGroup(path.dev, path.dst as Ip6)) return;
-    const c = p.copy();
+    let c: Packet | null = p.copy();
     c.off = c.net;
+    if (this.ns.filter !== null) c = this.ns.filter.pass(HOOK_POST, AF_INET6, c, null, path.dev);
+    if (!c) return;
     c.looped = true;
     c.kind = PACKET_HOST;
     c.dev = path.dev;
@@ -353,11 +360,15 @@ export class Ipv6 {
     const { filter } = this.ns;
     p.protocol = ETH_P_IPV6;
     p.off = p.net;
-    if (p.ttl === 0) return 0;
+    if (p.ttl === 0 && path.type === RTN_MULTICAST && path.dev !== this.ns.lo) return 0;
     if (filter !== null) {
       const q = filter.pass(HOOK_POST, AF_INET6, p, null, path.dev);
-      if (!q) return -EPERM;
+      if (!q) return this.discarded(p, -EPERM);
       p = q;
+    }
+    if (p.sock !== null && isWatched(p.sock)) {
+      const e = mayLeave(p, path.dev);
+      if (e < 0) return this.discarded(p, e);
     }
     if (p.length > path.mtu) {
       if (p.segmentSize > 0) {
@@ -371,6 +382,10 @@ export class Ipv6 {
     return 0;
   }
 
+  private discarded(p: Packet, e: number): number {
+    if (p.conn === null) this.ns.mib.ip6.OutDiscards++;
+    return e;
+  }
   tooBig(quoted: Packet, mtu: number): void {
     const { routes } = this.ns;
     const oif = quoted.dev && needsScope(quoted.dst as Ip6) ? quoted.dev.index : 0;

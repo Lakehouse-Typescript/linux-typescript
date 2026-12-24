@@ -1,0 +1,31 @@
+protocol 1, 0 bytes EFAULT
+protocol 2, 0 bytes 0 Ip:InReceives+1 Ip:InDelivers+1 Ip:OutRequests+1 Ip:OutTransmits+1
+protocol 200, 0 bytes 0 Ip:InReceives+1 Ip:InDelivers+1 Ip:OutRequests+1 Ip:OutTransmits+1
+protocol 1, 1 bytes EFAULT
+protocol 2, 1 bytes 1 Ip:InReceives+1 Ip:InDelivers+1 Ip:OutRequests+1 Ip:OutTransmits+1
+protocol 200, 1 bytes 1 Ip:InReceives+1 Ip:InDelivers+1 Ip:OutRequests+1 Ip:OutTransmits+1
+no route EFAULT
+no permission EFAULT
+# messages
+0800 2 Ip:InReceives+1 Ip:InDelivers+1 Ip:OutRequests+1 Ip:OutTransmits+1 Icmp:InMsgs+1 Icmp:InErrors+1 Icmp:InCsumErrors+1 Icmp:OutMsgs+1 Icmp:OutEchos+1 IcmpMsg:OutType8+1
+0800f7ff 4 Ip:InReceives+1 Ip:InDelivers+1 Ip:OutRequests+1 Ip:OutTransmits+1 Icmp:InMsgs+1 Icmp:InErrors+1 Icmp:OutMsgs+1 Icmp:OutEchos+1 IcmpMsg:OutType8+1
+0000ffff 4 Ip:InReceives+1 Ip:InDelivers+1 Ip:OutRequests+1 Ip:OutTransmits+1 Icmp:InMsgs+1 Icmp:InErrors+1 Icmp:OutMsgs+1 Icmp:OutEchoReps+1 IcmpMsg:OutType0+1
+63009cff 4 Ip:InReceives+1 Ip:InDelivers+1 Ip:OutRequests+1 Ip:OutTransmits+1 Icmp:InMsgs+1 Icmp:InErrors+1 Icmp:OutMsgs+1 IcmpMsg:OutType99+1
+0800f7ff0000 6 Ip:InReceives+1 Ip:InDelivers+1 Ip:OutRequests+1 Ip:OutTransmits+1 Icmp:InMsgs+1 Icmp:InErrors+1 Icmp:OutMsgs+1 Icmp:OutEchos+1 IcmpMsg:OutType8+1
+0800f7ff000000 7 Ip:InReceives+1 Ip:InDelivers+1 Ip:OutRequests+1 Ip:OutTransmits+1 Icmp:InMsgs+1 Icmp:InErrors+1 Icmp:OutMsgs+1 Icmp:OutEchos+1 IcmpMsg:OutType8+1
+0300fcff00000000 8 Ip:InReceives+1 Ip:InDelivers+1 Ip:OutRequests+1 Ip:OutTransmits+1 Icmp:InMsgs+1 Icmp:InErrors+1 Icmp:InDestUnreachs+1 Icmp:OutMsgs+1 Icmp:OutDestUnreachs+1 IcmpMsg:InType3+1 IcmpMsg:OutType3+1
+63009cff00000000 8 Ip:InReceives+1 Ip:InDelivers+1 Ip:OutRequests+1 Ip:OutTransmits+1 Icmp:InMsgs+1 Icmp:InErrors+1 Icmp:OutMsgs+1 IcmpMsg:InType99+1 IcmpMsg:OutType99+1
+63009cfe00000000 8 Ip:InReceives+1 Ip:InDelivers+1 Ip:OutRequests+1 Ip:OutTransmits+1 Icmp:InMsgs+1 Icmp:InErrors+1 Icmp:InCsumErrors+1 Icmp:OutMsgs+1 IcmpMsg:OutType99+1
+0d00f2ff00000000 8 Ip:InReceives+1 Ip:InDelivers+1 Ip:OutRequests+1 Ip:OutTransmits+1 Icmp:InMsgs+1 Icmp:InErrors+1 Icmp:InTimestamps+1 Icmp:OutMsgs+1 Icmp:OutTimestamps+1 IcmpMsg:InType13+1 IcmpMsg:OutType13+1
+0800b6be41410000 8 Ip:InReceives+2 Ip:InDelivers+2 Ip:OutRequests+2 Ip:OutTransmits+2 Icmp:InMsgs+2 Icmp:InEchos+1 Icmp:InEchoReps+1 Icmp:OutMsgs+2 Icmp:OutEchos+1 Icmp:OutEchoReps+1 IcmpMsg:InType0+1 IcmpMsg:InType8+1 IcmpMsg:OutType0+1 IcmpMsg:OutType8+1
+0000bebe41410000 8 Ip:InReceives+1 Ip:InDelivers+1 Ip:OutRequests+1 Ip:OutTransmits+1 Icmp:InMsgs+1 Icmp:InEchoReps+1 Icmp:OutMsgs+1 Icmp:OutEchoReps+1 IcmpMsg:InType0+1 IcmpMsg:OutType0+1
+0d00f2ff00000000000000000000000000000000 20 Ip:InReceives+2 Ip:InDelivers+2 Ip:OutRequests+2 Ip:OutTransmits+2 Icmp:InMsgs+2 Icmp:InTimestamps+1 Icmp:InTimestampReps+1 Icmp:OutMsgs+2 Icmp:OutEchoReps+1 Icmp:OutTimestamps+1 IcmpMsg:InType13+1 IcmpMsg:InType14+1 IcmpMsg:OutType0+1 IcmpMsg:OutType13+1
+# with their header
+icmp 28 Ip:InReceives+2 Ip:InDelivers+2 Ip:OutRequests+1 Ip:OutTransmits+2 Icmp:InMsgs+2 Icmp:InEchos+1 Icmp:InEchoReps+1 Icmp:OutMsgs+2 Icmp:OutEchos+1 Icmp:OutEchoReps+1 IcmpMsg:InType0+1 IcmpMsg:InType8+1 IcmpMsg:OutType0+1 IcmpMsg:OutType8+1
+udp 28 Ip:InReceives+2 Ip:InDelivers+2 Ip:OutRequests+1 Ip:OutTransmits+2 Icmp:InMsgs+1 Icmp:InErrors+1 Icmp:InDestUnreachs+1 Icmp:OutMsgs+1 Icmp:OutDestUnreachs+1 IcmpMsg:InType3+1 IcmpMsg:OutType3+1 Udp:NoPorts+1
+no hops left 28 Ip:InReceives+2 Ip:InDelivers+2 Ip:OutRequests+1 Ip:OutTransmits+2 Icmp:InMsgs+1 Icmp:InErrors+1 Icmp:InDestUnreachs+1 Icmp:OutMsgs+1 Icmp:OutDestUnreachs+1 IcmpMsg:InType3+1 IcmpMsg:OutType3+1 Udp:NoPorts+1
+too short EINVAL
+# hops
+multicast with 1 b'x'
+multicast with 0 b'x'
+fewer than wanted b'x'

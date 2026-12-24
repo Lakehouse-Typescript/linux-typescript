@@ -15,6 +15,7 @@ This table names the document behind each part.
 | UDP, raw and ping sockets | RFC 768, 3828, 6935, udp(7), udplite(7), raw(7), icmp(7) |
 | TCP | RFC 9293, 5681, 6298, 6582, 7323, 2018, 2883, 6675, 6937, 8985, 9438, 5961, 6528, 3522, 3168, tcp(7), segments that a real system answers with and how long it waits |
 | Packet sockets with rings and fanout, classic BPF, programs on sockets | packet(7), structure layouts from the user headers, ring contents and errors observed with a C program on a real system, socket(7), what programs see and decide on every kind of socket of a real system, McCanne and Jacobson: The BSD Packet Filter (1993) |
+| Programs of control groups on packets, routes of SO_DONTROUTE, counters of raw messages | systemd.resource-control(5), socket(7), when programs are asked, what they are told and what the sender hears, all observed with programs on a real system |
 | Unix sockets | unix(7), queue lengths and errors observed on a real system |
 | /proc/net and network sysctls | proc(5), Documentation/networking/ip-sysctl.rst, files of a real system |
 | Bridge, VLAN, macvlan, ipvlan, veth, tun | IEEE 802.1D, 802.1Q and 802.1ad as described in public texts, Documentation/networking/tuntap.rst and ipvlan.rst, ip-link(8), bridge(8), behaviour of a real system |

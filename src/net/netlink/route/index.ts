@@ -5,7 +5,7 @@ import { AF_INET, AF_INET6 } from '../../constants.ts';
 import type { NetDevice } from '../../device.ts';
 import type { Announcer, NetNamespace } from '../../namespace.ts';
 import { refuse } from '../attributes.ts';
-import { NetlinkHub, NLM_F_APPEND, NLM_F_CREATE, NLM_F_DUMP, NLM_F_EXCL, NLM_F_REPLACE } from '../socket.ts';
+import { NetlinkHub, NLM_F_APPEND, NLM_F_BULK, NLM_F_CREATE, NLM_F_DUMP, NLM_F_EXCL, NLM_F_REPLACE } from '../socket.ts';
 import type { Answer, Protocol, Reply, Request } from '../socket.ts';
 import { addressMessage, delAddress, getAddress, newAddress } from './addresses.ts';
 import { delLink, linkProperty, newLink, setLink } from './link-edit.ts';
@@ -42,6 +42,7 @@ function* failing(e: unknown): Generator<Reply> {
 
 /** The third of each four message types asks for something. */
 const isGet = (type: number): boolean => (type & 3) === 2;
+const isDelete = (type: number): boolean => (type & 3) === 1;
 
 export const routeProtocol: Protocol = {
   groups: M.GROUPS,
@@ -63,6 +64,7 @@ export const routeProtocol: Protocol = {
       return { dump: h.dump(q), filtered: h.filtered?.(q) ?? false };
     }
     if (!h.run) return refuse(EOPNOTSUPP);
+    if (isDelete(r.type) && r.flags & NLM_F_BULK) return refuse(EOPNOTSUPP, 'Bulk delete is not supported');
     const hub = NetlinkHub.of(r.sock.ns);
     hub.cause = r;
     try {

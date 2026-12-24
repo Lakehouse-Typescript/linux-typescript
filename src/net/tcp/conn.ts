@@ -8,7 +8,7 @@ import type { SendOptions } from '../ipv4.ts';
 import { IPPROTO_TCP } from '../constants.ts';
 import type { NetNamespace } from '../namespace.ts';
 import { pathWith } from '../options4.ts';
-import { query } from '../routing.ts';
+import { nearest, query } from '../routing.ts';
 import type { Path } from '../routing.ts';
 import { LazyTimer } from '../timer.ts';
 import { AckState } from './ack.ts';
@@ -57,6 +57,8 @@ export class Conn {
   options: Record<string, unknown> | null = null;
   /** No program holds this end any more. */
   orphan = false;
+  /** It only waits for its end, and belongs to nobody any more. */
+  unowned = false;
 
   // Sending.
   readonly out: SendQueue;
@@ -236,7 +238,7 @@ export class Conn {
       this.ns.routes,
       query(this.remoteIp, {
         src: this.localIp, oif: this.oif, tos: this.ipOut.tos, mark: sock.mark, uid: sock.creator.uid, protocol: IPPROTO_TCP,
-        sport: this.localPort, dport: this.remotePort,
+        sport: this.localPort, dport: this.remotePort, minScope: nearest(this.remoteIp, sock.dontRoute),
       }),
       this.ipOut.options ?? null,
     );

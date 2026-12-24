@@ -1,7 +1,7 @@
 /** UDP and UDP-Lite: RFC 768, RFC 3828, RFC 8200 8.1 and the behaviour described in udp(7) and udplite(7). */
 import type { TaskContext } from '../kernel/context.ts';
 import {
-  EADDRINUSE, EAGAIN, EDESTADDRREQ, EINVAL, EMSGSIZE, ENETUNREACH, ENOPROTOOPT, ENOTCONN, EOPNOTSUPP, fail,
+  EADDRINUSE, EAGAIN, EDESTADDRREQ, EINVAL, EMSGSIZE, ENETUNREACH, ENOBUFS, ENOPROTOOPT, ENOTCONN, EOPNOTSUPP, EPERM, fail,
 } from '../kernel/errno.ts';
 import type { Maybe } from '../kernel/wait.ts';
 import { POLLERR, POLLHUP, POLLIN, POLLOUT, POLLPRI, POLLRDHUP, POLLRDNORM, POLLWRBAND, POLLWRNORM } from '../kernel/wait.ts';
@@ -13,6 +13,7 @@ import { control32 } from './cmsg.ts';
 import * as C from './constants.ts';
 import type { NetDevice } from './device.ts';
 import { contextOf, Team } from './filter.ts';
+import { isWatched, mayArrive } from './group-programs.ts';
 import { ICMP_DEST_UNREACH } from './icmp.ts';
 import type { IcmpNotice } from './icmp.ts';
 import { Inbox } from './inbox.ts';
@@ -174,9 +175,10 @@ export class UdpSocket extends InetSocket {
     if (this.writeShut) return this.brokenPipe(task, m);
     const choice = this.choice(dst, scope);
     choice.segment = this.segment;
+    if (m.flags & C.MSG_DONTROUTE) choice.direct = true;
     if (m.control && m.control.length > 0) this.readControl(task, m.control, choice, dst);
     if (size > (typeof dst === 'number' ? MAX_PAYLOAD : 65535 - HEADER)) return -EMSGSIZE;
-    if (!m.name && !m.control && dst === this.remoteIp) path = this.connectedPath();
+    if (!m.name && !m.control && dst === this.remoteIp && choice.direct === this.dontRoute) path = this.connectedPath();
     else path = this.route(dst, port, choice);
     if (m.flags & C.MSG_MORE || this.cork) {
       this.corked = { parts: [], size: 0, path, port, choice };
@@ -251,20 +253,22 @@ export class UdpSocket extends InetSocket {
     p.mark = choice.mark;
     p.priority = this.priority;
     p.sock = this;
-    this.mib(v4).OutDatagrams++;
     const ttl = choice.ttl >= 0 ? choice.ttl : this.hopLimit(path);
     if (v4) {
-      return this.lenient(this.ns.ip4.send(p, path, {
+      return this.outcome(v4, this.ns.ip4.send(p, path, {
         protocol: this.protocol, ttl, tos: choice.tos, dontFragment, options: choice.options ?? this.ipOptions, noLoop: !this.multicastLoop,
       }));
     }
-    return this.lenient(this.ns.ip6.send(p, path, {
+    return this.outcome(v4, this.ns.ip6.send(p, path, {
       protocol: this.protocol, ttl, tos: choice.tos, dontFragment, headers: choice.headers ?? this.headers6, noLoop: !this.multicastLoop6,
     }));
   }
   /** Lost packets are not an error of the call, unless the program wants to hear about them. */
-  private lenient(e: number): number {
-    return e === -EMSGSIZE || e === -1 ? e : 0;
+  private outcome(v4: boolean, e: number): number {
+    const mib = this.mib(v4);
+    if (e === -ENOBUFS) mib.SndbufErrors++;
+    else if (e >= 0) mib.OutDatagrams++;
+    return e === -EMSGSIZE || e === -EPERM || (e === -ENOBUFS && this.wantsErrors) ? e : 0;
   }
 
   // ---- receiving
@@ -276,19 +280,15 @@ export class UdpSocket extends InetSocket {
 
   /** A datagram for this socket. `p.off` is the UDP header. */
   deliver(p: Packet): boolean {
-    if (this.protocol === C.IPPROTO_UDPLITE && !this.enoughCovered(p)) {
-      this.mib(typeof p.dst === 'number').InErrors++;
-      this.drops++;
-      return false;
-    }
+    if (this.protocol === C.IPPROTO_UDPLITE && !this.enoughCovered(p)) return this.rejected(p);
+    if (isWatched(this) && !mayArrive(this, null, p)) return this.rejected(p);
     const data = p.payload(HEADER);
     if (this.filter) {
       const keep = this.filter.program.run(contextOf(p, HEADER));
-      if (keep === 0) return true;
+      if (keep === 0) return this.rejected(p);
       if (keep < data.length + HEADER) p = shorten(p, Math.max(keep, HEADER));
     }
     if ((this.timestamps | this.timestamping) !== 0 && p.stamp === 0n) p.stamp = this.ns.kernel.realtime();
-    if (typeof p.src === 'number' ? this.minTtl > p.ttl : this.minHops6 > p.ttl) return true;
     const mib = this.mib(typeof p.dst === 'number');
     if (!this.inbox.push(p, p.payload(HEADER), chargeFor(data.length))) {
       mib.RcvbufErrors++;
@@ -297,6 +297,12 @@ export class UdpSocket extends InetSocket {
     }
     mib.InDatagrams++;
     return true;
+  }
+
+  private rejected(p: Packet): boolean {
+    this.mib(typeof p.dst === 'number').InErrors++;
+    this.drops++;
+    return false;
   }
 
   /** A program that asked for some coverage gets no datagram with less. Asking for 0 means all of it. */

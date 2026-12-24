@@ -41,9 +41,10 @@ export class Icmp6 {
     p.flatten();
     const b = p.buf;
     const at = p.transport;
-    if (p.end - at < 8 || !checkSum(p, IPPROTO_ICMPV6)) {
+    const damaged = !checkSum(p, IPPROTO_ICMPV6);
+    if (damaged) mib.icmp6.InCsumErrors++;
+    if (damaged || p.end - at < 8) {
       mib.icmp6.InErrors++;
-      if (p.end - at >= 8) mib.icmp6.InCsumErrors++;
       return;
     }
     const type = b[at]!;

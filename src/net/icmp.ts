@@ -100,9 +100,10 @@ export class Icmp4 {
     p.flatten();
     const b = p.buf;
     const at = p.transport;
-    if (p.end - at < 8 || (!p.unsummed && checksum(b, at, p.end) !== 0)) {
+    const damaged = !p.unsummed && checksum(b, at, p.end) !== 0;
+    if (damaged) mib.icmp.InCsumErrors++;
+    if (damaged || p.end - at < 8) {
       mib.icmp.InErrors++;
-      if (p.end - at >= 8) mib.icmp.InCsumErrors++;
       return;
     }
     const type = b[at]!;

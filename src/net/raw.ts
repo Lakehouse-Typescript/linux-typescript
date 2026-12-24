@@ -1,7 +1,7 @@
 /** Raw sockets, raw(7), and the ping sockets of icmp(7). */
 import type { TaskContext } from '../kernel/context.ts';
 import {
-  EACCES, EADDRINUSE, EAGAIN, EDESTADDRREQ, EINVAL, EMSGSIZE, ENETUNREACH, ENOPROTOOPT, ENOTCONN, EOPNOTSUPP, EPROTONOSUPPORT, fail,
+  EACCES, EADDRINUSE, EAGAIN, EDESTADDRREQ, EFAULT, EINVAL, EMSGSIZE, ENETUNREACH, ENOBUFS, ENOPROTOOPT, ENOTCONN, EOPNOTSUPP, EPROTONOSUPPORT, fail,
 } from '../kernel/errno.ts';
 import type { Maybe } from '../kernel/wait.ts';
 import { POLLERR, POLLIN, POLLOUT, POLLRDNORM, POLLWRBAND, POLLWRNORM } from '../kernel/wait.ts';
@@ -11,11 +11,13 @@ import { checksum, get16, get32, put16 } from './checksum.ts';
 import * as C from './constants.ts';
 import type { NetDevice } from './device.ts';
 import { contextOf } from './filter.ts';
+import { isWatched, mayArrive } from './group-programs.ts';
 import type { IcmpNotice } from './icmp.ts';
 import { Inbox } from './inbox.ts';
 import { InetSocket } from './inet.ts';
 import type { SendChoice } from './inet.ts';
 import type { NetNamespace } from './namespace.ts';
+import { count } from './mib.ts';
 import { finishAnySum } from './offload.ts';
 import { Packet } from './packet.ts';
 import type { Path } from './routing.ts';
@@ -76,6 +78,7 @@ abstract class MessageSocket extends InetSocket {
     else return -EDESTADDRREQ;
     if (this.pendingError) return -this.takeError();
     const choice = this.choice(e.ip, e.scope);
+    if (m.flags & C.MSG_DONTROUTE) choice.direct = true;
     if (m.control && m.control.length > 0) this.readControl(task, m.control, choice, e.ip);
     const data = m.data.takeAll();
     const r = this.transmit(data, e, choice);
@@ -83,6 +86,17 @@ abstract class MessageSocket extends InetSocket {
   }
   protected abstract transmit(data: Uint8Array, to: Endpoint, choice: SendChoice): number;
 
+  /** Messages of programs count like those of the kernel, whether they get anywhere or not. */
+  protected countIcmp(protocol: number, type: number): void {
+    const { mib } = this.ns;
+    if (protocol === C.IPPROTO_ICMP) {
+      mib.icmp.OutMsgs++;
+      count(mib.icmpOut, type);
+    } else if (protocol === C.IPPROTO_ICMPV6) {
+      mib.icmp6.OutMsgs++;
+      count(mib.icmp6Out, type);
+    }
+  }
   protected sendVia(p: Packet, path: Path, choice: SendChoice, protocol: number): number {
     const v4 = typeof path.dst === 'number';
     const ttl = choice.ttl >= 0 ? choice.ttl : this.hopLimit(path);
@@ -97,12 +111,17 @@ abstract class MessageSocket extends InetSocket {
       }
       dontFragment = false;
     }
+    this.countIcmp(protocol, p.buf[p.off]!);
     p.sock = this;
     p.mark = choice.mark;
     p.priority = this.priority;
     const o = { protocol, ttl, tos: choice.tos, dontFragment };
-    if (v4) return this.ns.ip4.send(p, path, { ...o, options, noLoop: !this.multicastLoop });
-    return this.ns.ip6.send(p, path, { ...o, headers, noLoop: !this.multicastLoop6 });
+    if (v4) return this.outcome(this.ns.ip4.send(p, path, { ...o, options, noLoop: !this.multicastLoop }));
+    return this.outcome(this.ns.ip6.send(p, path, { ...o, headers, noLoop: !this.multicastLoop6 }));
+  }
+  /** Programs that did not ask for errors are not told about packets that got lost. */
+  protected outcome(e: number): number {
+    return e === -ENOBUFS && !this.wantsErrors ? 0 : e;
   }
 
   override receive(task: TaskContext, m: Message): Maybe<number> {
@@ -112,6 +131,7 @@ abstract class MessageSocket extends InetSocket {
   }
   /** Receive what starts at `at`. */
   keep(p: Packet, at: number): void {
+    if (isWatched(this) && !mayArrive(this, null, p)) return;
     let data = p.buf.subarray(at, p.end);
     if (this.filter) {
       const keep = this.filter.program.run(contextOf(p, p.transport - at, at));
@@ -174,6 +194,8 @@ export class RawSocket extends MessageSocket {
   }
 
   protected override transmit(data: Uint8Array, to: Endpoint, choice: SendChoice): number {
+    // Without type and code there is nothing that routing rules could look at.
+    if (!this.headerIncluded && (this.protocol === C.IPPROTO_ICMP || this.protocol === C.IPPROTO_ICMPV6) && data.length < 2) return -EFAULT;
     const path = this.route(to.ip, to.port, choice);
     if (this.headerIncluded) return this.sendWhole(data, path, choice);
     const p = Packet.make(data.length);
@@ -211,7 +233,8 @@ export class RawSocket extends MessageSocket {
       p.dst = path.dst;
       p.proto = b[at + 6]!;
       p.ttl = b[at + 7]!;
-      return this.ns.ip6.output(p, path);
+      this.countIcmp(p.proto, b[p.transport] ?? 0);
+      return this.outcome(this.ns.ip6.outputWhole(p, path));
     }
     const header = (data[0]! & 15) * 4;
     if (data.length < 20 || header < 20 || header > data.length) return -EINVAL;
@@ -226,7 +249,8 @@ export class RawSocket extends MessageSocket {
     p.proto = b[at + 9]!;
     p.ttl = b[at + 8]!;
     p.tos = b[at + 1]!;
-    return this.ns.ip4.output(p, path);
+    this.countIcmp(p.proto, b[p.transport] ?? 0);
+    return this.outcome(this.ns.ip4.outputWhole(p, path));
   }
 
   /** A packet of the right protocol came in. `p.off` is the transport header. */
@@ -328,6 +352,10 @@ export class PingSocket extends MessageSocket {
     return this.sendVia(p, path, choice, this.protocol);
   }
 
+  protected override outcome(e: number): number {
+    return e;
+  }
+
   offer(p: Packet, dev: NetDevice): void {
     if (!isAny(this.localIp) && this.localIp !== p.dst) return;
     if (this.remoteIp !== null && this.remoteIp !== p.src) return;
@@ -372,7 +400,7 @@ export class RawSockets {
   /** Returns true when somebody took the packet. */
   receive(p: Packet, dev: NetDevice): boolean {
     let taken = false;
-    for (const s of [...this.sockets]) {
+    for (const s of [...this.sockets].reverse()) {
       if (s.protocol !== p.proto || s.protocol === C.IPPROTO_RAW) continue;
       // Everybody gets their own view of the packet, because protocols change the current layer.
       if (s.offer(p, dev)) taken = true;

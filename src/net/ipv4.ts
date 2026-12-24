@@ -13,6 +13,7 @@ import { countMarks } from './mib.ts';
 import type { NetDevice } from './device.ts';
 import { RT_SCOPE_LINK, RTN_BROADCAST, RTN_LOCAL, RTN_MULTICAST, RTN_UNICAST } from './fib.ts';
 import { Reassembler } from './fragment.ts';
+import { isWatched, mayLeave } from './group-programs.ts';
 import { ICMP_DEST_UNREACH, ICMP_PARAMETERPROB, ICMP_TIME_EXCEEDED, Icmp4 } from './icmp.ts';
 import { Igmp } from './igmp.ts';
 import type { SentHeaders } from './headers6.ts';
@@ -409,13 +410,17 @@ export class Ipv4 {
 
   /** Send a packet that has its IP header already. */
   output(p: Packet, path: Path): number {
-    const { mib, filter } = this.ns;
-    mib.ip.OutRequests++;
+    this.ns.mib.ip.OutRequests++;
+    return this.outputWhole(p, path);
+  }
+  /** The same for a header that a program wrote, which does not count as a request. */
+  outputWhole(p: Packet, path: Path): number {
+    const { filter } = this.ns;
     if (filter !== null) {
       const before = p.dst;
       const { mark } = p;
       const q = filter.pass(HOOK_OUT, AF_INET, p, null, path.dev);
-      if (!q) return -EPERM;
+      if (!q) return this.discarded(p, -EPERM);
       p = q;
       if (p.dst !== before || p.mark !== mark) {
         // The filter changed something that routing depends on.
@@ -441,8 +446,10 @@ export class Ipv4 {
       mib.ipExt.OutBcastOctets += p.length;
     }
     if (path.dev === this.ns.lo) return;
-    const c = p.copy();
+    let c: Packet | null = p.copy();
     c.off = c.net;
+    if (this.ns.filter !== null) c = this.ns.filter.pass(HOOK_POST, AF_INET, c, null, path.dev);
+    if (!c) return;
     c.looped = true;
     c.kind = PACKET_HOST;
     c.dev = path.dev;
@@ -458,11 +465,15 @@ export class Ipv4 {
     p.protocol = ETH_P_IP;
     p.off = p.net;
     // Multicast with TTL 0 stays on this machine.
-    if (p.ttl === 0) return 0;
+    if (p.ttl === 0 && path.type === RTN_MULTICAST && path.dev !== this.ns.lo) return 0;
     if (filter !== null) {
       const q = filter.pass(HOOK_POST, AF_INET, p, null, path.dev);
-      if (!q) return -EPERM;
+      if (!q) return this.discarded(p, -EPERM);
       p = q;
+    }
+    if (p.sock !== null && isWatched(p.sock)) {
+      const e = mayLeave(p, path.dev);
+      if (e < 0) return this.discarded(p, e);
     }
     if (p.length > path.mtu) {
       if (p.segmentSize > 0) {
@@ -474,6 +485,11 @@ export class Ipv4 {
     }
     this.emit(p, path);
     return 0;
+  }
+  /** Nobody counts segments, because they will come again. */
+  private discarded(p: Packet, e: number): number {
+    if (p.conn === null) this.ns.mib.ip.OutDiscards++;
+    return e;
   }
   private emit(p: Packet, path: Path): void {
     const { mib } = this.ns;

@@ -7,6 +7,7 @@ import * as C from '../constants.ts';
 import type { FilterContext } from '../bpf.ts';
 import type { NetDevice } from '../device.ts';
 import { contextOf, Team } from '../filter.ts';
+import { isWatched, mayArrive } from '../group-programs.ts';
 import type { IcmpNotice } from '../icmp.ts';
 import type { NetNamespace } from '../namespace.ts';
 import { CT_RELATED } from '../nf/flow.ts';
@@ -21,7 +22,7 @@ import { SequenceSource } from './isn.ts';
 import { near } from './queues.ts';
 import { lateSegment, segmentArrived } from './receive.ts';
 import type { TcpSocket } from './socket.ts';
-import { CLOSE, SYN_SENT, TIME_WAIT } from './states.ts';
+import { CLOSE, FIN_WAIT2, SYN_SENT, TIME_WAIT } from './states.ts';
 
 /** What keeps a port busy: a socket, or a connection in TIME_WAIT, which does not need its socket any more. */
 type PortHolder = Pick<TcpSocket, 'localIp' | 'boundDevice' | 'reuseAddress' | 'reusePort' | 'listening' | 'portByUser' | 'creator' | 'family' | 'v6only'>;
@@ -257,6 +258,7 @@ export class TcpTable {
       return;
     }
     let c = this.find(p.dst, h.dport, p.src, h.sport, dev.index);
+    if (c !== null && (c.state === TIME_WAIT || (c.state === FIN_WAIT2 && c.orphan))) c.unowned = true;
     if (c !== null && c.state === TIME_WAIT) {
       if (!this.replaces(c, h)) {
         lateSegment(c, h, size);
@@ -274,6 +276,7 @@ export class TcpTable {
       mib.tcpExt.TCPMinTTLDrop++;
       return;
     }
+    if (isWatched(s) && c?.unowned !== true && !mayArrive(s, c, p)) return;
     if (s.filter !== null) {
       const keep = s.filter.program.run(contextOf(p, h.size));
       if (keep === 0) return;
@@ -311,8 +314,8 @@ export class TcpTable {
     p.off = p.net;
   }
 
-  /** Nobody expects this segment. Tell its sender, RFC 9293 3.10.7.1. */
-  resetFor(p: Packet, h: Header, always = false): void {
+  /** Nobody expects this segment. Tell its sender, RFC 9293 3.10.7.1. `by` is the socket that found out. */
+  resetFor(p: Packet, h: Header, always = false, by: { sock: TcpSocket; conn: Conn | null } | null = null): void {
     const { ns } = this;
     if (h.flags & RST || !(always || ns.routes.isLocal(p.dst) || this.listeners.has(0))) return;
     const options = answerOptions(p);
@@ -335,6 +338,10 @@ export class TcpTable {
       b[at + 13] = RST | ACK;
     }
     r.unsummed = true;
+    if (by !== null && by.conn?.unowned !== true) {
+      r.sock = by.sock;
+      r.conn = by.conn;
+    }
     if (ns.sysctl.fwmark_reflect) r.mark = p.mark;
     if (always && p.flow !== null) {
       r.flow = p.flow;

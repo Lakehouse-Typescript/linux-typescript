@@ -44,6 +44,9 @@ export function query(dst: Ip, fields: Partial<RouteQuery> = {}): RouteQuery {
   return { dst, src: null, oif: 0, iif: 0, tos: 0, mark: 0, uid: 0, protocol: 0, sport: 0, dport: 0, minScope: 0, ...fields };
 }
 
+/** The widest scope that a route may have when only hosts on the link will do, see SO_DONTROUTE. For IPv6 the option does nothing. */
+export const nearest = (dst: Ip, direct: boolean): number => (direct && typeof dst === 'number' ? RT_SCOPE_LINK : RT_SCOPE_UNIVERSE);
+
 export class Routes {
   readonly ns: NetNamespace;
   readonly fib4: Fib;

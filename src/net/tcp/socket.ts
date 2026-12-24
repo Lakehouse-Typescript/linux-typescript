@@ -17,7 +17,7 @@ import { InetSocket } from '../inet.ts';
 import type { NetNamespace } from '../namespace.ts';
 import type { Packet } from '../packet.ts';
 import { answerOptions, pathWith } from '../options4.ts';
-import { query } from '../routing.ts';
+import { nearest, query } from '../routing.ts';
 import type { Path } from '../routing.ts';
 import { addressFamily, readInet } from '../sockaddr.ts';
 import type { OptionInput, OptionValue } from '../sockopt.ts';
@@ -217,7 +217,10 @@ export class TcpSocket extends InetSocket {
     if (src !== null && typeof src !== typeof ip) fail(ENETUNREACH);
     const path = pathWith(
       this.ns.routes,
-      query(ip, { src, oif: choice.oif, tos: choice.tos, mark: choice.mark, uid: this.creator.uid, protocol: C.IPPROTO_TCP, sport: this.localPort, dport: e.port }),
+      query(ip, {
+        src, oif: choice.oif, tos: choice.tos, mark: choice.mark, uid: this.creator.uid, protocol: C.IPPROTO_TCP,
+        sport: this.localPort, dport: e.port, minScope: nearest(ip, choice.direct),
+      }),
       typeof ip === 'number' ? this.ipOptions : null,
     );
     if (typeof path === 'number') {
@@ -317,7 +320,7 @@ export class TcpSocket extends InetSocket {
     const { tcpExt } = ns.mib;
     if (h.flags & RST) return;
     if (h.flags & ACK) {
-      ns.tcp.resetFor(p, h);
+      ns.tcp.resetFor(p, h, false, { sock: this, conn: null });
       return;
     }
     if (!(h.flags & SYN) || h.flags & FIN) return;
@@ -414,6 +417,7 @@ export class TcpSocket extends InetSocket {
     const s = new TcpSocket(task, this.ns, this.family);
     Object.assign(s, c.options);
     s.ipOptions = c.ipOptions;
+    s.group = this.group;
     s.filter = this.filter?.hold() ?? null;
     s.filterLocked = this.filterLocked;
     s.idle = { ...s.idle };
