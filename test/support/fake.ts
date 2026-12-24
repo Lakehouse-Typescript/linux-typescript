@@ -31,6 +31,8 @@ export class FakeMemory implements UserMemory {
     this.check(addr, length);
     return this.bytes.slice(addr, addr + length);
   }
+  /** All of this memory is there from the beginning. */
+  expect(): void {}
   readInto(addr: number, dst: Uint8Array): void {
     this.check(addr, dst.length);
     dst.set(this.bytes.subarray(addr, addr + dst.length));
