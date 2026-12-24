@@ -13,7 +13,7 @@ This table names the document behind each part.
 | IPv4, ARP, ICMP, IGMP, fragments | RFC 791, 792, 815, 826, 1122, 1191, 1812, 2236, 5227, 6864, icmp(7), arp(7) |
 | IPv6, neighbour discovery, ICMPv6 | RFC 8200, 4291, 4443, 4861, 4862, 6724, 8201 |
 | UDP, raw and ping sockets | RFC 768, udp(7), raw(7), icmp(7) |
-| TCP | RFC 9293, 5681, 6298, 6582, 7323, 2018, 2883, 6675, 6937, 8985, 9438, 5961, 6528, 3522, tcp(7) |
+| TCP | RFC 9293, 5681, 6298, 6582, 7323, 2018, 2883, 6675, 6937, 8985, 9438, 5961, 6528, 3522, 3168, tcp(7), segments that a real system answers with and how long it waits |
 | Packet sockets with rings and fanout, classic BPF | packet(7), structure layouts from the user headers, ring contents and errors observed with a C program on a real system, McCanne and Jacobson: The BSD Packet Filter (1993) |
 | Unix sockets | unix(7), queue lengths and errors observed on a real system |
 | /proc/net and network sysctls | proc(5), Documentation/networking/ip-sysctl.rst, files of a real system |
@@ -22,6 +22,7 @@ This table names the document behind each part.
 | Packet filter: nf_tables, extensions of iptables, connection tracking, NAT | nft(8), iptables(8), iptables-extensions(8), conntrack(8), constants and layouts in the uapi headers, Documentation/networking/{nf_conntrack-sysctl,tproxy}.rst, RFC 5382, messages exchanged by `nft`, `iptables` and `conntrack` with a real system, counters of about 110 expressions there |
 | Gateway, DHCP and DNS servers, NAT to the host | RFC 2131, 2132, 1035, 6891, 4787. The addresses follow the user network of QEMU as its manual describes it |
 | Browser relay | RFC 6455, a protocol of our own |
+| Outputs in test/net/recorded | written by the scripts next to them on a real 6.18 system |
 | Device ioctls | netdevice(7), arp(7), answers of a real system |
 | Mount tree, mount calls | mount(2), umount(2), pivot_root(2), mount_setattr(2), mount_namespaces(7), the kernel document on shared subtrees |
 | tmpfs, page cache, regular files | tmpfs(5), read(2), write(2), fallocate(2), mmap(2), posix_fadvise(2) |
