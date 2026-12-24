@@ -246,7 +246,10 @@ export class AckState implements Window {
     this.newly = 0;
     this.rtt = -1;
     if (advanced) {
+      this.filledHole = false;
       out.acknowledge(ack, this.gone);
+      // What waited behind a hole at the other end was acknowledged late, which says nothing about the way there.
+      if (this.filledHole) this.rtt = -1;
       const first = out.first();
       if (first !== undefined && first.packets > 1) {
         this.uncount(first);
@@ -283,7 +286,9 @@ export class AckState implements Window {
     if (this.lostPackets > 0) this.resend();
   }
 
+  private filledHole = false;
   private readonly gone = (s: Segment): void => {
+    if (s.transmissions > 1) this.filledHole = true;
     this.uncount(s);
     if (!s.sacked) this.arrived(s);
   };

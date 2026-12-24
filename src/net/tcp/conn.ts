@@ -207,7 +207,7 @@ export class Conn {
     const { sock } = this;
     const found = this.ns.routes.output(
       query(this.remoteIp, {
-        src: this.localIp, oif: this.oif, tos: this.ipOut.tos, mark: sock.mark, uid: sock.created.uid, protocol: IPPROTO_TCP,
+        src: this.localIp, oif: this.oif, tos: this.ipOut.tos, mark: sock.mark, uid: sock.creator.uid, protocol: IPPROTO_TCP,
         sport: this.localPort, dport: this.remotePort,
       }),
     );

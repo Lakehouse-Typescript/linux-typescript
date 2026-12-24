@@ -93,7 +93,7 @@ export abstract class Socket extends OpenFile {
   readonly incoming = new WaitQueue();
   readonly outgoing = new WaitQueue();
   private readonly both = [this.incoming, this.outgoing];
-  readonly created: { uid: number; gid: number };
+  readonly creator: { uid: number; gid: number };
   private cookieValue = 0;
   closed = false;
 
@@ -154,7 +154,7 @@ export abstract class Socket extends OpenFile {
     this.family = family;
     this.type = type;
     this.protocol = protocol;
-    this.created = { uid, gid };
+    this.creator = { uid, gid };
     this.receiveBuffer = ns.sysctl.rmem_default;
     this.sendBuffer = ns.sysctl.wmem_default;
     ns.sockets.add(this);

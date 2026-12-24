@@ -173,7 +173,7 @@ export abstract class InetSocket extends Socket {
     if (src === null && typeof dst === 'number' && isMulticast(dst)) src = this.multicastSource;
     if (src !== null && typeof src !== typeof dst) fail(typeof dst === 'number' ? ENETUNREACH : EINVAL);
     const path = this.ns.routes.output(
-      query(dst, { src, oif: choice.oif, tos: choice.tos, mark: choice.mark, uid: this.created.uid, protocol: this.protocol, sport: this.localPort, dport: port }),
+      query(dst, { src, oif: choice.oif, tos: choice.tos, mark: choice.mark, uid: this.creator.uid, protocol: this.protocol, sport: this.localPort, dport: port }),
     );
     if (typeof path === 'number') {
       if (path === -ENETUNREACH) {

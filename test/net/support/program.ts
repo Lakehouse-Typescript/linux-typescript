@@ -109,6 +109,17 @@ export class Program {
   call(name: SyscallName, ...args: Argument[]): number {
     return this.world.kernel.complete(this.begin(name, args));
   }
+  /** A system call as part of a longer routine, for `kernel.spawn`. */
+  *step(name: SyscallName, ...args: Argument[]): Blocking<number> {
+    const r = this.begin(name, args);
+    return isBlocking(r) ? yield* r : r;
+  }
+  /** Another thread: the same descriptors, but memory of its own for calls that sleep. */
+  thread(): Program {
+    const t = new Program(this.world, { netns: this.task.netns });
+    (t.task as { files: unknown }).files = this.task.files;
+    return t;
+  }
   /** Make a system call in the background. */
   start(name: SyscallName, ...args: Argument[]): Job<number> {
     return this.world.kernel.spawn(this.begin(name, args));

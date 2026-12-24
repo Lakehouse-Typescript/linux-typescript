@@ -189,7 +189,7 @@ export class TcpSocket extends InetSocket {
     const src = isAny(this.localIp) ? null : this.localIp;
     if (src !== null && typeof src !== typeof ip) fail(ENETUNREACH);
     const path = this.ns.routes.output(
-      query(ip, { src, oif: choice.oif, tos: choice.tos, mark: choice.mark, uid: this.created.uid, protocol: C.IPPROTO_TCP, sport: this.localPort, dport: e.port }),
+      query(ip, { src, oif: choice.oif, tos: choice.tos, mark: choice.mark, uid: this.creator.uid, protocol: C.IPPROTO_TCP, sport: this.localPort, dport: e.port }),
     );
     if (typeof path === 'number') {
       if (path === -ENETUNREACH) this.ns.mib.ip.OutNoRoutes++;

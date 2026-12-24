@@ -70,7 +70,7 @@ function writeCookie(w: Writer, s: Socket): void {
 function sameCookie(s: Socket, low: number, high: number): boolean {
   return (low === NO_COOKIE && high === NO_COOKIE) || (low === s.cookie >>> 0 && high === Math.floor(s.cookie / 2 ** 32));
 }
-const userOf = (ns: NetNamespace, s: Socket): number => ns.owner.showUid(s.created.uid);
+const userOf = (ns: NetNamespace, s: Socket): number => ns.owner.showUid(s.creator.uid);
 
 // ---- TCP and UDP
 

@@ -50,7 +50,7 @@ function tcpFile(ns: NetNamespace, v6: boolean): string {
   const family = v6 ? C.AF_INET6 : C.AF_INET;
   for (const s of ns.tcp.allListeners()) {
     if (s.family !== family) continue;
-    add(`${endpoints(s.localIp, s.localPort, zeroLike(s), 0)} 0A 00000000:${hex(s.queued[0], 8)} 00:00000000 00000000 ${pad(userOf(ns, s.created.uid), 5)} ${pad(0, 8)} ${s.inode.ino} ${s.useCount} ${pointer(s)} 100 0 0 10 0`);
+    add(`${endpoints(s.localIp, s.localPort, zeroLike(s), 0)} 0A 00000000:${hex(s.queued[0], 8)} 00:00000000 00000000 ${pad(userOf(ns, s.creator.uid), 5)} ${pad(0, 8)} ${s.inode.ino} ${s.useCount} ${pointer(s)} 100 0 0 10 0`);
   }
   for (const c of ns.tcp.all()) if (c.sock.family === family) add(connLine(ns, c));
   return `${lines.join('\n')}\n`;
@@ -70,7 +70,7 @@ function connLine(ns: NetNamespace, c: Conn): string {
   if (c.state === TIME_WAIT || (c.state === FIN_WAIT2 && c.orphan)) {
     return `${ends} ${hex(c.state, 2)} 00000000:00000000 03:${when(c.life.deadline)} 00000000 ${pad(0, 5)} ${pad(0, 8)} 0 3 ${ref}`;
   }
-  const uid = pad(userOf(ns, c.sock.created.uid), 5);
+  const uid = pad(userOf(ns, c.sock.creator.uid), 5);
   if (c.state === SYN_RECV) return `${ends} 03 00000000:00000000 01:${when(c.timer.deadline)} ${hex(c.ack.timeouts, 8)} ${uid} ${pad(0, 8)} 0 0 ${ref}`;
   const { kind, deadline } = runningTimer(c);
   const cork = (c.quick > 0 ? 1 : 0) * 2 + (c.interactive ? 1 : 0);
@@ -91,7 +91,7 @@ function datagramFile(ns: NetNamespace, sockets: Iterable<InetSocket>, v6: boole
     const [receive] = s.memory;
     const port = isRaw(s) ? s.protocol : s.localPort;
     lines.push(
-      `${shift}${pad(port, 4)}: ${endpoints(s.localIp, port, s.remoteIp ?? zeroLike(s), s.remotePort)} ${connected ? '01' : '07'} 00000000:${hex(receive, 8)} 00:00000000 00000000 ${pad(userOf(ns, s.created.uid), 5)} ${pad(0, 8)} ${s.inode.ino} ${s.useCount + 1} ${pointer(s)} ${s.drops}`.padEnd(width),
+      `${shift}${pad(port, 4)}: ${endpoints(s.localIp, port, s.remoteIp ?? zeroLike(s), s.remotePort)} ${connected ? '01' : '07'} 00000000:${hex(receive, 8)} 00:00000000 00000000 ${pad(userOf(ns, s.creator.uid), 5)} ${pad(0, 8)} ${s.inode.ino} ${s.useCount + 1} ${pointer(s)} ${s.drops}`.padEnd(width),
     );
   }
   return `${lines.join('\n')}\n`;
@@ -112,7 +112,7 @@ function unixFile(ns: NetNamespace): string {
 function packetFile(ns: NetNamespace): string {
   let out = 'sk               RefCnt Type Proto  Iface R Rmem   User   Inode\n';
   for (const s of ns.taps.all()) {
-    out += `${pointer(s)} ${left(s.useCount + 1, 6)} ${left(s.type, 4)} ${low(s.wanted, 4)}   ${left(s.boundDevice, 5)} ${s.wanted ? 1 : 0} ${left(s.memory[0], 6)} ${left(userOf(ns, s.created.uid), 6)} ${left(s.inode.ino, 6)}\n`;
+    out += `${pointer(s)} ${left(s.useCount + 1, 6)} ${left(s.type, 4)} ${low(s.wanted, 4)}   ${left(s.boundDevice, 5)} ${s.wanted ? 1 : 0} ${left(s.memory[0], 6)} ${left(userOf(ns, s.creator.uid), 6)} ${left(s.inode.ino, 6)}\n`;
   }
   return out;
 }

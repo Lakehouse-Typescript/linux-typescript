@@ -397,7 +397,7 @@ export class UdpTable {
     for (const o of this.ports.get(port) ?? []) {
       if (o === s || (o.boundDevice && s.boundDevice && o.boundDevice !== s.boundDevice)) continue;
       if (o.reuseAddress && s.reuseAddress) continue;
-      if (o.reusePort && s.reusePort && o.created.uid === s.created.uid) continue;
+      if (o.reusePort && s.reusePort && o.creator.uid === s.creator.uid) continue;
       if (overlap(s, ip, o, o.localIp)) return true;
     }
     return false;
