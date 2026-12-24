@@ -1,4 +1,3 @@
-import { EBUSY, fail } from '../../kernel/errno.ts';
 import { crc32c } from './crc.ts';
 import type { Disk } from './device.ts';
 
@@ -33,14 +32,15 @@ export class MountGuard {
     this.view = new DataView(this.data.buffer);
   }
 
-  /** Take the disk. Fails with EBUSY when someone else has it. */
-  acquire(time: bigint): void {
+  /** Take the disk. Returns false when someone else has it, or had it when the power went off. */
+  acquire(time: bigint): boolean {
     this.disk.read(this.block, this.data);
-    if (this.view.getUint32(0, true) !== MAGIC || this.view.getUint32(SEQUENCE, true) !== CLEAN) fail(EBUSY);
+    if (this.view.getUint32(0, true) !== MAGIC || this.view.getUint32(SEQUENCE, true) !== CLEAN) return false;
     this.data.fill(0, NODE_NAME, DEVICE_NAME + 32);
     [...'linux-typescript'].forEach((c, i) => (this.data[NODE_NAME + i] = c.charCodeAt(0)));
     [...this.disk.device.name.slice(0, 31)].forEach((c, i) => (this.data[DEVICE_NAME + i] = c.charCodeAt(0) & 0xff));
     this.write(this.sequence, time);
+    return true;
   }
 
   /** Show that we are still here. Returns false when someone else is, too. */

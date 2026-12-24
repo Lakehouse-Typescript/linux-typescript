@@ -308,10 +308,12 @@ export class Groups {
       this.dropWindow(owner);
     }
     // No windows when space gets tight.
-    const extra = owner && available > g.clustersPerGroup / 4 ? Math.min(options.extra ?? 0, g.clustersPerGroup / 2) : 0;
+    const extra = owner && available > g.clustersPerGroup / 4 ? (options.extra ?? 0) : 0;
+    // No group has more than this.
+    const most = Math.min(want + extra, g.clustersPerGroup);
     const found =
-      this.search(goalGroup, goalBit, want + extra, options.continues === true) ??
-      (this.windows.size > 0 ? (this.dropWindows(), this.searchSmaller(goalGroup, goalBit, want + extra)) : this.searchSmaller(goalGroup, goalBit, want + extra));
+      this.search(goalGroup, goalBit, most, options.continues === true) ??
+      (this.windows.size > 0 ? (this.dropWindows(), this.searchSmaller(goalGroup, goalBit, most)) : this.searchSmaller(goalGroup, goalBit, Math.floor(most / 2)));
     if (!found) return fail(ENOSPC);
     const count = Math.min(want, found.count);
     const rest = found.count - count;

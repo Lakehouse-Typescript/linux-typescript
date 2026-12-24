@@ -47,6 +47,8 @@ export class Store {
   private readonly cache = new Map<number, Block>();
   /** Blocks to keep, except for those that cannot go. */
   maxBlocks: number;
+  /** Size of the cache that makes it worth looking for blocks to drop. */
+  private evictAt = 0;
   /** Changed since the last commit. */
   readonly changed = new Map<number, Block>();
   /** In the journal, but not yet in place. */
@@ -92,7 +94,7 @@ export class Store {
       block.used = true;
       return block;
     }
-    if (this.cache.size >= this.maxBlocks && this.depth === 0) this.evict();
+    if (this.cache.size >= this.evictAt && this.depth === 0) this.evict();
     block = new Block(nr, this.disk.blockSize);
     this.disk.read(nr, block.data);
     this.cache.set(nr, block);
@@ -160,7 +162,7 @@ export class Store {
   atomic<T>(fn: () => T): T {
     if (this.depth === 0) {
       if (this.frozen) fail(EROFS);
-      if (this.cache.size >= this.maxBlocks) this.evict();
+      if (this.cache.size >= this.evictAt) this.evict();
       this.failed = false;
     }
     this.depth++;
@@ -223,7 +225,9 @@ export class Store {
 
   /** Drop clean blocks that were not used lately. */
   private evict(): void {
-    let goal = Math.ceil(this.maxBlocks / 8);
+    if (this.cache.size < this.maxBlocks) return;
+    const step = Math.ceil(this.maxBlocks / 8);
+    let goal = step;
     for (const [nr, block] of this.cache) {
       if (goal === 0) break;
       if (block.pinned || block.used || this.changed.has(nr) || this.logged.has(nr)) {
@@ -238,6 +242,8 @@ export class Store {
       this.cache.delete(nr);
       goal = Math.max(0, goal - 1);
     }
+    // During a large transaction most blocks cannot go. Do not search in vain for each new one.
+    this.evictAt = Math.max(this.maxBlocks, this.cache.size + step);
   }
 
   /** Forget everything that can be read again. */

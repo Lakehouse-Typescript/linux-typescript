@@ -1,4 +1,4 @@
-import { EINVAL, EIO, ENOSPC, EROFS, EUCLEAN, Errno, fail, isErrno } from '../../kernel/errno.ts';
+import { EBUSY, EINVAL, EIO, ENOSPC, EROFS, EUCLEAN, Errno, fail, isErrno } from '../../kernel/errno.ts';
 import { CAP_SYS_RESOURCE } from '../../kernel/cred.ts';
 import type { KernelServices } from '../../kernel/services.ts';
 import { LOG_ERR, LOG_INFO, LOG_WARNING } from '../../kernel/services.ts';
@@ -313,7 +313,7 @@ export class Ext4Super extends SuperBlock {
     if (geo.incompat & INCOMPAT.MMP) {
       const block = this.superU32(SB.mmpBlock) + this.superU32(SB.mmpBlock + 4) * 2 ** 32;
       const guard = new MountGuard(this.disk, block, geo.checksums ? geo.seed : null);
-      guard.acquire(now);
+      if (!guard.acquire(now)) this.refuse(EBUSY, 'is used by another system. If it is not, "tune2fs -f -E clear_mmp" says so');
       this.guard = guard;
     }
     if (journal && journal.capacity < 256) this.refuse(EINVAL, 'journal is too small');

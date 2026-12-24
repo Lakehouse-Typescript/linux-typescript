@@ -156,6 +156,29 @@ for (const features of ['^orphan_file', 'orphan_file']) {
   });
 }
 
+test('protection against a second system', { skip: noTools }, () => {
+  const disk = makeImage(32 * MB, ['-t', 'ext4', '-O', 'mmp']);
+  const fs = mount(disk);
+  assert.throws(() => mount(disk), /EBUSY/);
+  fs.root.create('file', 0o100644, ROOT, 0);
+  fs.shutdown();
+  check(disk);
+  const again = mount(disk);
+  // Someone else takes the disk by force.
+  const other = mount(changed(disk, 'tune2fs', ['-f', '-E', 'clear_mmp', '{}']));
+  const block = new Uint8Array(4096);
+  const nr = new DataView(disk.toBytes().buffer).getUint32(1024 + 0x168, true);
+  other.device.read(nr * 4096, block);
+  block[4] = 77;
+  disk.write(nr * 4096, block);
+  again.root.create('other', 0o100644, ROOT, 0);
+  const { now } = again.kernel;
+  again.kernel.now = () => now.call(again.kernel) + 10e9;
+  again.writeback();
+  assert.ok(messages(again).some((m) => m.includes('used by another system')), messages(again).join('\n'));
+  assert.throws(() => again.root.create('more', 0o100644, ROOT, 0), /EROFS/);
+});
+
 test('space that is kept for root', { skip: noTools }, () => {
   const disk = makeImage(16 * MB, ['-t', 'ext4', '-m', '20', '-O', '^has_journal']);
   const fs = mount(disk);
