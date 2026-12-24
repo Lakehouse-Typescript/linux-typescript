@@ -242,6 +242,8 @@ export class Task implements TaskContext, HeapItem, Waiter {
   ns: Namespaces;
   cgroup!: Cgroup;
   comm: string;
+  /** Ran into a mistake in the kernel. */
+  oopsed = false;
 
   // ---- registers
 

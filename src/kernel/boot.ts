@@ -6,6 +6,7 @@ import { FileOps } from '../fs/ops.ts';
 import { ProcType } from '../fs/proc/index.ts';
 import { Devices } from '../fs/devices.ts';
 import { FileSystems } from '../fs/registry.ts';
+import { SysFsType } from '../fs/sysfs.ts';
 import { MemFs, TmpFsType } from '../fs/tmpfs.ts';
 import { makeDev, O_RDWR } from '../fs/vfs.ts';
 import type { SuperBlock } from '../fs/vfs.ts';
@@ -77,6 +78,7 @@ export function createKernel(options: BootOptions): Kernel {
   kernel.files = new FileOps(kernel, notifier);
   kernel.devices = new Devices(kernel);
   kernel.filesystems.register(new ProcType(kernel));
+  kernel.filesystems.register(new SysFsType(kernel));
   kernel.filesystems.adopt(NetStack.of(kernel).sockfs);
   kernel.messageQueues = new MqFsType(kernel);
   kernel.filesystems.register(kernel.messageQueues);

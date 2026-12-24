@@ -33,6 +33,7 @@ export class Settings {
   leaseBreakTime = 45;
   printk = [4, 4, 1, 7];
   dmesgRestrict = 0;
+  panicOnOops = 0;
   kptrRestrict = 0;
   perfEventParanoid = 2;
   aioMaxNr = 65536;

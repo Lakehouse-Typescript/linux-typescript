@@ -130,7 +130,7 @@ function table(fs: ProcFs): Record<string, Sysctl> {
     'kernel/overflowgid': kept(65534),
     'kernel/overflowuid': kept(65534),
     'kernel/panic': setting('panic', -0x80000000),
-    'kernel/panic_on_oops': kept(0),
+    'kernel/panic_on_oops': setting('panicOnOops', 0, 1),
     'kernel/panic_on_warn': kept(0),
     'kernel/perf_event_max_sample_rate': kept(100000),
     'kernel/perf_event_mlock_kb': kept(516),

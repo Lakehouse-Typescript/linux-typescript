@@ -2,12 +2,14 @@
  * Run programs of the Linux Test Project, each in a kernel of its own:
  *
  *   node tools/ltp.ts [-j jobs] [-o results.json] [-t seconds] [-v] BASE.tar BUILD INSTALLED [test ...]
+ *   node tools/ltp.ts -one test BASE.tar BUILD INSTALLED      (output as it comes)
  *
  * BASE is a root filesystem with the shared libraries the tests need (several archives with commas between), BUILD a
  * built source tree, INSTALLED the same after `make install`. Tests are names
  * from runtest/syscalls, or all of them.
  */
-import { spawn } from 'node:child_process';
+import { fork } from 'node:child_process';
+import type { ChildProcess } from 'node:child_process';
 import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { gunzipSync } from 'node:zlib';
@@ -30,7 +32,8 @@ while (args[0]?.startsWith('-')) {
   if (a === 'v') verbose = true;
   else options[a] = args.shift()!;
 }
-const one = options.one;
+const live = options.one !== undefined;
+let images: Uint8Array[] | null = null;
 const [base, build, installed, ...names] = args as [string, string, string, ...string[]];
 const tests = new Map<string, string>();
 for (const line of readFileSync(join(build, 'runtest/syscalls'), 'utf8').split('\n')) {
@@ -58,54 +61,94 @@ function filesFor(program: string): TarFile[] {
   return files;
 }
 
-function runOne(name: string): void {
+/** Run one test in a new kernel and answer with its exit code. */
+function runOne(name: string): Promise<{ code: number; output: string }> {
   const command = tests.get(name)!;
+  const decoder = new TextDecoder('latin1');
+  let output = '';
   const kernel = createKernel({
-    host: nodeHost((line) => process.stderr.write(`[kernel] ${line}\n`)),
+    host: nodeHost((line) => void (output += `[kernel] ${line}\n`)),
     logLevel: verbose ? 7 : 4, memoryMB: 1024,
-    console: { output: (b) => void process.stdout.write(b.slice()), size: { rows: 24, cols: 200, xpixel: 0, ypixel: 0 } },
+    console: {
+      output: (b) => {
+        if (output.length < 200000) output += decoder.decode(b.slice());
+        if (live) process.stdout.write(b.slice());
+      },
+      size: { rows: 24, cols: 200, xpixel: 0, ypixel: 0 },
+    },
   });
   const root = memoryRoot(kernel);
-  for (const name of base.split(',')) unpackTar(name.endsWith('gz') ? gunzipSync(readFileSync(name)) : new Uint8Array(readFileSync(name)), root.root);
+  for (const archive of (images ??= base.split(',').map((f) => (f.endsWith('gz') ? gunzipSync(readFileSync(f)) : new Uint8Array(readFileSync(f)))))) unpackTar(archive, root.root);
   unpackTar(packTar(filesFor(command.split(/\s/)[0]!)), root.root);
-  kernel.processes.onInitExit = (status) => {
-    kernel.halt();
-    process.exit(status & 0x7f ? 128 + (status & 0x7f) : status >> 8);
-  };
-  kernel.onPowerOff = () => process.exit(0);
-  kernel.onPanic = () => process.exit(255);
   const script = `mkdir -p /tmp /dev/shm; cd /tmp; ulimit -c 0; ${command}; exit $?`;
   const env = ['PATH=/opt/ltp/testcases/bin:/usr/sbin:/usr/bin:/sbin:/bin', 'LTPROOT=/opt/ltp', 'TMPDIR=/tmp', 'HOME=/root', 'LTP_COLORIZE_OUTPUT=0', 'LTP_TIMEOUT_MUL=1'];
-  startInit(kernel, root, { argv: ['/bin/sh', '-c', script], env });
+  return new Promise((done) => {
+    const end = (code: number): void => {
+      kernel.halt();
+      done({ code, output: output.replace(/\r/g, '') });
+    };
+    kernel.processes.onInitExit = (status) => end(status & 0x7f ? 128 + (status & 0x7f) : status >> 8);
+    kernel.onPowerOff = () => end(0);
+    kernel.onPanic = () => end(255);
+    startInit(kernel, root, { argv: ['/bin/sh', '-c', script], env });
+  });
+}
+
+/** One process runs many tests, which saves loading everything each time. A test that hangs costs a process. */
+class Worker {
+  private child: ChildProcess | null = null;
+  private stderr = '';
+  run(name: string): Promise<{ code: number; output: string }> {
+    const child = (this.child ??= this.spawn());
+    this.stderr = '';
+    return new Promise((done) => {
+      const finish = (r: { code: number; output: string }, keep: boolean): void => {
+        clearTimeout(timer);
+        child.removeAllListeners('message').removeAllListeners('exit');
+        if (!keep) {
+          child.kill('SIGKILL');
+          this.child = null;
+        }
+        done(r);
+      };
+      const timer = setTimeout(() => finish({ code: -1, output: this.stderr }, false), Number(options.t) * 1000);
+      child.once('message', (m) => finish(m as { code: number; output: string }, true));
+      child.once('exit', () => finish({ code: 254, output: this.stderr }, false));
+      child.send(name);
+    });
+  }
+  private spawn(): ChildProcess {
+    const child = fork(import.meta.filename, [...(verbose ? ['-v'] : []), '-serve', '1', base, build, installed], { stdio: ['ignore', 'pipe', 'pipe', 'ipc'], execArgv: ['--max-old-space-size=3000'] });
+    for (const s of [child.stdout!, child.stderr!]) s.on('data', (b: Buffer) => void (this.stderr = (this.stderr + b.toString('latin1')).slice(-100000)));
+    return child;
+  }
+  stop(): void {
+    this.child?.kill('SIGKILL');
+  }
 }
 
 async function runAll(): Promise<void> {
   const queue = names.length > 0 ? names : [...tests.keys()];
+  const alone = queue.length === 1;
   const results: Record<string, Result> = {};
   const next = async (): Promise<void> => {
+    const worker = new Worker();
     for (let name = queue.shift(); name; name = queue.shift()) {
       const began = Date.now();
-      const child = spawn(process.execPath, [import.meta.filename, ...(verbose ? ['-v'] : []), '-one', name, base, build, installed], { stdio: ['ignore', 'pipe', 'pipe'] });
-      let output = '';
-      const take = (b: Buffer): void => {
-        if (output.length < 200000) output += b.toString('latin1');
-      };
-      child.stdout.on('data', take);
-      child.stderr.on('data', take);
-      const timer = setTimeout(() => child.kill('SIGKILL'), Number(options.t) * 1000);
-      const code = await new Promise<number>((done) => child.on('close', (c, signal) => done(signal ? -1 : (c ?? -1))));
-      clearTimeout(timer);
-      results[name] = { code, seconds: (Date.now() - began) / 1000, output: output.replace(/\r/g, '') };
-      const word = code === 0 ? 'pass' : code === 32 ? 'conf' : code === -1 ? 'time' : 'FAIL';
-      if (names.length > 0 || code !== 0) process.stdout.write(`${word} ${name} ${code} ${results[name].seconds.toFixed(1)}s\n`);
-      if (names.length === 1) process.stdout.write(results[name].output);
+      const r = await worker.run(name);
+      results[name] = { ...r, seconds: (Date.now() - began) / 1000 };
+      const word = r.code === 0 ? 'pass' : r.code === 32 ? 'conf' : r.code === -1 ? 'time' : 'FAIL';
+      if (names.length > 0 || r.code !== 0) process.stdout.write(`${word} ${name} ${r.code} ${results[name].seconds.toFixed(1)}s\n`);
+      if (alone) process.stdout.write(r.output);
       if (options.o) writeFileSync(options.o, JSON.stringify(results, null, 1));
     }
+    worker.stop();
   };
-  await Promise.all(Array.from({ length: Number(options.j) }, next));
+  await Promise.all(Array.from({ length: Math.min(Number(options.j), queue.length) }, next));
   const count = (test: (c: number) => boolean): number => Object.values(results).filter((r) => test(r.code)).length;
   process.stdout.write(`${count((c) => c === 0)} passed, ${count((c) => c === 32)} not applicable, ${count((c) => c !== 0 && c !== 32)} failed\n`);
 }
 
-if (one) runOne(one);
+if (options.serve) process.on('message', (name: string) => void runOne(name).then((r) => process.send!(r)));
+else if (options.one) process.exit((await runOne(options.one)).code);
 else await runAll();

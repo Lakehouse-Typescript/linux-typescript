@@ -24,7 +24,7 @@ import type { MqFsType } from './ipc/mqueue.ts';
 import { Clock } from './clock.ts';
 import type { TimeSource } from './clock.ts';
 import type { UserNamespace } from './cred.ts';
-import { ENOSYS, Errno } from './errno.ts';
+import { EFAULT, ENOSYS, Errno } from './errno.ts';
 import type { Futexes } from './futex.ts';
 import type { PidNamespace } from './pid.ts';
 import type { Processes } from './processes.ts';
@@ -35,6 +35,7 @@ import { Signals } from './signal-delivery.ts';
 import {
   BUS_ADRALN,
   ILL_ILLOPC,
+  SI_KERNEL,
   SIGBUS,
   SIGILL,
   SIGKILL,
@@ -408,8 +409,11 @@ export class Kernel implements KernelServices, Machine, CpuHost {
   /** Continue unfinished kernel work. False when the thread sleeps again. */
   private resume(t: Task): boolean {
     const routine = t.routine!;
-    if (!routine.next().done) return false;
-    // Routines handle their own errors, what gets here is a bug in the kernel.
+    try {
+      if (!routine.next().done) return false;
+    } catch (e) {
+      this.oops(e);
+    }
     if (t.routine === routine) t.routine = null;
     return true;
   }
@@ -461,8 +465,19 @@ export class Kernel implements KernelServices, Machine, CpuHost {
   }
   private errorResult(e: unknown): number {
     if (e instanceof Errno) return -e.errno;
-    if (e instanceof RangeError && /call stack/i.test(e.message)) return -ENOSYS;
-    throw e;
+    return this.oops(e);
+  }
+  /** A mistake in the kernel itself: say where, and end only the program that ran into it. */
+  private oops(e: unknown): number {
+    const t = this.scheduler.current;
+    if (!t || this.settings.panicOnOops) throw e;
+    this.log(0, `Oops: ${e instanceof Error ? (e.stack ?? e.message) : String(e)}`);
+    this.log(0, `CPU: 0 PID: ${t.tid} Comm: ${t.comm} call ${t.syscallNr}`);
+    // Once more on the way out means that it cannot even be ended.
+    if (t.process.isInit || t.oopsed) this.panic('Fatal exception');
+    t.oopsed = true;
+    t.forceSignal({ signo: SIGKILL, code: SI_KERNEL });
+    return -EFAULT;
   }
 
   private *laterResult(t: Task, r: Blocking<number>): Blocking<void> {
