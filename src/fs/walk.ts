@@ -115,6 +115,8 @@ export interface WalkOptions {
   resolve?: number;
   /** Do not go down into a mount on the last component (umount looks at what is there). */
   stayBelowMount?: boolean;
+  /** Does not count as a use of the mounts on the way, see umount2(2) on MNT_EXPIRE. */
+  unnoticed?: boolean;
 }
 
 /** Where a new or existing name lives: its directory, and what is there now. */
@@ -132,6 +134,7 @@ export interface Slot {
 class Walker {
   private readonly task: Task;
   private readonly flags: number;
+  private readonly unnoticed: boolean;
   private readonly top: Place;
   private links = 0;
   at: Place;
@@ -140,6 +143,7 @@ class Walker {
   constructor(task: Task, path: ByteString, options: WalkOptions) {
     this.task = task;
     this.flags = options.resolve ?? 0;
+    this.unnoticed = options.unnoticed ?? false;
     const base = options.base ?? task.fs.cwd;
     const scoped = (this.flags & (RESOLVE_BENEATH | RESOLVE_IN_ROOT)) !== 0;
     this.top = scoped ? base : task.fs.root;
@@ -172,6 +176,7 @@ class Walker {
   private enter(place: Place): void {
     const inside = descend(place);
     if (inside.mount !== place.mount && this.flags & RESOLVE_NO_XDEV) fail(EXDEV);
+    if (inside.mount !== place.mount && !this.unnoticed) inside.mount.expiring = false;
     this.at = inside;
   }
 

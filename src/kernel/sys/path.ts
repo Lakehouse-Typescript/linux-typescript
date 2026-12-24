@@ -94,7 +94,8 @@ function statx(t: Task, dirfd: number, addr: number, flags: number, mask: number
   if (inode.attributes & FS_APPEND_FL) attributes |= 0x20;
   if (inode.attributes & FS_NODUMP_FL) attributes |= 0x40;
   if (place && place.dentry === place.mount.root) attributes |= 0x2000;
-  const direct = (mask & STATX_DIOALIGN) !== 0 && inode.pages !== null && !inode.pages.permanent;
+  const disk = (inode.mode & S_IFMT) === S_IFBLK ? t.kernel.devices.blockDevice(inode.rdev) : undefined;
+  const direct = (mask & STATX_DIOALIGN) !== 0 && (disk !== undefined || (inode.pages !== null && !inode.pages.permanent));
   if (direct) have |= STATX_DIOALIGN;
   const w = new StructWriter(256);
   w.u32(have).u32(inode.sb.blockSize).u64(attributes).u32(inode.nlink).u32(userns.showUid(inode.uid)).u32(userns.showGid(inode.gid));
@@ -105,7 +106,7 @@ function statx(t: Task, dirfd: number, addr: number, flags: number, mask: number
   }
   w.u32(devMajor(inode.rdev)).u32(devMinor(inode.rdev)).u32(devMajor(inode.sb.dev)).u32(devMinor(inode.sb.dev));
   w.u64(mount ? (mask & STATX_MNT_ID_UNIQUE ? mount.uniqueId : mount.id) : 0);
-  if (direct) w.u32(512).u32(512);
+  if (direct) w.u32(512).u32(disk?.sectorSize ?? 512);
   t.mem.write(out, w.bytes);
   return 0;
 }

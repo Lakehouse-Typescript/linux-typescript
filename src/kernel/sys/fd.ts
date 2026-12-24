@@ -18,7 +18,7 @@ import { PROT_WRITE, Vma } from '../../mm/vma.ts';
 import { CAP_FOWNER, CAP_SYS_ADMIN, CAP_SYS_RAWIO, CAP_SYS_RESOURCE } from '../cred.ts';
 import { EpollFile, EPOLL_CTL_DEL } from '../epoll.ts';
 import {
-  EACCES, EBADF, EBUSY, EFAULT, EINVAL, EMFILE, ENODEV, ENOTDIR, ENOTTY, EOPNOTSUPP, EOVERFLOW, EPERM, ESRCH, fail, EINTR, RESTART_UNLESS_HANDLED,
+  EACCES, EBADF, EBADR, EBUSY, EFAULT, EFBIG, EINVAL, EMFILE, ENODEV, ENOTDIR, ENOTTY, EOPNOTSUPP, EOVERFLOW, EPERM, ESRCH, fail, EINTR, RESTART_UNLESS_HANDLED,
 } from '../errno.ts';
 import { EventFile, SignalFile, TFD_TIMER_ABSTIME, TFD_TIMER_CANCEL_ON_SET, TimerFile } from '../eventfd.ts';
 import { RLIMIT_NOFILE } from '../limits.ts';
@@ -312,6 +312,37 @@ function fcntl(t: Task, fd: number, cmd: number, arg: number): Maybe<number> {
 
 const FS_XFLAG: [number, number][] = [[FS_IMMUTABLE_FL, 8], [FS_APPEND_FL, 16], [FS_SYNC_FL, 32], [FS_NOATIME_FL, 64], [FS_NODUMP_FL, 128]];
 
+const FIEMAP_KNOWN = 7;
+const FIEMAP_SYNC = 1;
+const FIEMAP_XATTR = 2;
+const FIEMAP_CACHE = 4;
+
+/** FS_IOC_FIEMAP: the header is 32 bytes, each extent 56. */
+function mapExtents(t: Task, f: OpenFile, arg: number): number {
+  const { inode } = f;
+  const r = new StructReader(t.mem.read(arg, 32));
+  const [start, length, flags] = [r.u64(), r.u64(), r.u32()];
+  r.u32();
+  const room = r.u32();
+  if (!inode.extents) return fail(EOPNOTSUPP);
+  if (room > Math.floor((2 ** 32 - 32) / 56) || length === 0) fail(EINVAL);
+  if (start >= inode.sb.maxFileSize) fail(EFBIG);
+  if (flags & ~FIEMAP_KNOWN) {
+    t.mem.writeU32(arg + 16, (flags & ~FIEMAP_KNOWN) >>> 0);
+    fail(EBADR);
+  }
+  if (flags & FIEMAP_SYNC) f.sync(true);
+  const found = flags & FIEMAP_XATTR ? [] : inode.extents(start, start + length, room === 0 ? Infinity : room);
+  t.mem.writeU32(arg + 16, flags & ~FIEMAP_CACHE);
+  t.mem.writeU32(arg + 20, found.length);
+  if (room > 0) {
+    const w = new StructWriter(found.length * 56);
+    for (const e of found) w.u64(e.logical).u64(e.physical).u64(e.length).u64(0).u64(0).u32(e.flags).u32(0).u64(0);
+    t.mem.write(arg + 32, w.bytes);
+  }
+  return 0;
+}
+
 function ioctl(t: Task, fd: number, request: number, arg: number): Maybe<number> {
   const f = t.files.get(fd);
   const { mem } = t;
@@ -388,6 +419,8 @@ function ioctl(t: Task, fd: number, request: number, arg: number): Maybe<number>
     case 0xc0189436: // FIDEDUPERANGE
       if (!isReg(inode.mode)) break;
       return fail(EOPNOTSUPP);
+    case 0xc020660b: // FS_IOC_FIEMAP
+      return mapExtents(t, f, arg);
     case 0xc0045877: // FIFREEZE
     case 0xc0045878: // FITHAW
       return t.capable(CAP_SYS_ADMIN) ? fail(EOPNOTSUPP) : fail(EPERM);

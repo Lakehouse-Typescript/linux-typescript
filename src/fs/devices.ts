@@ -3,7 +3,7 @@ import { PAGE_SIZE } from '../cpu/layout.ts';
 import type { TaskContext } from '../kernel/context.ts';
 import { CAP_SYS_ADMIN, CAP_SYSLOG } from '../kernel/cred.ts';
 import {
-  EACCES, EAGAIN, EBADF, EBUSY, EEXIST, EINVAL, EIO, ENOSPC, ENOTTY, ENXIO, EPERM, EPIPE, EROFS, ENODEV, fail,
+  EACCES, EAGAIN, EBADF, EBUSY, EEXIST, EINVAL, EIO, ENOSPC, ENOTTY, ENXIO, EPERM, EPIPE, ENODEV, fail,
   RESTART_IF_ALLOWED,
 } from '../kernel/errno.ts';
 import { KernelBuf } from '../kernel/iobuf.ts';
@@ -22,11 +22,15 @@ import { DiskUse } from '../kernel/cgroup.ts';
 import type { BlockDevice } from './block.ts';
 import type { DentryNode } from './dentry.ts';
 import type { MountNode } from './mount.ts';
+import { broadcastUevent } from '../net/netlink/uevent.ts';
+import { NetStack } from '../net/stack.ts';
 import { PageCache } from './pagecache.ts';
+import { readPartitions } from './partitions.ts';
+import type { PartitionEntry } from './partitions.ts';
 import { checkSeek, readPages, writePages } from './regular.ts';
 import { MemFs, MemInode } from './tmpfs.ts';
 import {
-  devMajor, devMinor, isDir, makeDev, O_CLOEXEC, O_NOCTTY, OpenFile, S_IFBLK, S_IFCHR, S_IFMT, SEEK_CUR, SEEK_END, SEEK_SET,
+  devMajor, devMinor, isDir, makeDev, O_CLOEXEC, O_EXCL, O_NOCTTY, OpenFile, S_IFBLK, S_IFCHR, S_IFMT, SEEK_CUR, SEEK_END, SEEK_SET,
 } from './vfs.ts';
 import type { FileSystemType, Inode, Mappable, Path } from './vfs.ts';
 
@@ -167,8 +171,8 @@ class LogDevice extends OpenFile {
 
 /** Content of a block device as one big file. */
 class BlockInode extends HiddenInode {
-  readonly device: BlockDevice;
-  constructor(fs: HiddenFs, kernel: Kernel, device: BlockDevice) {
+  readonly device: Disk;
+  constructor(fs: HiddenFs, kernel: Kernel, device: Disk) {
     super(fs, S_IFBLK | 0o600, 0n);
     this.device = device;
     this.size = device.size;
@@ -191,12 +195,20 @@ class BlockInode extends HiddenInode {
 }
 
 class BlockFile extends OpenFile {
+  private readonly exclusive: boolean;
   private readonly content: BlockInode;
   private readonly devices: Devices;
   constructor(devices: Devices, inode: Inode, path: Path, flags: number, content: BlockInode) {
-    super(inode, path, flags);
+    super(inode, path, flags & ~O_EXCL);
     this.devices = devices;
     this.content = content;
+    content.device.users++;
+    this.exclusive = (flags & O_EXCL) !== 0;
+    if (this.exclusive) content.device.claims++;
+  }
+  protected override release(): void {
+    if (this.exclusive) this.content.device.claims--;
+    this.devices.released(this.content.device);
   }
   override get seekable(): boolean {
     return true;
@@ -245,10 +257,15 @@ class BlockFile extends OpenFile {
         mem.writeU32(arg, device.sectorSize);
         return 0;
       case 0x80081270: // BLKBSZGET
-        mem.writeU32(arg, PAGE_SIZE);
+        mem.writeU32(arg, device.blockSize);
         return 0;
-      case 0x40081271: // BLKBSZSET
-        return t.capable(CAP_SYS_ADMIN) ? 0 : fail(EACCES);
+      case 0x40081271: { // BLKBSZSET
+        if (!t.capable(CAP_SYS_ADMIN)) fail(EACCES);
+        const n = mem.readU32(arg);
+        if (n < device.sectorSize || n > PAGE_SIZE || n & (n - 1)) fail(EINVAL);
+        device.blockSize = n;
+        return 0;
+      }
       case 0x1279: // BLKIOOPT
       case 0x127a: // BLKALIGNOFF
       case 0x127c: // BLKDISCARDZEROES
@@ -259,9 +276,19 @@ class BlockFile extends OpenFile {
         return 0;
       case 0x1263: // BLKRAGET
       case 0x1264:
-        mem.writeU64(arg, 256);
+        mem.writeU64(arg, device.readAhead);
         return 0;
       case 0x1262: // BLKRASET
+        if (!t.capable(CAP_SYS_ADMIN)) fail(EACCES);
+        // Kept in pages, so odd numbers of sectors are cut.
+        device.readAhead = arg - (arg % (PAGE_SIZE / 512));
+        return 0;
+      case 0x1267: // BLKSECTGET
+        mem.writeU16(arg, 2560);
+        return 0;
+      case 0x125d: // BLKROSET
+        if (!t.capable(CAP_SYS_ADMIN)) fail(EACCES);
+        device.locked = mem.readU32(arg) !== 0;
         return 0;
       case 0x125e: // BLKROGET
         mem.writeU32(arg, device.readOnly ? 1 : 0);
@@ -272,7 +299,20 @@ class BlockFile extends OpenFile {
         this.content.pages!.shrink(Infinity);
         return 0;
       case 0x125f: // BLKRRPART
-        return fail(EINVAL);
+        if (!t.capable(CAP_SYS_ADMIN)) fail(EACCES);
+        if (device.whole || !device.partitioned) fail(EINVAL);
+        if (device.claims > Number(this.exclusive) || [...device.parts.values()].some((p) => p.users > 0)) fail(EBUSY);
+        this.sync();
+        this.devices.scanPartitions(device);
+        return 0;
+      case 0x1269: { // BLKPG
+        if (!t.capable(CAP_SYS_ADMIN)) fail(EACCES);
+        const r = new StructReader(mem.read(arg, 24));
+        const op = r.i32();
+        const p = new StructReader(mem.read(r.at(16).u64(), 20));
+        this.devices.changePartition(device, op, { start: p.u64(), length: p.u64(), number: p.i32() });
+        return 0;
+      }
       case 0x1277: // BLKDISCARD
       case 0x127f: { // BLKZEROOUT
         if (!this.writable) fail(EBADF);
@@ -288,9 +328,10 @@ class BlockFile extends OpenFile {
         }
         return 0;
       }
-      default:
-        if (device instanceof Disk && device.inner instanceof LoopDisk) return this.devices.loopIoctl(t, device.inner, request >>> 0, arg, this);
-        return fail(ENOTTY);
+      default: {
+        const { inner } = device.whole ?? device;
+        return inner instanceof LoopDisk ? this.devices.loopIoctl(t, inner, request >>> 0, arg, this) : fail(ENOTTY);
+      }
     }
   }
 }
@@ -357,17 +398,64 @@ export class LoopDisk implements BlockDevice {
   }
 }
 
+/** A range of a disk. Its name comes after that of the disk, with a 'p' where a digit is before. */
+class Partition implements BlockDevice {
+  readonly name: string;
+  readonly number: number;
+  readonly start: number;
+  size: number;
+  private readonly disk: Disk;
+  readonly discard?: (offset: number, length: number) => void;
+  constructor(disk: Disk, entry: PartitionEntry) {
+    this.disk = disk;
+    this.number = entry.number;
+    this.start = entry.start;
+    this.size = entry.length;
+    this.name = `${disk.name}${/\d$/.test(disk.name) ? 'p' : ''}${entry.number}`;
+    if (disk.discard) this.discard = (offset, length) => disk.discard!(this.start + offset, length);
+  }
+  get sectorSize(): number {
+    return this.disk.sectorSize;
+  }
+  get readOnly(): boolean {
+    return this.disk.readOnly;
+  }
+  read(offset: number, dst: Uint8Array): void {
+    this.disk.read(this.start + offset, dst);
+  }
+  write(offset: number, src: Uint8Array): void {
+    this.disk.write(this.start + offset, src);
+  }
+  flush(): void {
+    this.disk.flush();
+  }
+}
+
 /** A disk that has a number. What goes in and out is counted, also for the control group that asked for it. */
 export class Disk implements BlockDevice {
   readonly dev: number;
   readonly inner: BlockDevice;
   readonly content: BlockInode;
   readonly use = new DiskUse();
+  /** Open files and mounted filesystems. */
+  users = 0;
+  /** How many of them opened it with O_EXCL. */
+  claims = 0;
+  /** Sectors, see blockdev(8) --setra. */
+  readAhead = 256;
+  blockSize = PAGE_SIZE;
+  /** Read-only by wish, see blockdev(8) --setro. */
+  locked = false;
+  /** Partitions by number. */
+  readonly parts = new Map<number, Disk>();
+  /** The disk that this is a partition of. */
+  readonly whole: Disk | null;
   readonly discard?: (offset: number, length: number) => void;
   private readonly kernel: Kernel;
 
-  constructor(kernel: Kernel, fs: HiddenFs, dev: number, inner: BlockDevice) {
+  constructor(kernel: Kernel, fs: HiddenFs, dev: number, inner: BlockDevice, whole: Disk | null = null) {
     this.kernel = kernel;
+    this.whole = whole;
     this.dev = dev;
     this.inner = inner;
     this.content = new BlockInode(fs, kernel, this);
@@ -375,7 +463,7 @@ export class Disk implements BlockDevice {
     if (inner.discard) {
       this.discard = (offset, length) => {
         this.count('d', length);
-        inner.discard!(offset, length);
+        this.timed('d', () => inner.discard!(offset, length));
       };
     }
   }
@@ -389,23 +477,60 @@ export class Disk implements BlockDevice {
     return this.inner.sectorSize;
   }
   get readOnly(): boolean {
-    return this.inner.readOnly;
+    return this.locked || this.inner.readOnly;
+  }
+  /** Someone wants it, the disk around it, or a part of it for themselves. */
+  get claimed(): boolean {
+    return this.claims > 0 || (this.whole !== null && this.whole.claims > 0) || [...this.parts.values()].some((p) => p.claims > 0);
+  }
+  get partitioned(): boolean {
+    return !(this.inner instanceof LoopDisk) || (this.inner.flags & LO_FLAGS_PARTSCAN) !== 0;
+  }
+  /** Number and first byte of a partition. */
+  get place(): { number: number; start: number } | null {
+    return this.inner instanceof Partition ? this.inner : null;
+  }
+  /** Below /sys/devices/virtual/block. */
+  get sysPath(): string {
+    const name = this.name.replace(/\//g, '!');
+    return this.whole ? `${this.whole.sysPath}/${name}` : name;
+  }
+  /** What uevents say about it. */
+  get description(): Record<string, string | number> {
+    const { place } = this;
+    return {
+      MAJOR: devMajor(this.dev), MINOR: devMinor(this.dev), DEVNAME: this.name, DEVTYPE: place ? 'partition' : 'disk', ...(place && { PARTN: place.number }),
+    };
+  }
+  setSize(bytes: number): void {
+    if (this.inner instanceof Partition) this.inner.size = bytes;
+    this.content.size = bytes;
+  }
+  private timed(kind: 'r' | 'w' | 'd', work: () => void): void {
+    const begin = this.kernel.now();
+    try {
+      work();
+    } finally {
+      this.use.spent[kind] += this.kernel.now() - begin;
+    }
   }
   private count(kind: 'r' | 'w' | 'd', bytes: number): void {
     this.use.add(kind, bytes);
+    // The disk counts it as well.
+    if (this.whole) return;
     const { cgroups, scheduler } = this.kernel;
     (scheduler.current?.cgroup ?? cgroups.root).transfer(this.dev, kind, bytes);
   }
   read(offset: number, dst: Uint8Array): void {
     this.count('r', dst.length);
-    this.inner.read(offset, dst);
+    this.timed('r', () => this.inner.read(offset, dst));
   }
   write(offset: number, src: Uint8Array): void {
     this.count('w', src.length);
-    this.inner.write(offset, src);
+    this.timed('w', () => this.inner.write(offset, src));
   }
   flush(): void {
-    this.inner.flush();
+    this.timed('w', () => this.inner.flush());
   }
 }
 
@@ -496,9 +621,70 @@ export class Devices {
     return dir.create(last, mode, { uid: 0, gid: 0 }, rdev) as MemInode;
   }
   addDisk(device: BlockDevice, dev = makeDev(254, 16 * this.lastDisk++)): number {
-    this.disks.set(dev, new Disk(this.kernel, this.blockFs, dev, device));
+    const disk = new Disk(this.kernel, this.blockFs, dev, device);
+    this.disks.set(dev, disk);
     this.node(device.name, S_IFBLK | 0o660, dev);
+    if (disk.partitioned) this.scanPartitions(disk);
     return dev;
+  }
+
+  // ---- partitions
+
+  private addPartition(disk: Disk, entry: PartitionEntry): void {
+    // Virtual disks keep 15 numbers for their partitions, all others share one range.
+    let dev = devMajor(disk.dev) === 254 && entry.number < 16 ? disk.dev + entry.number : 0;
+    for (let i = 0; dev === 0; i++) if (!this.disks.has(makeDev(259, i))) dev = makeDev(259, i);
+    const part = new Disk(this.kernel, this.blockFs, dev, new Partition(disk, entry), disk);
+    disk.parts.set(entry.number, part);
+    this.disks.set(dev, part);
+    this.node(part.name, S_IFBLK | 0o660, dev);
+    this.announce(part, 'add');
+  }
+  private dropPartition(disk: Disk, number: number): void {
+    const part = disk.parts.get(number)!;
+    this.syncBlockDevice(part, true);
+    disk.parts.delete(number);
+    this.disks.delete(part.dev);
+    const dir = this.tree.root;
+    const node = dir.lookup(part.name);
+    if (node?.rdev === part.dev) {
+      dir.unlink(part.name, node);
+      this.kernel.filesystems.dropName(this.tree, part.name);
+    }
+    this.announce(part, 'remove');
+  }
+  private announce(disk: Disk, action: 'add' | 'remove' | 'change'): void {
+    broadcastUevent(NetStack.of(this.kernel), action, `/devices/virtual/block/${disk.sysPath}`, 'block', disk.description);
+  }
+  /** Read the table again. */
+  scanPartitions(disk: Disk): void {
+    for (const number of [...disk.parts.keys()]) this.dropPartition(disk, number);
+    if (disk.size === 0) return;
+    this.syncBlockDevice(disk, false);
+    for (const entry of readPartitions(disk)) this.addPartition(disk, entry);
+  }
+  /** The requests of ioctl BLKPG: 1 adds, 2 removes, 3 gives a new length. */
+  changePartition(disk: Disk, op: number, entry: PartitionEntry): void {
+    const { start, length, number } = entry;
+    if (disk.whole || op < 1 || op > 3 || number <= 0) fail(EINVAL);
+    const old = disk.parts.get(number);
+    if (op === 2) {
+      if (!old) fail(ENXIO);
+      if (old!.users > 0) fail(EBUSY);
+      return this.dropPartition(disk, number);
+    }
+    const unit = disk.sectorSize;
+    if (length <= 0 || start < 0 || start % unit || length % unit || start + length > disk.size) fail(EINVAL);
+    const others = [...disk.parts.values()].filter((p) => p !== old);
+    const overlaps = others.some((p) => start < p.place!.start + p.size && p.place!.start < start + length);
+    if (op === 1) {
+      if (old || overlaps) fail(EBUSY);
+      return this.addPartition(disk, entry);
+    }
+    if (!old) return fail(ENXIO);
+    if (old.place!.start !== start) fail(EINVAL);
+    if (overlaps) fail(EBUSY);
+    old.setSize(length);
   }
   addLoop(index: number): LoopDisk {
     const loop = new LoopDisk(index);
@@ -516,8 +702,13 @@ export class Devices {
     for (const d of this.disks.values()) if (d === device || d.inner === device) return d.dev;
     return 0;
   }
-  allDisks(): Iterable<Disk> {
-    return this.disks.values();
+  /** Each disk is followed by its partitions. */
+  *allDisks(): Generator<Disk> {
+    for (const d of this.disks.values()) {
+      if (d.whole) continue;
+      yield d;
+      yield* [...d.parts.values()].sort((a, b) => a.place!.number - b.place!.number);
+    }
   }
   /** For /proc/devices. */
   get charNames(): [number, string][] {
@@ -528,7 +719,7 @@ export class Devices {
   get blockNames(): [number, string][] {
     const out: [number, string][] = [];
     if (this.loops.length > 0) out.push([7, 'loop']);
-    out.push([254, 'virtblk']);
+    out.push([254, 'virtblk'], [259, 'blkext']);
     return out;
   }
   /** Bring writes that went through a device file to the device, and forget what was read. */
@@ -554,7 +745,7 @@ export class Devices {
     const major = devMajor(inode.rdev);
     if ((inode.mode & S_IFMT) === S_IFBLK) {
       const disk = this.disks.get(inode.rdev) ?? fail(ENXIO);
-      if (disk.readOnly && (flags & 3) !== 0) fail(EROFS);
+      if (flags & O_EXCL && disk.claimed) fail(EBUSY);
       if (disk.content.pages!.dirtyCount === 0) disk.content.pages!.drop();
       return new BlockFile(this, inode, path, flags, disk.content);
     }
@@ -583,8 +774,21 @@ export class Devices {
     return new PtyMaster(this.kernel, inode, path, flags & ~(O_NOCTTY | O_CLOEXEC), pty);
   }
 
+  /** One user less. A loop device that was told to may go now. */
+  released(disk: Disk): void {
+    if (--disk.users > 0) return;
+    disk.blockSize = PAGE_SIZE;
+    const loop = disk.inner;
+    if (loop instanceof LoopDisk && loop.file && loop.flags & LO_FLAGS_AUTOCLEAR) this.unbind(loop);
+  }
+
   // ---- loop devices
 
+  private unbind(loop: LoopDisk): void {
+    this.syncBlockDevice(loop, true);
+    loop.clear();
+    this.capacityChanged(loop);
+  }
   freeLoop(): number {
     const i = this.loops.findIndex((l) => l && !l.file);
     if (i >= 0) return i;
@@ -593,7 +797,10 @@ export class Devices {
   private capacityChanged(loop: LoopDisk): void {
     this.syncBlockDevice(loop, true);
     const node = this.disks.get(makeDev(7, loop.index));
-    if (node) node.content.size = loop.size;
+    if (!node) return;
+    node.content.size = loop.size;
+    if (node.partitioned || !loop.file) this.scanPartitions(node);
+    this.announce(node, 'change');
   }
   private bind(t: Task, loop: LoopDisk, fd: number, via: OpenFile): void {
     if (loop.file) fail(EBUSY);
@@ -604,11 +811,14 @@ export class Devices {
     loop.title = f.path ? (f.path.dentry.name as string) : '';
     this.capacityChanged(loop);
   }
+  /** Only autoclear can be taken back. */
+  private setFlags(loop: LoopDisk, flags: number): void {
+    loop.flags = (loop.flags & ~LO_FLAGS_AUTOCLEAR) | (flags & (LO_FLAGS_AUTOCLEAR | LO_FLAGS_PARTSCAN));
+  }
   private setInfo(loop: LoopDisk, r: StructReader): void {
     loop.offset = r.at(24).u64();
     loop.sizeLimit = r.u64();
-    const flags = r.at(52).u32();
-    loop.flags = (loop.flags & LO_FLAGS_READ_ONLY) | (flags & (LO_FLAGS_AUTOCLEAR | LO_FLAGS_PARTSCAN));
+    this.setFlags(loop, r.at(52).u32());
     loop.title = cString(r.at(56).raw(64));
     this.capacityChanged(loop);
   }
@@ -639,13 +849,9 @@ export class Devices {
       }
       case 0x4c01: // LOOP_CLR_FD
         bound();
-        if (this.kernel.filesystems.deviceBusy(loop)) {
-          loop.flags |= LO_FLAGS_AUTOCLEAR;
-          return 0;
-        }
-        this.syncBlockDevice(loop, true);
-        loop.clear();
-        this.capacityChanged(loop);
+        // While others use it, it goes with the last of them.
+        if (this.disks.get(makeDev(7, loop.index))!.users > 1) loop.flags |= LO_FLAGS_AUTOCLEAR;
+        else this.unbind(loop);
         return 0;
       case 0x4c04: // LOOP_SET_STATUS64
         bound();
@@ -658,7 +864,7 @@ export class Devices {
         bound();
         const r = new StructReader(mem.read(arg, 160));
         loop.offset = r.at(20).i32();
-        loop.flags = (loop.flags & LO_FLAGS_READ_ONLY) | (r.at(32).u32() & (LO_FLAGS_AUTOCLEAR | LO_FLAGS_PARTSCAN));
+        this.setFlags(loop, r.at(32).u32());
         loop.title = cString(r.at(36).raw(64));
         this.capacityChanged(loop);
         return 0;

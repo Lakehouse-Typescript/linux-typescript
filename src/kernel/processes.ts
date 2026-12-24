@@ -551,6 +551,13 @@ export class Processes {
   // Trouble
   // -------------------------------------------------------------------------
 
+  /** All address spaces in use, each once. */
+  spaces(): Set<AddressSpace> {
+    const out = new Set<AddressSpace>();
+    for (const p of this.all()) for (const t of p.tasks) if (t.space) out.add(t.space);
+    return out;
+  }
+
   /** Write a core file if limits and settings allow. */
   *dumpCore(t: Task, info: SigInfo): Blocking<boolean> {
     if (!this.writeCore || !t.space || t.process.coreDumping) return false;

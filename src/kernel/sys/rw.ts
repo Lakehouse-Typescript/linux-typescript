@@ -5,7 +5,7 @@ import { PipeFile } from '../../fs/pipe.ts';
 import { DirectoryFile } from '../../fs/regular.ts';
 import { FALLOC_FL_COLLAPSE_RANGE, FALLOC_FL_INSERT_RANGE, FALLOC_FL_KEEP_SIZE, FALLOC_FL_PUNCH_HOLE, FALLOC_FL_UNSHARE_RANGE, FALLOC_FL_ZERO_RANGE } from '../../fs/tmpfs.ts';
 import {
-  isDir, isReg, O_APPEND, O_DSYNC, O_SYNC, S_IFBLK, S_IFIFO, S_IFMT, SEEK_CUR, SEEK_HOLE,
+  isDir, isReg, O_APPEND, O_DSYNC, O_PATH, O_SYNC, S_IFBLK, S_IFIFO, S_IFMT, SEEK_CUR, SEEK_HOLE,
 } from '../../fs/vfs.ts';
 import type { OpenFile } from '../../fs/vfs.ts';
 import { StructWriter } from '../../lib/struct.ts';
@@ -514,11 +514,15 @@ export const rwCalls: Table = {
   },
   cachestat: (t, fd, range, out, flags) => {
     const f = t.files.get(fd | 0);
+    if (f.flags & O_PATH) fail(EBADF);
     const offset = t.mem.readU64(range);
     const length = t.mem.readU64(range + 8);
     if (flags !== 0) fail(EINVAL);
     const { pages } = f.inode;
-    if (!pages) return fail(EOPNOTSUPP);
+    if (!pages) {
+      t.mem.zero(out, 40);
+      return 0;
+    }
     if (!f.writable && t.cred.fsuid !== f.inode.uid && !t.capableOver(CAP_FOWNER, f.inode) && !permitted(t, f.inode, MAY_WRITE)) fail(EPERM);
     const end = length === 0 ? Infinity : Math.ceil((offset + length) / PAGE_SIZE);
     let cached = 0;

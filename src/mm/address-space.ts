@@ -232,6 +232,23 @@ export class AddressSpace implements UserMemory {
     return this.tables * PAGE_SIZE;
   }
 
+  /** Every page the program can reach right now. */
+  eachPage(fn: (frame: number, anon: boolean) => void): void {
+    this.eachEntry(0, TASK_SIZE, (_i, _va, e) => {
+      if (!(e & PTE_ZERO)) fn(e >>> PAGE_SHIFT, (e & (PTE_FILE | PTE_SHMEM)) === 0);
+    });
+  }
+  tableFrames(): number[] {
+    const { u32 } = this.phys;
+    const out = [this.root >>> PAGE_SHIFT];
+    const filled = (table: number, count: number): number[] => [...u32.subarray(table >>> 2, (table >>> 2) + count)].filter((e) => e !== 0);
+    for (const t1 of filled(this.root, TASK_SIZE / 4294967296)) {
+      out.push(t1 >>> PAGE_SHIFT);
+      for (const t2 of filled((t1 & ~PAGE_MASK) >>> 0, 1024)) out.push(t2 >>> PAGE_SHIFT);
+    }
+    return out;
+  }
+
   /** Empty an entry and let go of its frame. */
   private clearEntry(index: number, entry: number): void {
     this.phys.u32[index] = 0;

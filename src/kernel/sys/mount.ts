@@ -18,7 +18,7 @@ import type { ByteString } from '../../lib/bytes.ts';
 import { StructReader } from '../../lib/struct.ts';
 import { UserNamespace } from '../cred.ts';
 import {
-  E2BIG, EAGAIN, EBUSY, EFAULT, EINVAL, ENODATA, ENOENT, ENOTDIR, EOPNOTSUPP, EPERM, Errno, fail,
+  E2BIG, EACCES, EAGAIN, EBUSY, EFAULT, EINVAL, ENODATA, ENOENT, ENOTDIR, EOPNOTSUPP, EPERM, Errno, fail,
 } from '../errno.ts';
 import type { IoBuf } from '../iobuf.ts';
 import type { Task } from '../task.ts';
@@ -77,6 +77,7 @@ function reconfigure(t: Task, m: MountNode, readOnly: boolean, options: ByteStri
     if (writersOf(t, sb) > 0) fail(EBUSY);
     t.kernel.filesystems.writeOut(sb);
   }
+  if (!readOnly && t.kernel.filesystems.diskOf(sb)?.readOnly) fail(EACCES);
   sb.remount(readOnly, options);
 }
 
@@ -160,7 +161,7 @@ function checkVisible(t: Task, type: string): void {
   fail(EPERM);
 }
 
-function newMount(t: Task, type: string, source: ByteString, on: Place, flags: number, options: ByteString): number {
+function newMount(t: Task, type: string, source: ByteString | null, on: Place, flags: number, options: ByteString): number {
   if (type === '') fail(EINVAL);
   const { filesystems } = t.kernel;
   if (!filesystems.types.has(type.split('.')[0]!)) fail(19);
@@ -176,22 +177,21 @@ function newMount(t: Task, type: string, source: ByteString, on: Place, flags: n
   return 0;
 }
 
-const optionalString = (t: Task, addr: number): ByteString => (addr === 0 ? '' : pathArg(t, addr));
 
 function mount(t: Task, sourceAt: number, targetAt: number, typeAt: number, flags: number, dataAt: number): number {
   // Very old programs mark the flags with a magic number.
   if (((flags & 0xffff0000) >>> 0) === 0xc0ed0000) flags &= 0xffff;
-  const type = optionalString(t, typeAt);
-  const source = optionalString(t, sourceAt);
+  const type = typeAt === 0 ? '' : pathArg(t, typeAt);
+  const source = sourceAt === 0 ? null : pathArg(t, sourceAt);
   const options = dataAt === 0 || flags & (MS_BIND | MS_MOVE | PROPAGATION) ? '' : pathArg(t, dataAt);
   const on = walk(t, pathArg(t, targetAt));
   mayMount(t);
   // /proc/PID/fd/N comes and goes with the descriptor, so nothing can be mounted there.
   if (on.dentry.inode instanceof LinkInode && on.dentry.inode.magic) fail(ENOENT);
   if ((flags & (MS_REMOUNT | MS_BIND)) === (MS_REMOUNT | MS_BIND) || flags & MS_REMOUNT) return remount(t, on, flags, options);
-  if (flags & MS_BIND) return bind(t, source, on, (flags & MS_REC) !== 0);
+  if (flags & MS_BIND) return bind(t, source ?? '', on, (flags & MS_REC) !== 0);
   if (flags & PROPAGATION) return changePropagation(t, on, flags);
-  if (flags & MS_MOVE) return source === '' ? fail(ENOENT) : move(t, walk(t, source), on);
+  if (flags & MS_MOVE) return move(t, walk(t, source ?? ''), on);
   return newMount(t, type, source, on, flags, options);
 }
 
@@ -202,7 +202,7 @@ const UMOUNT_NOFOLLOW = 8;
 
 function umount(t: Task, target: number, flags: number): number {
   if (flags & ~15) fail(EINVAL);
-  const place = walk(t, pathArg(t, target), { follow: !(flags & UMOUNT_NOFOLLOW) });
+  const place = walk(t, pathArg(t, target), { follow: !(flags & UMOUNT_NOFOLLOW), unnoticed: true });
   mayMount(t);
   const m = place.mount;
   if (!isMountPoint(place) || !ours(t, m) || m.locked) fail(EINVAL);
@@ -478,7 +478,7 @@ function configure(t: Task, fd: number, cmd: number, keyAt: number, value: numbe
   mayMount(t);
   try {
     checkVisible(t, c.type);
-    const sb = t.kernel.filesystems.open(t, c.type, c.source ?? '', options, c.readOnly);
+    const sb = t.kernel.filesystems.open(t, c.type, c.source, options, c.readOnly);
     if (cmd === 8 && sb.mounts > 0) fail(EBUSY);
     c.made = sb;
   } catch (e) {

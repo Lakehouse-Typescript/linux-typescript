@@ -94,7 +94,6 @@ export class MountNode implements Mount {
   /** An open file or working directory uses this mount. */
   pin(): this {
     this.pins++;
-    this.expiring = false;
     return this;
   }
   unpin(): void {

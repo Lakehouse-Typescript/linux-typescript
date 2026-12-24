@@ -249,7 +249,7 @@ export class FileOps {
       case S_IFCHR:
       case S_IFBLK:
         if (path.mount.flags & MS_NODEV || (inode.sb.userns !== null && !(inode.sb instanceof DevPts))) fail(EACCES);
-        return this.kernel.devices.open(t, inode, path, keep | (flags & O_NOCTTY));
+        return this.kernel.devices.open(t, inode, path, keep | (flags & (O_NOCTTY | O_EXCL)));
       case S_IFSOCK:
         return fail(ENXIO);
       default:

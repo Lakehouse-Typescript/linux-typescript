@@ -13,6 +13,7 @@ import type { Path } from '../vfs.ts';
 import { TextInode, VirtualInode } from '../virtual.ts';
 import type { TextSpec, VirtualDir } from '../virtual.ts';
 import { kiloLine, ticks } from './format.ts';
+import { frameFiles } from './frames.ts';
 import type { ProcFs } from './index.ts';
 
 const EXTENSIONS = 'rv64imafdc_zicntr_zicond_zicsr_zifencei_zihpm_zaamo_zalrsc_zca_zcd_zba_zbb_zbs';
@@ -25,17 +26,11 @@ export function memoryUse(kernel: Kernel): Record<'cached' | 'shared' | 'dirty' 
     if (c.permanent) use.shared += c.count;
     else use.dirty += c.dirtyCount;
   }
-  const seen = new Set<unknown>();
-  for (const p of kernel.processes.all()) {
-    for (const t of p.tasks) {
-      const { space } = t;
-      if (!space || seen.has(space)) continue;
-      seen.add(space);
-      use.anon += space.rssAnon;
-      use.mapped += space.rssFile + space.rssShared;
-      use.tables += space.tableBytes / 4096;
-      use.locked += space.lockedPages;
-    }
+  for (const space of kernel.processes.spaces()) {
+    use.anon += space.rssAnon;
+    use.mapped += space.rssFile + space.rssShared;
+    use.tables += space.tableBytes / 4096;
+    use.locked += space.lockedPages;
   }
   return use;
 }
@@ -160,6 +155,7 @@ export function fillRoot(fs: ProcFs, root: VirtualDir): void {
   empty('kallsyms');
   root.add('kmsg', new KmsgInode(fs, 0o100400));
   file('config.gz', configFile);
+  for (const [name, inode] of frameFiles(fs)) root.add(name, inode);
   file('keys', (t) => kernel.keys.list(t));
   file('key-users', (t) => kernel.keys.listUsers(t));
   file('loadavg', (t) => {

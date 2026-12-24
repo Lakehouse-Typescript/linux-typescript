@@ -12,7 +12,7 @@ import type { AddressSpace } from '../mm/address-space.ts';
 import { PROT_EXEC, PROT_READ } from '../mm/vma.ts';
 import type { Pty } from '../tty/pty.ts';
 import { HiddenFs, HiddenInode } from './anon.ts';
-import type { BlockDevice } from './block.ts';
+import type { Disk } from './devices.ts';
 import { DentryNode } from './dentry.ts';
 import { ext4FileSystem } from './ext4/index.ts';
 import { IN_ACCESS, IN_CLOSE_NOWRITE, IN_CLOSE_WRITE, IN_MODIFY, IN_UNMOUNT } from './inotify.ts';
@@ -46,7 +46,7 @@ export class FileSystems implements Keeper {
   /** The top name of each instance. All its mounts share the cached names below. */
   private readonly tops = new Map<SuperBlock, DentryNode>();
   /** Instances on a block device. The same device gives the same instance. */
-  private readonly byDevice = new Map<BlockDevice, SuperBlock>();
+  private readonly byDevice = new Map<Disk, SuperBlock>();
   readonly locks: FileLocks;
   private lastDev = 0;
   /** Descriptions open right now. */
@@ -125,11 +125,13 @@ export class FileSystems implements Keeper {
   }
 
   /** Make or find the instance that mount(2) asks for. */
-  open(t: Task, typeName: string, source: ByteString, options: ByteString, readOnly: boolean): SuperBlock {
+  open(t: Task, typeName: string, source: ByteString | null, options: ByteString, readOnly: boolean): SuperBlock {
     const type = this.types.get(typeName.split('.')[0]!) ?? fail(ENODEV);
     const { userns } = t.cred;
     if (userns !== this.kernel.initUserns && !type.userMountable) fail(EPERM);
-    let device: BlockDevice | null = null;
+    // Without storage it is only a name for the list of mounts.
+    if (source === null) source = type.nodev ? '' : fail(EINVAL);
+    let device: Disk | null = null;
     const request: MountRequest = {
       task: t,
       source,
@@ -144,6 +146,8 @@ export class FileSystems implements Keeper {
         if (known.type !== type || known.readOnly !== readOnly) fail(EBUSY);
         return known;
       }
+      if (d.readOnly && !readOnly) fail(EACCES);
+      if (d.claimed) fail(EBUSY);
       // Changes made through the device file have to be on the device.
       this.kernel.devices.syncBlockDevice(d, true);
     }
@@ -154,19 +158,22 @@ export class FileSystems implements Keeper {
     if (device) {
       this.byDevice.set(device, sb);
       sb.dev = this.kernel.devices.numberOf(device);
+      (device as Disk).users++;
+      (device as Disk).claims++;
     }
     return this.adopt(sb);
   }
 
-  blockDevice(t: Task, path: ByteString): BlockDevice {
+  blockDevice(t: Task, path: ByteString): Disk {
     const place = walk(t, path);
     const { inode } = place.dentry;
     if ((inode.mode & S_IFMT) !== S_IFBLK) fail(ENOTBLK);
     if (place.mount.flags & MS_NODEV) fail(EACCES);
     return this.kernel.devices.blockDevice(inode.rdev) ?? fail(ENODEV);
   }
-  deviceBusy(d: BlockDevice): boolean {
-    return this.byDevice.has(d);
+  diskOf(sb: SuperBlock): Disk | null {
+    for (const [d, s] of this.byDevice) if (s === sb) return d;
+    return null;
   }
 
   /** Get rid of a name that disappeared without a system call. */
@@ -213,7 +220,12 @@ export class FileSystems implements Keeper {
     }
     sb.shutdown();
     this.instances.delete(sb);
-    for (const [d, s] of this.byDevice) if (s === sb) this.byDevice.delete(d);
+    for (const [d, s] of this.byDevice) {
+      if (s !== sb) continue;
+      this.byDevice.delete(d);
+      d.claims--;
+      this.kernel.devices.released(d);
+    }
   }
   openCount(inode: Inode): number {
     return inode.opens;

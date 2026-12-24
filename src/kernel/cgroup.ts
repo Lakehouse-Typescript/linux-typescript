@@ -67,13 +67,18 @@ export class DiskUse {
   wios = 0;
   dbytes = 0;
   dios = 0;
+  /** Nanoseconds spent on each kind of request. */
+  readonly spent = { r: 0, w: 0, d: 0 };
   add(kind: 'r' | 'w' | 'd', bytes: number): void {
     this[`${kind}bytes`] += bytes;
     this[`${kind}ios`]++;
   }
   /** The 17 numbers of /proc/diskstats and /sys/block/NAME/stat. */
   get blockStat(): number[] {
-    return [this.rios, 0, this.rbytes / 512, 0, this.wios, 0, this.wbytes / 512, 0, 0, 0, 0, this.dios, 0, this.dbytes / 512, 0, 0, 0];
+    const { r, w, d } = this.spent;
+    const ms = (ns: number): number => Math.ceil(ns / 1e6);
+    // One request at a time, so the device was busy for as long as the requests took.
+    return [this.rios, 0, this.rbytes / 512, ms(r), this.wios, 0, this.wbytes / 512, ms(w), 0, ms(r + w + d), ms(r + w + d), this.dios, 0, this.dbytes / 512, ms(d), 0, 0];
   }
 }
 export type DiskLimits = Record<'rbps' | 'wbps' | 'riops' | 'wiops', number>;
@@ -644,6 +649,10 @@ export class CgroupTree {
   }
   payerOf(id: number): Cgroup {
     return this.numbered[id]!;
+  }
+  /** What stat(2) shows for the directory of the group that pays. */
+  inodeOf(payer: number): number {
+    return payer === 0 ? 0 : this.numbered[payer]!.id;
   }
   /** The thread that runs now has to call `settle` before it goes on. */
   burden(): void {

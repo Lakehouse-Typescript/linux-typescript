@@ -105,8 +105,9 @@ export class SysFs extends VirtualFs {
 
   // ---- devices
 
-  private disks(): [string, Disk][] {
-    return [...this.kernel.devices.allDisks()].map((d) => [d.name.replace(/\//g, '!'), d]);
+  /** Partitions are only listed below their disk, but classes and numbers know them too. */
+  private disks(all = false): [string, Disk][] {
+    return [...this.kernel.devices.allDisks()].filter((d) => all || !d.whole).map((d) => [d.name.replace(/\//g, '!'), d]);
   }
   /** Character devices are what /dev has. */
   private *charNodes(): Generator<CharNode> {
@@ -154,20 +155,28 @@ export class SysFs extends VirtualFs {
     });
   }
   private diskDir(d: Disk): VirtualDir {
-    const { dev, inner, use } = d;
-    const inside = (): [string, LoopDisk][] => (inner instanceof LoopDisk && inner.file ? [['loop', inner]] : []);
-    const dir = attributes(new ListDir(this, inside, (_n, loop) => this.loopDir(loop)), {
-      alignment_offset: 0, capability: 0, dev: devText(dev), discard_alignment: 0, ext_range: 256, hidden: 0,
-      inflight: '       0        0', range: 1, removable: 0, ro: () => Number(d.readOnly), size: () => Math.floor(d.size / 512),
+    const { dev, inner, use, place } = d;
+    const inside = (): [string, LoopDisk | Disk][] => [
+      ...(inner instanceof LoopDisk && inner.file ? [['loop', inner] as [string, LoopDisk]] : []), ...[...d.parts.values()].map((p) => [p.name, p] as [string, Disk]),
+    ];
+    const dir = attributes(new ListDir(this, inside, (_n, x) => (x instanceof LoopDisk ? this.loopDir(x) : this.diskDir(x))), {
+      alignment_offset: 0, dev: devText(dev), discard_alignment: 0, inflight: '       0        0', ro: () => Number(d.readOnly), size: () => Math.floor(d.size / 512),
       stat: () => use.blockStat.map((n) => String(n).padStart(8)).join(' '),
-      uevent: [() => `MAJOR=${devMajor(dev)}\nMINOR=${devMinor(dev)}\nDEVNAME=${d.name}\nDEVTYPE=disk\n`, () => {}],
+      uevent: [() => Object.entries(d.description).map(([k, v]) => `${k}=${v}\n`).join(''), () => {}],
     });
+    this.sub(dir, 'holders');
+    if (place) {
+      dir.add('subsystem', this.link('../../../../../class/block'));
+      return attributes(dir, { partition: place.number, start: place.start / 512 });
+    }
+    this.sub(dir, 'slaves');
+    attributes(dir, { capability: 0, ext_range: 256, hidden: 0, partscan: () => Number(d.partitioned), range: devMajor(dev) === 254 ? 16 : 1, removable: 0 });
     attributes(this.sub(dir, 'queue'), {
       add_random: 0, chunk_sectors: 0, dax: 0, discard_granularity: () => (d.discard ? 4096 : 0), discard_max_bytes: () => (d.discard ? 4294966784 : 0),
       discard_max_hw_bytes: () => (d.discard ? 4294966784 : 0), discard_zeroes_data: 0, dma_alignment: 511, fua: 0, hw_sector_size: () => d.sectorSize,
       io_poll: 0, iostats: 1, logical_block_size: () => d.sectorSize, max_hw_sectors_kb: 1280, max_sectors_kb: 1280, max_segment_size: 65536, max_segments: 128,
       minimum_io_size: () => d.sectorSize, nomerges: 0, nr_requests: 128, nr_zones: 0, optimal_io_size: 0, physical_block_size: () => d.sectorSize,
-      read_ahead_kb: 128, rotational: 0, rq_affinity: 1, scheduler: '[none]', stable_writes: 0, write_cache: 'write back', write_same_max_bytes: 0,
+      read_ahead_kb: () => d.readAhead / 2, rotational: 0, rq_affinity: 1, scheduler: '[none]', stable_writes: 0, write_cache: 'write back', write_same_max_bytes: 0,
       write_zeroes_max_bytes: 0, zoned: 'none',
     });
     dir.add('subsystem', this.link('../../../../class/block'));
@@ -224,8 +233,8 @@ export class SysFs extends VirtualFs {
     const disks = (): [string, Disk][] => this.disks();
     virtual.add('block', new ListDir(this, disks, (_n, d) => this.diskDir(d)));
     root.add('block', new ListDir(this, disks, (name) => this.link(`../devices/virtual/block/${name}`)));
-    classes.add('block', new ListDir(this, disks, (name) => this.link(`../../devices/virtual/block/${name}`)));
-    numbers.add('block', new ListDir(this, () => disks().map(([, d]) => [devText(d.dev), d]), (_n, d) => this.link(`../../devices/virtual/block/${d.name.replace(/\//g, '!')}`)));
+    classes.add('block', new ListDir(this, () => this.disks(true), (_n, d) => this.link(`../../devices/virtual/block/${d.sysPath}`)));
+    numbers.add('block', new ListDir(this, () => this.disks(true).map(([, d]) => [devText(d.dev), d]), (_n, d) => this.link(`../../devices/virtual/block/${d.sysPath}`)));
     for (const s of ['mem', 'misc', 'tty']) {
       const some = (): [string, CharNode][] => [...this.charNodes()].filter((c) => c.subsystem === s).map((c) => [c.name, c]);
       virtual.add(s, new ListDir(this, some, (_n, c) => this.charDir(c)));
