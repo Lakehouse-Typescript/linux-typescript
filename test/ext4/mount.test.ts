@@ -156,6 +156,31 @@ for (const features of ['^orphan_file', 'orphan_file']) {
   });
 }
 
+test('files by number', { skip: noTools }, () => {
+  const disk = makeImage(32 * MB, ['-t', 'ext4', '-O', 'orphan_file,ea_inode']);
+  let fs = mount(disk);
+  const file = fs.root.create('file', 0o100644, ROOT, 0);
+  const gone = fs.root.create('gone', 0o100644, ROOT, 0);
+  file.setXattr('user.big', pattern(10_000, 1), 0);
+  gone.pin();
+  fs.root.unlink('gone', gone);
+  assert.equal(fs.findInode(gone.ino), null);
+  gone.unpin();
+  fs.shutdown();
+  fs = mount(disk);
+  const same = fs.findInode(file.ino)!;
+  assert.equal(same, fs.root.lookup('file'));
+  assert.equal(same.generation, file.generation);
+  assert.equal(fs.findInode(2), fs.root);
+  // Programs can ask for anything.
+  const { files } = fs.statfs();
+  for (const ino of [0, -1, 0.5, 1, 3, 7, 8, 1e12, 2 ** 53, NaN, gone.ino, files, files + 1]) assert.equal(fs.findInode(ino), null, `${ino}`);
+  for (let ino = 1; ino <= 40; ino++) if (ino !== 2 && ino !== 11 && ino !== file.ino) assert.equal(fs.findInode(ino), null, `${ino}`);
+  assert.deepEqual(messages(fs).filter((m) => m.includes('error')), []);
+  fs.shutdown();
+  check(disk);
+});
+
 test('protection against a second system', { skip: noTools }, () => {
   const disk = makeImage(32 * MB, ['-t', 'ext4', '-O', 'mmp']);
   const fs = mount(disk);

@@ -22,6 +22,8 @@ export class Orphans {
   private seed = 0;
   /** May new entries go into the file? */
   fileReady = false;
+  /** The inode of the orphan file, or 0. It has no name. */
+  fileInode = 0;
 
   constructor(fs: Ext4Super) {
     this.fs = fs;
@@ -34,6 +36,7 @@ export class Orphans {
   /** Find the blocks of the orphan file. */
   openFile(ino: number): void {
     const file = this.fs.getInode(ino);
+    this.fileInode = ino;
     this.seed = file.seed;
     const count = Math.floor(file.size / this.fs.geo.blockSize);
     for (let i = 0; i < count; i++) {

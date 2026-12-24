@@ -640,6 +640,15 @@ export class Ext4Super extends SuperBlock {
     return inode;
   }
 
+  /** For handles of files. The number can be any, it comes from a program. */
+  override findInode(ino: number): Inode | null {
+    const { geo } = this;
+    if (!(ino === ROOT_INODE || (ino >= geo.firstInode && ino <= geo.inodes)) || ino === this.orphans.fileInode) return null;
+    if (!this.groups.inodeInUse(ino)) return null;
+    const inode = this.getInode(ino);
+    return inode.nlink === 0 || inode.flags & FL.EA_INODE ? null : inode;
+  }
+
   /** Make sense of an inode record, or find it damaged. */
   openRecord(ino: number, raw: Uint8Array): Ext4Inode {
     const { geo } = this;
