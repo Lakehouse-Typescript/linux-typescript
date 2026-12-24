@@ -282,14 +282,15 @@ export class Ipv6 {
 
   send(p: Packet, path: Path, o: SendOptions): number {
     const length = p.length;
+    const extra = o.headers?.length ?? 0;
     p.transport = p.off;
-    p.push(40);
+    p.push(40 + extra);
     p.net = p.off;
     const b = p.buf;
     const at = p.off;
     put32(b, at, 0x60000000 + o.tos * 0x100000);
-    put16(b, at + 4, length);
-    b[at + 6] = o.protocol;
+    put16(b, at + 4, length + extra);
+    b[at + 6] = extra > 0 ? o.headers!.write(b, at + 40, o.protocol) : o.protocol;
     b[at + 7] = o.ttl;
     writeIp(b, at + 8, path.src);
     writeIp(b, at + 24, path.dst);

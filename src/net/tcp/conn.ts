@@ -219,6 +219,7 @@ export class Conn {
     o.ttl = sock.hopLimit(this.path);
     o.tos = this.v6 ? sock.tclass : sock.tos;
     o.dontFragment = sock.dontFragment(this.path);
+    if (this.v6) o.headers = sock.headers6;
     const options = this.v6 ? null : this.listener === null ? sock.ipOptions : this.ipOptions;
     if (options !== o.options) {
       o.options = options;
@@ -248,7 +249,7 @@ export class Conn {
     return this.path;
   }
   get ipHeader(): number {
-    return this.v6 ? 40 : 20 + (this.ipOut.options?.length ?? 0);
+    return this.v6 ? 40 + (this.ipOut.headers?.length ?? 0) : 20 + (this.ipOut.options?.length ?? 0);
   }
   /** Payload size from the path and from what the other end can take, RFC 6691. */
   fitMss(): void {

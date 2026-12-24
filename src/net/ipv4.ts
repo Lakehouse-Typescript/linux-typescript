@@ -15,6 +15,7 @@ import { RT_SCOPE_LINK, RTN_BROADCAST, RTN_LOCAL, RTN_MULTICAST, RTN_UNICAST } f
 import { Reassembler } from './fragment.ts';
 import { ICMP_DEST_UNREACH, ICMP_PARAMETERPROB, ICMP_TIME_EXCEEDED, Icmp4 } from './icmp.ts';
 import { Igmp } from './igmp.ts';
+import type { SentHeaders } from './headers6.ts';
 import type { NetNamespace } from './namespace.ts';
 import { NeighbourTable } from './neighbour.ts';
 import { HOOK_FORWARD, HOOK_IN, HOOK_OUT, HOOK_POST, HOOK_PRE } from './nf/hooks.ts';
@@ -35,6 +36,8 @@ export interface SendOptions {
   dontFragment: boolean;
   /** Checked by programOptions. */
   options?: Uint8Array | null;
+  /** Extension headers, for IPv6. */
+  headers?: SentHeaders;
   id?: number;
   /** Keep multicast from coming back to this machine. */
   noLoop?: boolean;

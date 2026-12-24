@@ -829,7 +829,7 @@ const INHERITED: readonly string[] = [
   'sendBuffer', 'receiveBufferLocked', 'sendBufferLocked', 'receiveLowWater', 'receiveTimeout', 'sendTimeout', 'timestamps', 'timestampsNew',
   'timestamping', 'passCredentials', 'busyPoll', 'maxPacingRate', 'zeroCopy', 'filter', 'filterLocked', 'selectErrorQueue', 'ttl', 'tos',
   'pmtuMode', 'recvErr', 'recvPktinfo', 'recvTtl', 'recvTos', 'freeBind', 'transparent', 'minTtl', 'multicastTtl', 'multicastLoop', 'v6only',
-  'hops6', 'tclass', 'multicastHops6', 'multicastLoop6', 'pmtuMode6', 'recvErr6', 'recvPktinfo6', 'recvHops6', 'recvTclass6', 'minHops6',
+  'hops6', 'tclass', 'multicastHops6', 'multicastLoop6', 'pmtuMode6', 'recvErr6', 'news6', 'headers6', 'minHops6',
   'noDelay', 'cork', 'maxSegment', 'keepIdle', 'keepInterval', 'keepCount', 'synRetries', 'finWait2', 'windowClamp', 'congestion',
   'noCheck', 'reportOverflow', 'peekOffset', 'noFcs', 'recvOptions', 'returnOptions', 'bindWithoutPort', 'multicastAll', 'quickAck', 'saveSyn',
   'thinLinear', 'userTimeout', 'unsentLowWater', 'reportQueue', 'txDelay', 'portRange',

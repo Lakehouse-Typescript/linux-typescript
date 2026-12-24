@@ -9,6 +9,7 @@ import type { Ip } from './addr.ts';
 import * as C from './constants.ts';
 import type { NetDevice } from './device.ts';
 import type { InetSocket, Membership } from './inet.ts';
+import { newsBit, setsHeader } from './headers6.ts';
 import { programOptions } from './options4.ts';
 import { query } from './routing.ts';
 import { readInet } from './sockaddr.ts';
@@ -462,20 +463,6 @@ export function setIp6Option(task: TaskContext, s: InetSocket, name: number, val
       s.recvErr6 = on;
       if (!on) s.errors.length = 0;
       break;
-    case C.IPV6_RECVPKTINFO:
-    case 2:
-      need(4);
-      s.recvPktinfo6 = on;
-      break;
-    case C.IPV6_RECVHOPLIMIT:
-    case 8:
-      need(4);
-      s.recvHops6 = on;
-      break;
-    case C.IPV6_RECVTCLASS:
-      need(4);
-      s.recvTclass6 = on;
-      break;
     case C.IPV6_TCLASS:
       need(4);
       range(v, -1, 255);
@@ -512,26 +499,34 @@ export function setIp6Option(task: TaskContext, s: InetSocket, name: number, val
       break;
     case C.IPV6_CHECKSUM:
       return fail(ENOPROTOOPT);
-    case C.IPV6_RECVRTHDR:
-    case C.IPV6_RECVHOPOPTS:
-    case C.IPV6_RECVDSTOPTS:
-    case C.IPV6_RECVPATHMTU:
-    case C.IPV6_RECVFRAGSIZE:
     case C.IPV6_FLOWINFO_SEND:
     case C.IPV6_ADDR_PREFERENCES:
-    case 11:
     case 31:
       need(4);
       break;
-    case C.IPV6_HOPOPTS:
-    case C.IPV6_RTHDRDSTOPTS:
     case C.IPV6_RTHDR:
-    case C.IPV6_DSTOPTS:
-    case C.IPV6_PKTINFO:
-      if (!netRaw(task, s)) fail(EPERM);
+      // See headers6.ts. None is what every socket has anyway.
+      if (value.length !== 0) fail(EINVAL);
       break;
-    default:
-      fail(ENOPROTOOPT);
+    case C.IPV6_PKTINFO: {
+      if (s.type === C.SOCK_STREAM) fail(ENOPROTOOPT);
+      const { src, oif } = value.length === 0 ? { src: ANY6, oif: 0 } : s.readSender6(value.bytes(20));
+      s.sender6 = src === ANY6 && oif === 0 ? null : { src: src === ANY6 ? null : src, oif };
+      s.setPath(null);
+      break;
+    }
+    default: {
+      const bit = newsBit(name);
+      if (bit !== 0) {
+        need(4);
+        s.news6 = on ? s.news6 | bit : s.news6 & ~bit;
+        break;
+      }
+      if (!setsHeader(name)) fail(ENOPROTOOPT);
+      // Every station on the way has to look at some of them, so they are not for everybody.
+      if (!netRaw(task, s)) fail(EPERM);
+      s.headers6 = s.headers6.with(name, value.bytes(value.length));
+    }
   }
 }
 
@@ -551,11 +546,6 @@ export function getIp6Option(task: TaskContext, s: InetSocket, name: number, len
     case C.IPV6_MTU_DISCOVER: return s.pmtuMode6;
     case C.IPV6_MTU: return s.remoteIp === null ? fail(ENOTCONN) : s.pathMtu();
     case C.IPV6_RECVERR: return flag(s.recvErr6);
-    case C.IPV6_RECVPKTINFO:
-    case 2: return flag(s.recvPktinfo6);
-    case C.IPV6_RECVHOPLIMIT:
-    case 8: return flag(s.recvHops6);
-    case C.IPV6_RECVTCLASS: return flag(s.recvTclass6);
     case C.IPV6_TCLASS: return s.tclass;
     case C.IPV6_DONTFRAG: return flag(s.dontFragment6);
     case C.IPV6_MINHOPCOUNT: return s.minHops6;
@@ -565,23 +555,18 @@ export function getIp6Option(task: TaskContext, s: InetSocket, name: number, len
     case C.IPV6_AUTOFLOWLABEL: return flag(s.autoFlowLabel);
     case C.IPV6_HDRINCL: return flag(s.headerIncluded);
     case C.IPV6_ADDR_PREFERENCES: return 2;
-    case C.IPV6_RECVRTHDR:
-    case C.IPV6_RECVHOPOPTS:
-    case C.IPV6_RECVDSTOPTS:
-    case C.IPV6_RECVPATHMTU:
-    case C.IPV6_RECVFRAGSIZE:
-    case C.IPV6_FLOWINFO_SEND:
-    case 11: return 0;
-    case C.IPV6_HOPOPTS:
-    case C.IPV6_RTHDRDSTOPTS:
-    case C.IPV6_RTHDR:
-    case C.IPV6_DSTOPTS: return new Uint8Array(0);
+    case C.IPV6_FLOWINFO_SEND: return 0;
+    case C.IPV6_RTHDR: return new Uint8Array(0);
     case C.IPV6_PATHMTU: {
       const w = new StructWriter(32).u16(C.AF_INET6);
       writeIp(w.bytes, 8, typeof s.remoteIp === 'string' ? s.remoteIp : ANY6);
       return w.at(28).u32(s.remoteIp === null ? fail(ENOTCONN) : s.connectedPath().mtu).bytes;
     }
     case 80: return s.ns.filter?.originalDestination(s, C.AF_INET6) ?? fail(2);
-    default: return fail(ENOPROTOOPT);
+    default: {
+      const bit = newsBit(name);
+      if (bit !== 0) return flag((s.news6 & bit) !== 0);
+      return setsHeader(name) ? s.headers6.get(name) : fail(ENOPROTOOPT);
+    }
   }
 }

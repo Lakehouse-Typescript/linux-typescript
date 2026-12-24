@@ -201,7 +201,13 @@ export const PMTUDISC_INTERFACE = 4;
 export const PMTUDISC_OMIT = 5;
 
 export const IPV6_ADDRFORM = 1;
+export const IPV6_2292PKTINFO = 2;
+export const IPV6_2292HOPOPTS = 3;
+export const IPV6_2292DSTOPTS = 4;
+export const IPV6_2292RTHDR = 5;
 export const IPV6_CHECKSUM = 7;
+export const IPV6_2292HOPLIMIT = 8;
+export const IPV6_FLOWINFO = 11;
 export const IPV6_UNICAST_HOPS = 16;
 export const IPV6_MULTICAST_IF = 17;
 export const IPV6_MULTICAST_HOPS = 18;

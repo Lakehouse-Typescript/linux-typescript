@@ -5,7 +5,7 @@ import {
   EACCES, EADDRNOTAVAIL, EAFNOSUPPORT, EINVAL, ENETUNREACH, ENODEV, ENOPROTOOPT, ENOTCONN, EOPNOTSUPP, EPERM, fail,
 } from '../kernel/errno.ts';
 import { StructReader, StructWriter } from '../lib/struct.ts';
-import { ANY6, isAny, isLinkLocal6, isMulticast, readIp4, readIp6, toMapped, writeIp } from './addr.ts';
+import { ANY6, isAny, isLinkLocal6, isMapped, isMulticast, readIp4, readIp6, toMapped, writeIp } from './addr.ts';
 import type { Ip, Ip6 } from './addr.ts';
 import { get16 } from './checksum.ts';
 import { addTimestamp, control, control32, parseControl } from './cmsg.ts';
@@ -16,6 +16,7 @@ import type { IcmpNotice } from './icmp.ts';
 import { getIp6Option, getIpOption, setIp6Option, setIpOption } from './ipopt.ts';
 import type { NetNamespace } from './namespace.ts';
 import type { Packet } from './packet.ts';
+import { describe6, SentHeaders, setsHeader } from './headers6.ts';
 import { answerOptions, pathWith, programOptions } from './options4.ts';
 import { query } from './routing.ts';
 import type { Path } from './routing.ts';
@@ -42,6 +43,8 @@ export interface SendChoice {
   tos: number;
   mark: number;
   options: Uint8Array | null;
+  /** Null for those of the socket. */
+  headers: SentHeaders | null;
   dontFragment: number;
   segment: number;
 }
@@ -96,9 +99,11 @@ export abstract class InetSocket extends Socket {
   multicastDevice6 = 0;
   pmtuMode6 = C.PMTUDISC_WANT;
   recvErr6 = false;
-  recvPktinfo6 = false;
-  recvHops6 = false;
-  recvTclass6 = false;
+  /** Which control messages it wants, see newsBit in headers6.ts. */
+  news6 = 0;
+  headers6 = SentHeaders.none;
+  /** Source and device of everything that is sent, set with IPV6_PKTINFO. */
+  sender6: { src: Ip | null; oif: number } | null = null;
   dontFragment6 = false;
   minHops6 = 0;
   autoFlowLabel = true;
@@ -224,9 +229,10 @@ export abstract class InetSocket extends Socket {
 
   /** Defaults for a message to `dst`. */
   choice(dst: Ip, scope: number): SendChoice {
+    const sender = typeof dst === 'string' ? this.sender6 : null;
     return {
-      oif: this.deviceFor(dst, scope), src: null, ttl: -1, tos: typeof dst === 'number' ? this.tos : this.tclass, mark: this.mark,
-      options: null, dontFragment: -1, segment: 0,
+      oif: this.boundDevice || sender?.oif || this.deviceFor(dst, scope), src: sender?.src ?? null, ttl: -1, tos: typeof dst === 'number' ? this.tos : this.tclass,
+      mark: this.mark, options: null, headers: null, dontFragment: -1, segment: 0,
     };
   }
 
@@ -258,7 +264,7 @@ export abstract class InetSocket extends Socket {
         } else if (type === C.SO_PRIORITY || type === C.SO_TIMESTAMPING || type === C.SO_TIMESTAMPING_NEW || type === C.SO_TXTIME) continue;
         else if (type !== C.SCM_RIGHTS && type !== C.SCM_CREDENTIALS) fail(EINVAL);
       } else if (level === C.SOL_IP && typeof dst === 'number') this.readControl4(task, type, r, c);
-      else if (level === C.SOL_IPV6) this.readControl6(type, r, c, dst);
+      else if (level === C.SOL_IPV6) this.readControl6(task, type, r, c, dst);
       else if (level === C.SOL_UDP && type === C.UDP_SEGMENT && this.protocol === C.IPPROTO_UDP) {
         if (data.length !== 2) fail(EINVAL);
         c.segment = r.u16();
@@ -288,25 +294,28 @@ export abstract class InetSocket extends Socket {
     } else if (type === C.IP_RETOPTS) c.options = programOptions(r.bytes.subarray(0, 40), netRaw(task, this));
     else if (type !== C.IP_PROTOCOL) fail(EINVAL);
   }
-  private readControl6(type: number, r: StructReader, c: SendChoice, dst: Ip): void {
+  /** The struct in6_pktinfo of a program: where to send from, and by which device. */
+  readSender6(b: Uint8Array): { src: Ip6; oif: number } {
+    if (b.length < 20) fail(EINVAL);
+    const oif = new StructReader(b).at(16).i32();
+    if (oif !== 0) {
+      if (this.boundDevice && this.boundDevice !== oif) fail(EINVAL);
+      if (!this.ns.devices.has(oif)) fail(ENODEV);
+    }
+    const src = readIp6(b, 0);
+    if (src !== ANY6 && !isMapped(src) && !this.ns.routes.isLocal(src) && !this.freeBind && !this.transparent) fail(EINVAL);
+    return { src, oif };
+  }
+  private readControl6(task: TaskContext, type: number, r: StructReader, c: SendChoice, dst: Ip): void {
     const { length } = r.bytes;
-    if (type === C.IPV6_PKTINFO || type === 2) {
-      if (length < 20) fail(EINVAL);
-      const src = readIp6(r.bytes, 0);
-      const ifindex = r.at(16).i32();
-      if (ifindex) {
-        if (this.boundDevice && this.boundDevice !== ifindex) fail(EINVAL);
-        if (!this.ns.devices.has(ifindex)) fail(ENODEV);
-        c.oif = ifindex;
-      }
+    if (type === C.IPV6_PKTINFO || type === C.IPV6_2292PKTINFO) {
+      const { src, oif } = this.readSender6(r.bytes);
+      if (oif !== 0) c.oif = oif;
       if (typeof dst === 'number') {
         const v4 = readIp4(r.bytes, 12);
         if (v4 !== 0) c.src = v4;
-      } else if (src !== ANY6) {
-        if (!this.ns.routes.isLocal(src) && !this.freeBind && !this.transparent) fail(EINVAL);
-        c.src = src;
-      }
-    } else if (type === C.IPV6_HOPLIMIT || type === 8) {
+      } else if (src !== ANY6) c.src = src;
+    } else if (type === C.IPV6_HOPLIMIT || type === C.IPV6_2292HOPLIMIT) {
       if (length !== 4) fail(EINVAL);
       const hops = r.i32();
       if (hops < -1 || hops > 255) fail(EINVAL);
@@ -319,7 +328,10 @@ export abstract class InetSocket extends Socket {
     } else if (type === C.IPV6_DONTFRAG) {
       if (length !== 4) fail(EINVAL);
       c.dontFragment = r.i32();
-    } else if (![C.IPV6_FLOWINFO_SEND, 11, C.IPV6_HOPOPTS, C.IPV6_DSTOPTS, C.IPV6_RTHDR, C.IPV6_RTHDRDSTOPTS, 3, 4, 5].includes(type)) fail(EINVAL);
+    } else if (setsHeader(type)) {
+      if (!netRaw(task, this)) fail(EPERM);
+      c.headers = (c.headers ?? this.headers6).with(type, r.bytes);
+    } else if ((type !== C.IPV6_RTHDR && type !== C.IPV6_2292RTHDR && type !== C.IPV6_FLOWINFO) || (length > 0 && type !== C.IPV6_FLOWINFO)) fail(EINVAL);
   }
 
   // ---- what recvmsg tells
@@ -352,16 +364,8 @@ export abstract class InetSocket extends Socket {
       if (this.recvFragmentSize && p.fragmentSize) m.controls.push(control32(C.SOL_IP, C.IP_RECVFRAGSIZE, p.fragmentSize));
     }
     if (this.family !== C.AF_INET6) return;
-    if (this.recvPktinfo6) {
-      const w = new StructWriter(20);
-      writeIp(w.bytes, 0, typeof p.dst === 'number' ? toMapped(p.dst) : p.dst);
-      w.at(16).u32(ifindex);
-      m.controls.push(control(C.SOL_IPV6, C.IPV6_PKTINFO, w.bytes));
-    }
-    if (v4) return;
-    if (this.recvHops6) m.controls.push(control32(C.SOL_IPV6, C.IPV6_HOPLIMIT, p.ttl));
-    if (this.recvTclass6) m.controls.push(control32(C.SOL_IPV6, C.IPV6_TCLASS, p.tos));
-    if (this.recvOriginal) m.controls.push(control(C.SOL_IPV6, C.IPV6_RECVORIGDSTADDR, inetAddress(C.AF_INET6, { ip: p.dst, port: this.destinationPort(p), scope: 0 })));
+    if (this.news6 !== 0) m.controls.push(...describe6(p, this.news6, ifindex));
+    if (this.recvOriginal && !v4) m.controls.push(control(C.SOL_IPV6, C.IPV6_RECVORIGDSTADDR, inetAddress(C.AF_INET6, { ip: p.dst, port: this.destinationPort(p), scope: 0 })));
   }
   protected destinationPort(p: Packet): number {
     return this.protocol === C.IPPROTO_UDP || this.protocol === C.IPPROTO_TCP ? get16(p.buf, p.transport + 2) : 0;

@@ -87,7 +87,8 @@ abstract class MessageSocket extends InetSocket {
     const ttl = choice.ttl >= 0 ? choice.ttl : this.hopLimit(path);
     let dontFragment = this.dontFragment(path);
     const options = v4 ? (choice.options ?? this.ipOptions) : null;
-    if (p.length + (v4 ? 20 + (options?.length ?? 0) : 40) > path.mtu) {
+    const headers = choice.headers ?? this.headers6;
+    if (p.length + (v4 ? 20 + (options?.length ?? 0) : 40 + headers.length) > path.mtu) {
       const mode = v4 ? this.pmtuMode : this.pmtuMode6;
       if (mode === C.PMTUDISC_DO || mode === C.PMTUDISC_PROBE) {
         this.localError(EMSGSIZE, path, 0, path.mtu, new Uint8Array(0));
@@ -100,7 +101,7 @@ abstract class MessageSocket extends InetSocket {
     p.priority = this.priority;
     const o = { protocol, ttl, tos: choice.tos, dontFragment };
     if (v4) return this.ns.ip4.send(p, path, { ...o, options, noLoop: !this.multicastLoop });
-    return this.ns.ip6.send(p, path, { ...o, noLoop: !this.multicastLoop6 });
+    return this.ns.ip6.send(p, path, { ...o, headers, noLoop: !this.multicastLoop6 });
   }
 
   override receive(task: TaskContext, m: Message): Maybe<number> {

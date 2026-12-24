@@ -4,9 +4,11 @@ import { test } from 'node:test';
 import { formatIp, parseIp, readIp6, writeIp } from '../../src/net/addr.ts';
 import { checksum, get16, get32, put16, put32 } from '../../src/net/checksum.ts';
 import { Ethernet } from '../../src/net/device.ts';
+import { NetNamespace } from '../../src/net/namespace.ts';
 import { Packet } from '../../src/net/packet.ts';
-import { inet, World } from './support/program.ts';
-import { plug } from './support/topology.ts';
+import { inet, nameOf, World } from './support/program.ts';
+import type { Program } from './support/program.ts';
+import { plug, wire } from './support/topology.ts';
 
 const [HOP, FRAGMENT, UDP, ICMP, OPTIONS] = [0, 44, 17, 58, 60];
 const [OURS, PEER] = ['fd00::1', 'fd00::9'];
@@ -144,4 +146,149 @@ test('only who sent something believes a "packet too big"', () => {
   assert.equal(mtu(), 1280);
   h.world.pass(601);
   assert.equal(mtu(), 1500);
+});
+
+// ---- RFC 3542
+
+const IPV6 = 41;
+const [HOPOPTS, RTHDRDSTOPTS, RTHDR, DSTOPTS, PKTINFO] = [54, 55, 57, 59, 50];
+const [RECVPKTINFO, RECVHOPLIMIT, RECVHOPOPTS, RECVRTHDR, RECVDSTOPTS, RECVTCLASS, RECVFRAGSIZE] = [49, 51, 53, 56, 58, 66, 77];
+const padding = (size: number): Uint8Array => {
+  const b = new Uint8Array(size);
+  b.set([0, size / 8 - 1, 1, size - 4]);
+  return b;
+};
+const seen = (p: Program, fd: number): string => {
+  const m = p.recvmsg(fd, 65536, 0x40);
+  if (typeof m === 'string') return m;
+  return [m.n, ...m.controls.map((c) => `${c.level === IPV6 ? '' : `${c.level}/`}${c.type}:${Buffer.from(c.data).toString('hex')}`)].join(' ');
+};
+
+test('extension headers of programs', () => {
+  const w = new World();
+  const far = new NetNamespace(9, w.kernel, w.ns.owner);
+  const [a, b] = wire(w.ns, 'a', far, 'b');
+  plug(a, 'fd00::1/64');
+  plug(b, 'fd00::2/64');
+  w.pass(3);
+  const [p, q] = [w.program(), w.program({ netns: far })];
+  const r = q.socket(10, 2);
+  q.bind(r, inet('::', 7));
+  for (const name of [RECVHOPOPTS, RECVDSTOPTS, RECVRTHDR, RECVHOPLIMIT]) {
+    assert.equal(q.optionInt(r, IPV6, name), 0);
+    assert.equal(q.setsockopt(r, IPV6, name, 1), 0);
+    assert.equal(q.optionInt(r, IPV6, name), 1);
+  }
+  const s = p.socket(10, 2);
+  const to = inet('fd00::2', 7);
+  p.connect(s, to);
+  p.send(s, 'plain');
+  assert.equal(seen(q, r), '5 52:40000000');
+
+  // For one message.
+  const [hop, destination] = [{ level: IPV6, type: HOPOPTS, data: padding(8) }, { level: IPV6, type: DSTOPTS, data: padding(16) }];
+  assert.equal(p.sendmsg(s, 'both', [destination, hop]), 4);
+  // The next header is filled in on the way.
+  assert.equal(seen(q, r), '4 52:40000000 54:3c00010400000000 59:1101010c000000000000000000000000');
+  p.send(s, 'plain');
+  assert.equal(seen(q, r), '5 52:40000000');
+
+  // For all of them.
+  assert.equal(p.setsockopt(s, IPV6, DSTOPTS, padding(8)), 0);
+  assert.equal(p.setsockopt(s, IPV6, RTHDRDSTOPTS, padding(8)), 0);
+  assert.deepEqual(p.getsockopt(s, IPV6, DSTOPTS, 100), padding(8));
+  p.send(s, 'one');
+  assert.equal(seen(q, r), '3 52:40000000 59:1100010400000000');
+  p.sendmsg(s, 'other', [destination]);
+  assert.equal(seen(q, r), '5 52:40000000 59:1101010c000000000000000000000000');
+  p.sendmsg(s, 'none', [{ ...destination, data: new Uint8Array(0) }]);
+  assert.equal(seen(q, r), '4 52:40000000');
+  // They count for the size of packets, and only the first kind is in every fragment.
+  p.setsockopt(s, IPV6, HOPOPTS, padding(8));
+  assert.equal(q.setsockopt(r, IPV6, RECVFRAGSIZE, 1), 0);
+  p.send(s, new Uint8Array(1500 - 48 - 16));
+  assert.equal(seen(q, r), '1436 52:40000000 54:3c00010400000000 59:1100010400000000');
+  p.send(s, new Uint8Array(1500 - 48 - 15));
+  assert.equal(seen(q, r), '1437 52:40000000 54:3c00010400000000 59:1100010400000000 77:d8050000');
+
+  // What cannot be sent.
+  assert.equal(nameOf(p.setsockopt(s, IPV6, DSTOPTS, padding(8).subarray(0, 6))), 'EINVAL');
+  assert.equal(nameOf(p.setsockopt(s, IPV6, DSTOPTS, padding(16).subarray(0, 8))), 'EINVAL');
+  assert.equal(nameOf(p.setsockopt(s, IPV6, RTHDR, Uint8Array.of(0, 2, 0, 1, ...new Array<number>(20).fill(0)))), 'EINVAL');
+  assert.equal(p.setsockopt(s, IPV6, RTHDR, new Uint8Array(0)), 0);
+  assert.equal(nameOf(p.sendmsg(s, 'x', [{ level: IPV6, type: RTHDR, data: padding(8) }])), 'EINVAL');
+
+  // Connections carry them too.
+  const l = q.listen(inet('::', 80));
+  const c = p.socket(10, 1);
+  p.setsockopt(c, IPV6, DSTOPTS, padding(8));
+  const job = p.start('connect', c, inet('fd00::2', 80), 28);
+  w.settle();
+  assert.equal(job.value, 0);
+  assert.equal(p.optionInt(c, 6, 2), 1440 - 12 - 8);
+  const d = q.call('accept', l, 0, 0);
+  const data = new Uint8Array(100000).map((_, i) => i * 7);
+  p.start('sendto', c, data, data.length, 0, 0, 0);
+  const got: number[] = [];
+  while (got.length < data.length) {
+    w.pass(0.1);
+    got.push(...q.recvBytes(d, 65536, 0x40));
+  }
+  assert.deepEqual(Uint8Array.from(got), data);
+});
+
+test('control messages of RFC 2292, and who may send what', () => {
+  const w = new World();
+  const p = w.program();
+  const r = p.socket(10, 2);
+  p.bind(r, inet('::1', 7));
+  const s = p.socket(10, 2);
+  p.connect(s, inet('::1', 7));
+  for (const [name, answer] of [[2, `2:${'0'.repeat(31)}101000000`], [3, '3:1100010400000000'], [4, ''], [5, ''], [8, '8:40000000']] as const) {
+    assert.equal(p.setsockopt(r, IPV6, name, 1), 0);
+    assert.equal(p.optionInt(r, IPV6, name), 1);
+    p.sendmsg(s, 'x', [{ level: IPV6, type: 3, data: padding(8) }]);
+    assert.equal(seen(p, r), ['1', answer].filter(Boolean).join(' '));
+    p.setsockopt(r, IPV6, name, 0);
+  }
+  for (const name of [RECVPKTINFO, RECVTCLASS]) p.setsockopt(r, IPV6, name, 1);
+  p.sendmsg(s, 'x', [{ level: IPV6, type: 67, data: Uint8Array.of(0x2e, 0, 0, 0) }]);
+  assert.equal(seen(p, r), `1 50:${'0'.repeat(31)}101000000 67:2e000000`);
+
+  const other = w.program({ uid: 1000 });
+  const t = other.socket(10, 2);
+  for (const name of [HOPOPTS, RTHDRDSTOPTS, DSTOPTS]) assert.equal(nameOf(other.setsockopt(t, IPV6, name, padding(8))), 'EPERM');
+  assert.equal(nameOf(other.sendmsg(t, 'x', [{ level: IPV6, type: HOPOPTS, data: padding(8) }], 0, inet('::1', 7))), 'EPERM');
+  assert.equal(other.setsockopt(t, IPV6, RTHDR, new Uint8Array(0)), 0);
+});
+
+test('a source address for everything that a socket sends', () => {
+  const w = new World();
+  plug(w.ns.lo, 'fd00::1/128', 'fd00::2/128');
+  const p = w.program();
+  const r = p.socket(10, 2);
+  p.bind(r, inet('fd00::1', 7));
+  const s = p.socket(10, 2);
+  const info = (ip: string, device = 0): Uint8Array => {
+    const b = new Uint8Array(20);
+    writeIp(b, 0, parseIp(ip)!);
+    b[16] = device;
+    return b;
+  };
+  const from = (): string => {
+    const m = p.recvmsg(r, 10, 0x40);
+    return typeof m === 'string' ? m : m.from.replace(/:\d+$/, '');
+  };
+  p.send(s, 'x', 0, inet('fd00::1', 7));
+  assert.equal(from(), 'fd00::1');
+  assert.equal(p.setsockopt(s, IPV6, PKTINFO, info('fd00::2', 1)), 0);
+  p.send(s, 'x', 0, inet('fd00::1', 7));
+  assert.equal(from(), 'fd00::2');
+  p.sendmsg(s, 'x', [{ level: IPV6, type: PKTINFO, data: info('fd00::1') }], 0, inet('fd00::1', 7));
+  assert.equal(from(), 'fd00::1');
+  assert.equal(nameOf(p.setsockopt(s, IPV6, PKTINFO, info('fd00::3'))), 'EINVAL');
+  assert.equal(nameOf(p.setsockopt(s, IPV6, PKTINFO, info('::', 9))), 'ENODEV');
+  assert.equal(p.setsockopt(s, IPV6, PKTINFO, info('::')), 0);
+  p.send(s, 'x', 0, inet('fd00::1', 7));
+  assert.equal(from(), 'fd00::1');
 });

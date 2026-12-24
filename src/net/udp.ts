@@ -199,7 +199,7 @@ export class UdpSocket extends InetSocket {
     if (segment > 0 && data.length > segment) {
       // One call, many datagrams.
       if (data.length > segment * 128) return -EINVAL;
-      const header = typeof path.dst === 'number' ? 28 : 48;
+      const header = typeof path.dst === 'number' ? 28 : 48 + (choice.headers ?? this.headers6).length;
       if (segment + header > path.mtu) return -EINVAL;
       for (let at = 0; at < data.length; at += segment) {
         const e = this.datagram(data.subarray(at, Math.min(at + segment, data.length)), path, port, choice);
@@ -212,7 +212,7 @@ export class UdpSocket extends InetSocket {
 
   private datagram(data: Uint8Array, path: Path, port: number, choice: SendChoice): number {
     const v4 = typeof path.dst === 'number';
-    const total = data.length + HEADER + (v4 ? 20 + ((choice.options ?? this.ipOptions)?.length ?? 0) : 40);
+    const total = data.length + HEADER + (v4 ? 20 + ((choice.options ?? this.ipOptions)?.length ?? 0) : 40 + (choice.headers ?? this.headers6).length);
     let dontFragment = this.dontFragment(path);
     if (total > path.mtu) {
       const mode = v4 ? this.pmtuMode : this.pmtuMode6;
@@ -239,7 +239,9 @@ export class UdpSocket extends InetSocket {
         protocol: this.protocol, ttl, tos: choice.tos, dontFragment, options: choice.options ?? this.ipOptions, noLoop: !this.multicastLoop,
       }));
     }
-    return this.lenient(this.ns.ip6.send(p, path, { protocol: this.protocol, ttl, tos: choice.tos, dontFragment, noLoop: !this.multicastLoop6 }));
+    return this.lenient(this.ns.ip6.send(p, path, {
+      protocol: this.protocol, ttl, tos: choice.tos, dontFragment, headers: choice.headers ?? this.headers6, noLoop: !this.multicastLoop6,
+    }));
   }
   /** Lost packets are not an error of the call, unless the program wants to hear about them. */
   private lenient(e: number): number {
