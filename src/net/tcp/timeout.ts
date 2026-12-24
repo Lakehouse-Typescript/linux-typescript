@@ -20,8 +20,9 @@ function givenUp(c: Conn, now: number, timeouts: number): boolean {
   const { userTimeout } = c.sock;
   const since = c.ack.firstTimeout;
   if (c.state === SYN_SENT) {
-    if (userTimeout > 0 && since > 0 && now - since >= userTimeout * 1e6) return true;
-    return timeouts > (c.sock.synRetries || sysctl.tcp_syn_retries);
+    if (userTimeout > 0) return since > 0 && now - since >= userTimeout * 1e6;
+    // The number stands for the time that so many doublings take, although the first ones do not double.
+    return since > 0 && now - since >= patience(c.sock.synRetries || sysctl.tcp_syn_retries, 1e9, sysctl.tcp_rto_max_ms * 1e6) - 1e6;
   }
   if (c.state === SYN_RECV) return timeouts > (c.sock.synRetries || sysctl.tcp_synack_retries);
   if (since === 0) return false;
@@ -55,7 +56,7 @@ export function retransmitTimeout(c: Conn): void {
     c.timedOut();
     return;
   }
-  ack.firstTimeout ||= ack.oldestSent();
+  ack.firstTimeout ||= c.handshaking ? ack.synTime : now;
   if (c.handshaking) {
     if (c.deferred && now - c.created < c.sock.deferAccept * 1e9) {
       // The other end is there, but we only want to hear from it when it has something to say.

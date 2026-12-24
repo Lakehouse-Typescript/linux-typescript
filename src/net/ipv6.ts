@@ -6,6 +6,7 @@ import { get16, put16, put32 } from './checksum.ts';
 import {
   AF_INET6, ETH_P_IPV6, IFF_LOOPBACK, IPPROTO_FRAGMENT, IPPROTO_ICMPV6, IPPROTO_NONE, IPPROTO_ROUTING, IPPROTO_TCP, IPPROTO_UDP, IPPROTO_UDPLITE, PACKET_HOST, PACKET_OTHERHOST,
 } from './constants.ts';
+import { countMarks } from './mib.ts';
 import type { NetDevice } from './device.ts';
 import { Discovery } from './discovery.ts';
 import { RTN_LOCAL, RTN_MULTICAST, RTN_UNICAST } from './fib.ts';
@@ -80,6 +81,7 @@ export class Ipv6 {
       mib.ip6.InHdrErrors++;
       return;
     }
+    countMarks(mib.ip6, p.tos, p.segmentSize > 0 ? Math.ceil(p.length / p.segmentSize) : 1);
     const src = p.src as Ip6;
     const loop = (dev.flags & IFF_LOOPBACK) !== 0 || p.looped;
     if (isMulticast6(src) || (!loop && (src === LOOPBACK6 || p.dst === LOOPBACK6))) {

@@ -153,9 +153,8 @@ export class AckState implements Window {
     c.stopWaiting();
     this.tuneSendBuffer();
   }
-  oldestSent(): number {
-    if (this.c.handshaking) return this.synAt;
-    return this.c.out.first()?.firstSentAt ?? this.c.now();
+  get synTime(): number {
+    return this.synAt;
   }
 
   /** The buffer holds two windows: one under way and one to refill it from. */
@@ -205,7 +204,6 @@ export class AckState implements Window {
       this.c.ns.mib.tcp.RetransSegs += s.packets;
     } else {
       s.packets = packets;
-      s.firstSentAt = now;
       if (this.sentPackets === 0) this.deliveredAt = now;
       this.sentPackets += packets;
       if (this.phase === RECOVERY) this.prrOut += packets;
@@ -533,11 +531,26 @@ export class AckState implements Window {
       if (room <= 0) break;
       if (i > 0 && s.seq + s.data.length > out.una + c.window) break;
       if (s.data.length > room * c.mss) this.split(i, room * c.mss);
+      else this.fill(i);
       if (this.phase === LOSS) c.ns.mib.tcpExt.TCPSlowStartRetrans++;
       else c.ns.mib.tcpExt.TCPFastRetrans++;
       transmit(c, s);
     }
     if (c.waiting !== WAIT_REORDER) this.schedule();
+  }
+
+  /** Small segments that are lost in a row go into one packet. */
+  private fill(i: number): void {
+    const { out, mss } = this.c;
+    const s = out.sentAt(i);
+    while (i + 1 < out.sentCount) {
+      const next = out.sentAt(i + 1);
+      if (!next.lost || next.resent || next.sacked || s.data.length + next.data.length > mss) return;
+      this.uncount(s);
+      this.uncount(next);
+      out.join(i);
+      this.recount(s);
+    }
   }
 
   // ---- timers
@@ -549,13 +562,11 @@ export class AckState implements Window {
     if (first === undefined) return;
     const now = c.now();
     const late = Math.max(first.sentAt + this.rto() - now, 1e6);
-    if (c.sackOn && c.ns.sysctl.tcp_early_retrans > 0 && this.phase < RECOVERY && this.probeEnd < 0 && this.backoff === 0 && this.srtt > 0) {
+    if (c.sackOn && c.ns.sysctl.tcp_early_retrans > 0 && this.phase < RECOVERY && this.sackedPackets === 0 && this.probeEnd < 0 && this.backoff === 0 && this.srtt > 0) {
       // The other end may take its time to acknowledge a single packet.
       const probe = 2 * this.srtt + (this.sentPackets === 1 ? c.ns.sysctl.tcp_rto_min_us * 1e3 : 2e6);
-      if (probe < late) {
-        c.waitFor(WAIT_PROBE, probe);
-        return;
-      }
+      c.waitFor(WAIT_PROBE, Math.min(probe, late));
+      return;
     }
     c.waitFor(WAIT_RTO, late);
   }
@@ -577,10 +588,6 @@ export class AckState implements Window {
     } else {
       let i = out.sentCount - 1;
       let s = out.sentAt(i);
-      if (s.sacked) {
-        this.schedule();
-        return;
-      }
       if (s.data.length > c.mss) {
         const tail = s.data.length % c.mss || c.mss;
         this.split(i, s.data.length - tail);

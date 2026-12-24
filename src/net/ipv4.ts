@@ -9,6 +9,7 @@ import { adjust, checksum, get16, put16 } from './checksum.ts';
 import {
   AF_INET, ETH_P_IP, IFF_LOOPBACK, IPPROTO_ICMP, IPPROTO_IGMP, IPPROTO_TCP, IPPROTO_UDP, IPPROTO_UDPLITE, PACKET_HOST, PACKET_OTHERHOST,
 } from './constants.ts';
+import { countMarks } from './mib.ts';
 import type { NetDevice } from './device.ts';
 import { RT_SCOPE_LINK, RTN_BROADCAST, RTN_LOCAL, RTN_MULTICAST, RTN_UNICAST } from './fib.ts';
 import { Reassembler } from './fragment.ts';
@@ -76,6 +77,7 @@ export class Ipv4 {
       mib.ip.InHdrErrors++;
       return;
     }
+    countMarks(mib.ipExt, p.tos, p.segmentSize > 0 ? Math.ceil(p.length / p.segmentSize) : 1);
     const { filter } = this.ns;
     if (filter !== null) {
       const q = filter.pass(HOOK_PRE, AF_INET, p, dev, null);

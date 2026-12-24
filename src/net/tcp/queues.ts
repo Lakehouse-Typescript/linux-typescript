@@ -19,7 +19,6 @@ export class Segment {
   /** SYN and FIN each take one sequence number. */
   flags = 0;
   sentAt = 0;
-  firstSentAt = 0;
   transmissions = 0;
   /** Wire packets it was counted as. */
   packets = 0;
@@ -158,7 +157,6 @@ export class SendQueue {
     s.buffer = s.data;
     s.used = length;
     rest.sentAt = s.sentAt;
-    rest.firstSentAt = s.firstSentAt;
     rest.transmissions = s.transmissions;
     rest.sacked = s.sacked;
     rest.lost = s.lost;
@@ -167,6 +165,21 @@ export class SendQueue {
     rest.deliveredAt = s.deliveredAt;
     this.items.splice(i + 1, 0, rest);
     if (i < this.unsent) this.unsent++;
+  }
+
+  /** Put the segment after number `i` into that one. Both were sent before. */
+  join(i: number): void {
+    const s = this.sentAt(i);
+    const [next] = this.items.splice(this.head + i + 1, 1);
+    this.unsent--;
+    if (next!.data.length > 0) {
+      const data = new Uint8Array(s.data.length + next!.data.length);
+      data.set(s.data);
+      data.set(next!.data, s.data.length);
+      s.data = s.buffer = data;
+      s.used = data.length;
+    }
+    s.flags |= next!.flags;
   }
 
   /** Everything below `ack` arrived. Calls `gone` for each segment that is finished. */

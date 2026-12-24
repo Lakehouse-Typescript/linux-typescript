@@ -52,6 +52,16 @@ export class Mib {
   readonly udp6 = { InDatagrams: 0, NoPorts: 0, InErrors: 0, OutDatagrams: 0, RcvbufErrors: 0, SndbufErrors: 0, InCsumErrors: 0, IgnoredMulti: 0, MemErrors: 0 };
 }
 
+/** Packets by the congestion mark in their header, RFC 3168. */
+export function countMarks(m: Mib['ipExt'] | Mib['ip6'], tos: number, packets: number): void {
+  switch (tos & 3) {
+    case 0: m.InNoECTPkts += packets; break;
+    case 1: m.InECT1Pkts += packets; break;
+    case 2: m.InECT0Pkts += packets; break;
+    default: m.InCEPkts += packets;
+  }
+}
+
 export function count(m: Map<number, number>, key: number): void {
   m.set(key, (m.get(key) ?? 0) + 1);
 }

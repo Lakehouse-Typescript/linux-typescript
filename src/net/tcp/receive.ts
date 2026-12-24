@@ -336,6 +336,7 @@ function answer(c: Conn, now: number): void {
   if (c.out.hasUnsent) pushOut(c);
   const pending = c.in.next - c.acked;
   if (c.ackSoon && !c.ackNow) {
+    c.ns.mib.tcpExt.TCPAckCompressed++;
     c.ackTimer.set(Math.min(c.ackTimer.deadline, now + Math.min(c.ack.srtt / 20, c.ns.sysctl.tcp_comp_sack_delay_ns)));
   } else if (c.ackNow || (pending > 0 && !(c.in.endAt >= 0 && c.ackTimer.active) && (pending > c.receiveMss || (c.quick > 0 && !c.interactive) || c.sock.quickAck))) sendAck(c);
   else if (pending > 0 && !c.ackTimer.active) c.ackTimer.set(now + DELAY);
