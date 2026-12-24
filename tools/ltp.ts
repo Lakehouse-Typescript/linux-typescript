@@ -65,15 +65,20 @@ function findFamilies(): Set<string>[] {
 }
 
 /** Test programs live in one directory with the helpers they start. */
-function filesFor(program: string): TarFile[] {
-  const found = new Set<string>([program]);
-  for (const f of (families ??= findFamilies())) if (f.has(program)) for (const x of f) found.add(x);
+function filesFor(command: string): TarFile[] {
+  const programs = command.split(/[\s;&|()]+/).filter((w) => w !== '' && existsSync(join(bin, w)));
+  const found = new Set<string>(programs);
+  for (const f of (families ??= findFamilies())) if (programs.some((p) => f.has(p))) for (const x of f) found.add(x);
   // Shell tests share a library with helper programs.
-  if (program.endsWith('.sh')) for (const f of readdirSync(bin)) if (/^tst_|_lib\.sh$|^(ns|cgroup)_/.test(f)) found.add(f);
+  if (programs.some((p) => p.endsWith('.sh'))) for (const f of readdirSync(bin)) if (/^tst_|_lib\.sh$|^(ns|cgroup)_|^(test|daemonlib|cmdlib|ipc.*)\.sh$/.test(f)) found.add(f);
   const files = [...found].filter((f) => existsSync(join(bin, f))).map((f) => ({ name: `opt/ltp/testcases/bin/${f}`, data: new Uint8Array(readFileSync(join(bin, f))), mode: 0o755 }));
   const data = join(installed, 'opt/ltp/testcases/data');
-  if (existsSync(join(data, program))) {
-    for (const f of readdirSync(join(data, program))) files.push({ name: `opt/ltp/testcases/data/${program}/${f}`, data: new Uint8Array(readFileSync(join(data, program, f))), mode: 0o755 });
+  for (const program of programs.map((p) => p.replace(/\.sh$/, ''))) {
+    if (!existsSync(join(data, program))) continue;
+    for (const e of readdirSync(join(data, program), { recursive: true, withFileTypes: true })) {
+      const path = join(e.parentPath, e.name);
+      if (e.isFile()) files.push({ name: `opt/ltp/testcases/data/${path.slice(data.length + 1)}`, data: new Uint8Array(readFileSync(path)), mode: 0o755 });
+    }
   }
   return files;
 }
@@ -96,7 +101,7 @@ function runOne(name: string): Promise<{ code: number; output: string }> {
   });
   const root = memoryRoot(kernel);
   for (const archive of (images ??= base.split(',').map((f) => (f.endsWith('gz') ? gunzipSync(readFileSync(f)) : new Uint8Array(readFileSync(f)))))) unpackTar(archive, root.root);
-  unpackTar(packTar(filesFor(command.split(/\s/)[0]!)), root.root);
+  unpackTar(packTar(filesFor(command)), root.root);
   const disk = Number(options.d) * 2 ** 20;
   if (disk > 0) {
     const vda = new MemoryDisk('vda', disk);
