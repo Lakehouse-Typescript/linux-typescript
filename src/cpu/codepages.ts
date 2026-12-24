@@ -6,7 +6,7 @@
 import { decode } from './decode.ts';
 import { PAGE_SIZE } from './layout.ts';
 import { OP_INFO } from './ops.ts';
-import { DECODED_FRAME, DECODED_MAP, DECODED_MAP_ENTRIES, DECODED_PAGES, DECODED_POOL, DECODED_STRIDE } from './private.ts';
+import { DECODED_FRAME, DECODED_MAP, DECODED_MAP_ENTRIES, DECODED_POOL, DECODED_STRIDE } from './private.ts';
 import { SLOT_EMPTY, SLOT_PAGE_END, SLOT_STRADDLE, writeSlot } from './slots.ts';
 import { clearFetchTlb } from './tlb.ts';
 import type { CpuStats } from './types.ts';
@@ -47,10 +47,10 @@ export class CodePages {
   /** Decoded pages in the order they were made, oldest first. */
   private readonly inUse: CodeFrame[] = [];
 
-  constructor(mem: Views, stats: CpuStats) {
+  constructor(mem: Views, stats: CpuStats, reserved: number) {
     this.mem = mem;
     this.stats = stats;
-    for (let i = DECODED_PAGES - 1; i >= 0; i--) this.freeSlots.push(DECODED_POOL + i * DECODED_STRIDE);
+    for (let i = Math.floor((reserved - DECODED_POOL) / DECODED_STRIDE) - 1; i >= 0; i--) this.freeSlots.push(DECODED_POOL + i * DECODED_STRIDE);
   }
 
   /** The record of a frame, with a copy of its bytes. */

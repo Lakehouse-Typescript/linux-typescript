@@ -17,6 +17,8 @@ export interface CpuHost {
 export const TIMEBASE_HZ = 10_000_000;
 
 export interface CpuOptions {
+  /** Bytes at the start of memory that the kernel leaves to the CPU, at least CPU_RESERVED. More of them make large programs faster. */
+  reserved?: number;
   /** Never compile, only interpret. */
   interpretOnly?: boolean;
   /** Compile everything on first use. Meant for tests. */

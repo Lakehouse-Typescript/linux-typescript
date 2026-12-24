@@ -161,7 +161,7 @@ export class Kernel implements KernelServices, Machine, CpuHost {
     this.phys = new PhysMem(options.memoryMB ?? 512);
     this.cpuView = this.phys.view;
     this.zeroFrame = this.phys.alloc();
-    this.cpu = createCpu(this.phys.memory, this, { interpretOnly: options.interpretOnly });
+    this.cpu = createCpu(this.phys.memory, this, { reserved: this.phys.first * PAGE_SIZE, interpretOnly: options.interpretOnly });
     this.phys.onFree = this.phys.onWrite = (frame) => {
       if (this.cpu.codeFrames[frame] !== 0) this.cpu.dropCode(frame);
     };

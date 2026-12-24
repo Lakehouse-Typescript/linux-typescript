@@ -3,7 +3,7 @@ import { CodePages, Views } from './codepages.ts';
 import { buildCore, type CoreExports, type CoreImports } from './core.ts';
 import { decode } from './decode.ts';
 import {
-  ACCESS_EXEC, EXIT_STEP, type ExitReason, PAGE_SIZE, STATE, STATE_FUEL, STATE_INSTRET, STATE_PC, STATE_PT_ROOT, STATE_SAVE_BYTES,
+  ACCESS_EXEC, CPU_RESERVED, EXIT_STEP, type ExitReason, PAGE_SIZE, STATE, STATE_FUEL, STATE_INSTRET, STATE_PC, STATE_PT_ROOT, STATE_SAVE_BYTES,
   TASK_SIZE, type Access,
 } from './layout.ts';
 import { EXIT_HOT, EXIT_SYNC, RUN_FUEL, STRADDLE_SLOT } from './private.ts';
@@ -46,7 +46,7 @@ class Processor implements Cpu {
   constructor(memory: WebAssembly.Memory, host: CpuHost, options: CpuOptions) {
     this.host = host;
     this.mem = new Views(memory);
-    this.pages = new CodePages(this.mem, this.stats);
+    this.pages = new CodePages(this.mem, this.stats, options.reserved ?? CPU_RESERVED);
     this.codeFrames = this.pages.codeFrames;
     const table = new WebAssembly.Table({ element: 'anyfunc', initial: 1024 });
     const imports: CoreImports = {

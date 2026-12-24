@@ -1,7 +1,11 @@
 import { ENOMEM, fail } from '../kernel/errno.ts';
 import type { PageCache } from '../fs/pagecache.ts';
-import { FIRST_FRAME, PAGE_SHIFT, PAGE_SIZE } from '../cpu/layout.ts';
+import { PAGE_SHIFT, PAGE_SIZE } from '../cpu/layout.ts';
 import type { Vma } from './vma.ts';
+
+/** What the CPU gets on top of the machine's memory. It is address space until code runs. */
+const CPU_MEGABYTES = 64;
+const MAX_MEGABYTES = 4096;
 
 /**
  * The machine's memory, handed out in 4 KiB frames with a use count each.
@@ -15,6 +19,8 @@ export class PhysMem {
   readonly view: DataView;
   /** Number of frames including those reserved for the CPU. */
   readonly frames: number;
+  /** The first frame that is not reserved for the CPU. */
+  readonly first: number;
   /** How many users each frame has. 0 means free. */
   readonly uses: Int32Array;
   /** The control group that pays for each frame, 0 for none. */
@@ -38,7 +44,7 @@ export class PhysMem {
   onWrite: ((frame: number) => void) | null = null;
 
   constructor(megabytes: number) {
-    const pages = megabytes * 16;
+    const pages = Math.min(megabytes + CPU_MEGABYTES, MAX_MEGABYTES) * 16;
     this.memory = new WebAssembly.Memory({ initial: pages, maximum: pages });
     const buffer = this.memory.buffer;
     this.u8 = new Uint8Array(buffer);
@@ -46,18 +52,19 @@ export class PhysMem {
     this.i32 = new Int32Array(buffer);
     this.view = new DataView(buffer);
     this.frames = this.u8.length / PAGE_SIZE;
+    this.first = (CPU_MEGABYTES << 20) / PAGE_SIZE;
     this.uses = new Int32Array(this.frames);
     this.payers = new Uint32Array(this.frames);
     this.freeList = new Uint32Array(this.frames);
     // Low frames come out first, which keeps the touched part of the memory small.
-    for (let f = this.frames - 1; f >= FIRST_FRAME; f--) this.freeList[this.freeCount++] = f;
+    for (let f = this.frames - 1; f >= this.first; f--) this.freeList[this.freeCount++] = f;
   }
 
   get free(): number {
     return this.freeCount;
   }
   get total(): number {
-    return this.frames - FIRST_FRAME;
+    return this.frames - this.first;
   }
 
   /** A frame with one user. Zeroed unless the caller overwrites all of it anyway. */

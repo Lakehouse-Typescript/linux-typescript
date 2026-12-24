@@ -1,5 +1,5 @@
 /** The CPU's own part of memory, below CPU_RESERVED. Nothing here is part of the contract with the kernel. */
-import { CPU_RESERVED, SCRATCH, STATE_PRIVATE } from './layout.ts';
+import { SCRATCH, STATE_PRIVATE } from './layout.ts';
 
 /**
  * Generation of the jump cache * 2 + 1 if floating point is precise (i32). Entries of other generations are dead.
@@ -37,8 +37,8 @@ export const ENTRY_BITS = 12;
 export const MAX_DEPTH = 128;
 
 /** Frame -> decoded page, direct-mapped by the low bits of the frame number (i32 each). */
-export const DECODED_MAP = 0x10000;
-export const DECODED_MAP_ENTRIES = 4096;
+export const DECODED_MAP = 0x60000;
+export const DECODED_MAP_ENTRIES = 16384;
 /** Addresses of filled translation cache entries (i32 each), as long as they fit. */
 export const TLB_LOG = 0x14000;
 export const TLB_LOG_ENTRIES = 1024;
@@ -75,12 +75,12 @@ export const SPACE_PROBES = 8;
 
 /**
  * Decoded pages. Each has 2048 slots of 8 bytes, one end marker, and the frame
- * number it was made from at DECODED_FRAME.
+ * number it was made from at DECODED_FRAME. The pool goes up to the end of
+ * what is reserved for the CPU.
  */
 export const DECODED_POOL = 0x160000;
 export const DECODED_FRAME = 2049 * 8;
 export const DECODED_STRIDE = 2048 * 8 + 64;
-export const DECODED_PAGES = Math.floor((CPU_RESERVED - DECODED_POOL) / DECODED_STRIDE);
 
 /** Reasons to come back to TypeScript that the kernel never sees. */
 export const EXIT_HOT = 16;

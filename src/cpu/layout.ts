@@ -79,8 +79,9 @@ export const JUMP_CACHE = 0x20000;
 export const JUMP_CACHE_END = JUMP_CACHE + JUMP_CACHE_ENTRIES * 16;
 
 /**
- * The CPU may use anything below this address. Most of it holds decoded copies
- * of code pages. It is only touched as code runs, so small programs do not pay.
+ * The CPU may use anything below this address, or below `CpuOptions.reserved`
+ * when that is higher. Most of it holds decoded copies of code pages. It is
+ * only touched as code runs, so small programs do not pay.
  */
 export const CPU_RESERVED = 0x400000;
 export const FIRST_FRAME = CPU_RESERVED >>> PAGE_SHIFT;

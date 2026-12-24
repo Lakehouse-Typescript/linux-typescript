@@ -1,5 +1,4 @@
 /** /proc/kpagecount, kpageflags and kpagecgroup: one 64-bit number for every frame of memory. */
-import { FIRST_FRAME } from '../../cpu/layout.ts';
 import { CAP_SYS_ADMIN } from '../../kernel/cred.ts';
 import { EINVAL, EPERM, fail } from '../../kernel/errno.ts';
 import type { IoBuf } from '../../kernel/iobuf.ts';
@@ -26,7 +25,7 @@ const PGTABLE = 1 << 26;
 function flagsOf(kernel: Kernel): Uint32Array {
   const { phys } = kernel;
   const flags = new Uint32Array(phys.frames);
-  for (let f = FIRST_FRAME; f < phys.frames; f++) if (phys.uses[f] === 0) flags[f] = BUDDY;
+  for (let f = phys.first; f < phys.frames; f++) if (phys.uses[f] === 0) flags[f] = BUDDY;
   for (const cache of phys.caches) {
     for (const index of cache.indexes()) {
       const dirty = cache.isDirty(index) || cache.permanent;
