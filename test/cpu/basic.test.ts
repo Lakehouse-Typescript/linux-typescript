@@ -1,0 +1,324 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { decode, disassemble } from '../../src/cpu/decode.ts';
+import {
+  ACCESS_EXEC, ACCESS_READ, ACCESS_WRITE, EXIT_BREAK, EXIT_ECALL, EXIT_FAULT, EXIT_FUEL, EXIT_ILLEGAL, EXIT_STEP, PTE_ACCESSED, PTE_DIRTY, STATE_FAULT_ACCESS, STATE_FAULT_ADDR,
+  STATE_FAULT_MISALIGNED, STATE_FUEL, STATE_INSTRET, TASK_SIZE,
+} from '../../src/cpu/layout.ts';
+import type { CpuOptions } from '../../src/cpu/types.ts';
+import { A0, A1, A2, A3, asm, li, RA, S0, T0 } from './support/asm.ts';
+import { Machine, R, W, X } from './support/machine.ts';
+
+const CODE = 0x10000;
+const DATA = 0x20000;
+
+/** Every test runs with the interpreter and with compiled code. */
+function both(name: string, body: (options: CpuOptions) => void): void {
+  test(`${name} (interpreted)`, () => body({ interpretOnly: true }));
+  test(`${name} (compiled)`, () => body({ compileEagerly: true }));
+}
+function start(options: CpuOptions, code: number[]): Machine {
+  const m = new Machine(options);
+  m.map(CODE, R | X);
+  m.map(DATA, R | W);
+  m.code(CODE, code);
+  m.pc = CODE;
+  return m;
+}
+const faultOf = (m: Machine): [number, number, number] => [Number(m.view.getBigInt64(STATE_FAULT_ADDR, true)), m.i32[STATE_FAULT_ACCESS >> 2]!, m.i32[STATE_FAULT_MISALIGNED >> 2]!];
+
+both('a loop, a store, a load and an ecall', (options) => {
+  // Sums 1..100 through memory.
+  const m = start(options, [
+    ...li(A0, 100), ...li(A1, DATA), asm.sd(0, A1, 8), // counter, base, sum
+    asm.ld(A2, A1, 8), asm.add(A2, A2, A0), asm.sd(A2, A1, 8), asm.addi(A0, A0, -1), asm.bne(A0, 0, -16),
+    asm.ecall(),
+  ]);
+  assert.equal(m.cpu.run(10_000), EXIT_ECALL);
+  assert.equal(m.x(A2), 5050n);
+  assert.equal(m.view.getBigInt64(m.phys(DATA + 8), true), 5050n);
+  assert.equal(disassemble(decode(m.view.getUint32(m.phys(m.pc), true))), 'ecall');
+  assert.equal(m.view.getFloat64(STATE_INSTRET, true), 4 + 500 + 1);
+  assert.equal(m.i32[STATE_FUEL >> 2], 10_000 - 505);
+});
+
+both('page faults are resolved by the host or stop the program', (options) => {
+  const m = start(options, [asm.sd(A1, A0, 0), asm.ld(A2, A0, 0), asm.addi(A3, 0, 1), asm.ecall()]);
+  m.setX(A0, 0x40000);
+  m.setX(A1, 77);
+  m.pc = CODE;
+  assert.equal(m.cpu.run(1000), EXIT_FAULT);
+  assert.equal(m.pc, CODE);
+  assert.deepEqual(faultOf(m), [0x40000, ACCESS_WRITE, 0]);
+  assert.deepEqual(m.faults, [{ va: 0x40000, access: ACCESS_WRITE }]);
+  m.onFault = (va) => {
+    m.map(va, R | W);
+    return true;
+  };
+  assert.equal(m.cpu.run(1000), EXIT_ECALL);
+  assert.equal(m.x(A2), 77n);
+  assert.equal(m.faults.length, 2);
+});
+
+both('faults name the kind of access', (options) => {
+  const m = start(options, [asm.lw(A2, A0, 4), asm.ecall()]);
+  m.setX(A0, 0x50000);
+  assert.equal(m.cpu.run(1000), EXIT_FAULT);
+  assert.deepEqual(faultOf(m), [0x50004, ACCESS_READ, 0]);
+  // Read-only pages.
+  m.map(0x50000, R);
+  m.code(CODE + 0x100, [asm.lw(A2, A0, 4), asm.sw(A2, A0, 4), asm.ecall()]);
+  m.pc = CODE + 0x100;
+  assert.equal(m.cpu.run(1000), EXIT_FAULT);
+  assert.equal(m.pc, CODE + 0x104);
+  assert.deepEqual(faultOf(m), [0x50004, ACCESS_WRITE, 0]);
+  // Pages without execute permission.
+  m.pc = DATA;
+  assert.equal(m.cpu.run(1000), EXIT_FAULT);
+  assert.equal(m.pc, DATA);
+  assert.deepEqual(faultOf(m), [DATA, ACCESS_EXEC, 0]);
+});
+
+both('addresses outside the address space are refused without asking the host', (options) => {
+  const m = start(options, [asm.ld(A2, A0, 0), asm.ecall()]);
+  m.onFault = () => true;
+  for (const va of [BigInt(TASK_SIZE), -8n, 1n << 63n, 1n << 45n]) {
+    m.setX(A0, va);
+    m.pc = CODE;
+    assert.equal(m.cpu.run(1000), EXIT_FAULT);
+    assert.equal(m.view.getBigInt64(STATE_FAULT_ADDR, true), BigInt.asIntN(64, va));
+  }
+  m.pc = TASK_SIZE;
+  assert.equal(m.cpu.run(1000), EXIT_FAULT);
+  assert.equal(m.pc, TASK_SIZE);
+  assert.deepEqual(m.faults, []);
+});
+
+both('the walker sets accessed and dirty bits', (options) => {
+  const m = start(options, [asm.lw(A2, A0, 0), asm.ecall(), asm.sw(A2, A0, 0), asm.ecall()]);
+  m.setX(A0, DATA);
+  const bits = (): number => m.i32[m.pte(DATA) >> 2]! & (PTE_ACCESSED | PTE_DIRTY);
+  assert.equal(bits(), 0);
+  m.cpu.run(100);
+  assert.equal(bits(), PTE_ACCESSED);
+  m.pc += 4;
+  m.cpu.run(100);
+  assert.equal(bits(), PTE_ACCESSED | PTE_DIRTY);
+  assert.equal(m.i32[m.pte(CODE) >> 2]! & (PTE_ACCESSED | PTE_DIRTY), PTE_ACCESSED);
+});
+
+both('misaligned accesses across two pages', (options) => {
+  const m = start(options, [asm.sd(A1, A0, 0), asm.ld(A2, A0, 0), asm.lw(A3, A0, 3), asm.ecall()]);
+  m.setX(A0, DATA + 4096 - 5);
+  m.setX(A1, 0x1122334455667788n);
+  assert.equal(m.cpu.run(1000), EXIT_FAULT);
+  assert.deepEqual(faultOf(m), [DATA + 4096, ACCESS_WRITE, 0]);
+  // Nothing was written to the first page.
+  assert.deepEqual([...m.read(DATA + 4096 - 5, 5)], [0, 0, 0, 0, 0]);
+  m.map(DATA + 4096, R | W);
+  assert.equal(m.cpu.run(1000), EXIT_ECALL);
+  assert.equal(m.x(A2), 0x1122334455667788n);
+  assert.equal(m.x(A3), 0x22334455n);
+});
+
+both('a store into two pages keeps both when the second fault takes the first page away', (options) => {
+  const m = start(options, [asm.sd(A1, A0, 0), asm.ecall()]);
+  const second = DATA + 4096;
+  m.setX(A0, second - 4);
+  m.setX(A1, -1);
+  const frame = m.frame();
+  let stolen = false;
+  m.onFault = (va) => {
+    if (va === second && !stolen) {
+      stolen = true;
+      m.unmap(DATA);
+    }
+    m.map(va, R | W, va < second ? frame : undefined);
+    return true;
+  };
+  assert.equal(m.cpu.run(1000), EXIT_ECALL);
+  assert.equal(m.view.getUint32(frame * 4096 + 4092, true), 0xffffffff);
+  assert.equal(m.view.getUint32(m.phys(second), true), 0xffffffff);
+});
+
+both('ebreak, illegal instructions and all zeros stop at their own address', (options) => {
+  for (const [word, reason] of [[asm.ebreak(), EXIT_BREAK], [0x9002, EXIT_BREAK], [0xffffffff, EXIT_ILLEGAL], [0, EXIT_ILLEGAL]] as const) {
+    const m = start(options, [asm.addi(A0, A0, 1), word]);
+    assert.equal(m.cpu.run(1000), reason);
+    assert.equal(m.pc, CODE + 4);
+    assert.equal(m.x(A0), 1n);
+  }
+});
+
+both('the time slice ends at a precise pc and can go on', (options) => {
+  const m = start(options, [asm.addi(A0, A0, 1), asm.addi(A1, A1, 2), asm.jal(0, -8)]);
+  for (let i = 0; i < 100; i++) assert.equal(m.cpu.run(1000), EXIT_FUEL);
+  const count = m.x(A0);
+  // Each slice may run over by one block.
+  assert.ok(count >= 33_000n && count <= 34_000n, `${count}`);
+  const done = (m.pc - CODE) / 4;
+  assert.equal(m.x(A1), 2n * count - (done === 1 ? 2n : 0n));
+});
+
+both('step runs one instruction', (options) => {
+  const m = start(options, [asm.addi(A0, 0, 5), asm.beq(0, 0, 8), asm.addi(A0, 0, 6), asm.jal(RA, 8), asm.ecall(), asm.jalr(0, RA, 0)]);
+  const seen: number[] = [];
+  let reason: number;
+  do {
+    seen.push(m.pc - CODE);
+    reason = m.cpu.step();
+  } while (reason === EXIT_STEP);
+  assert.equal(reason, EXIT_ECALL);
+  assert.deepEqual(seen, [0, 4, 12, 20, 16]);
+  assert.equal(m.x(A0), 5n);
+});
+
+both('an instruction that lies on two pages', (options) => {
+  const m = start(options, [asm.jal(0, 4094)]);
+  const next = CODE + 4096;
+  const word = asm.addi(A0, A0, 42);
+  m.write(next - 2, [word & 255, (word >>> 8) & 255]);
+  m.pc = next - 2;
+  assert.equal(m.cpu.run(100), EXIT_FAULT);
+  assert.deepEqual(faultOf(m), [next, ACCESS_EXEC, 0]);
+  assert.equal(m.pc, next - 2);
+  m.map(next, R | X);
+  m.write(next, [(word >>> 16) & 255, word >>> 24]);
+  m.code(next + 2, [asm.ecall()]);
+  assert.equal(m.cpu.run(100), EXIT_ECALL);
+  assert.equal(m.x(A0), 42n);
+  assert.equal(m.pc, next + 2);
+});
+
+both('code running from one page into the next', (options) => {
+  const m = start(options, []);
+  m.map(CODE + 4096, R | X);
+  m.code(CODE + 4096 - 400, [...Array.from({ length: 200 }, () => asm.addi(A0, A0, 1)), asm.ecall()]);
+  m.pc = CODE + 4096 - 400;
+  assert.equal(m.cpu.run(1000), EXIT_ECALL);
+  assert.equal(m.x(A0), 200n);
+});
+
+both('atomics', (options) => {
+  const m = start(options, [
+    asm.lr_w(A2, A0), asm.sc_w(A3, A0, A1), asm.ecall(),
+    asm.lr_d(A2, A0), asm.sd(A1, A0, 0), asm.sc_d(A3, A0, 0), asm.ecall(),
+    asm.sc_d(A3, A0, 0), asm.ecall(),
+    asm.amoadd_w(A2, A0, A1), asm.ecall(),
+    asm.amomaxu_d(A0, A0, A1), asm.ecall(),
+  ]);
+  const word = m.phys(DATA);
+  m.view.setInt32(word, -5, true);
+  m.setX(A0, DATA);
+  m.setX(A1, 9);
+  const go = (): void => {
+    assert.equal(m.cpu.run(100), EXIT_ECALL);
+    m.pc += 4;
+  };
+  go();
+  assert.deepEqual([m.x(A2), m.x(A3), m.view.getInt32(word, true)], [-5n, 0n, 9]);
+  // Memory changed between the two.
+  m.view.setInt32(word, 1, true);
+  go();
+  assert.deepEqual([m.x(A2), m.x(A3), m.view.getInt32(word, true)], [1n, 1n, 9]);
+  // No reservation left.
+  go();
+  assert.equal(m.x(A3), 1n);
+  m.view.setInt32(word, 0x7fffffff, true);
+  go();
+  assert.deepEqual([m.x(A2), m.view.getInt32(word, true)], [0x7fffffffn, 0x7fffffff + 9 - 2 ** 32]);
+  m.view.setBigInt64(word, -3n, true);
+  go();
+  assert.deepEqual([m.x(A0), m.view.getBigInt64(word, true)], [-3n, -3n]);
+});
+
+both('misaligned atomics are faults of their own kind', (options) => {
+  for (const [word, access] of [[asm.lr_w(A2, A0), ACCESS_READ], [asm.sc_d(A2, A0, A1), ACCESS_WRITE], [asm.amoadd_w(A2, A0, A1), ACCESS_WRITE]] as const) {
+    const m = start(options, [word]);
+    m.setX(A0, DATA + 2);
+    assert.equal(m.cpu.run(100), EXIT_FAULT);
+    assert.deepEqual(faultOf(m), [DATA + 2, access, 1]);
+    assert.deepEqual(m.faults, []);
+    // The next ordinary fault is not marked.
+    m.code(CODE, [asm.lb(A2, 0, 0)]);
+    m.cpu.syncInstructionCache();
+    assert.equal(m.cpu.run(100), EXIT_FAULT);
+    assert.deepEqual(faultOf(m), [0, ACCESS_READ, 0]);
+  }
+});
+
+both('changed code is seen after fence.i, dropCode and syncInstructionCache', (options) => {
+  const m = start(options, [asm.sw(A1, A0, 0), asm.fence_i(), asm.addi(A2, 0, 1), asm.ecall()]);
+  m.map(CODE, R | W | X, m.phys(CODE) / 4096);
+  const frame = m.phys(CODE) / 4096;
+  m.setX(A0, CODE + 0x200);
+  assert.equal(m.cpu.codeFrames[frame], 0);
+  assert.equal(m.cpu.run(100), EXIT_ECALL);
+  assert.equal(m.x(A2), 1n);
+  assert.equal(m.cpu.codeFrames[frame], 1);
+  m.setX(A0, CODE + 8);
+  m.setX(A1, asm.addi(A2, 0, 2));
+  m.pc = CODE;
+  assert.equal(m.cpu.run(100), EXIT_ECALL);
+  assert.equal(m.x(A2), 2n);
+  m.view.setUint32(m.phys(CODE + 8), asm.addi(A2, 0, 3), true);
+  m.cpu.dropCode(frame);
+  assert.equal(m.cpu.codeFrames[frame], 0);
+  m.pc = CODE + 8;
+  assert.equal(m.cpu.run(100), EXIT_ECALL);
+  assert.equal(m.x(A2), 3n);
+  m.view.setUint32(m.phys(CODE + 8), asm.addi(A2, 0, 4), true);
+  m.cpu.syncInstructionCache();
+  m.pc = CODE + 8;
+  assert.equal(m.cpu.run(100), EXIT_ECALL);
+  assert.equal(m.x(A2), 4n);
+});
+
+both('the same frame at two addresses, and two address spaces', (options) => {
+  // Returns the address of the next instruction, so position matters.
+  const m = start(options, [asm.auipc(A0, 0), asm.ld(A1, A2, 0), asm.ecall()]);
+  const frame = m.phys(CODE) / 4096;
+  m.map(0x70000, R | X, frame);
+  m.setX(A2, DATA);
+  m.view.setBigInt64(m.phys(DATA), 1n, true);
+  for (const pc of [CODE, 0x70000, CODE]) {
+    m.pc = pc;
+    assert.equal(m.cpu.run(100), EXIT_ECALL);
+    assert.equal(m.x(A0), BigInt(pc));
+    assert.equal(m.x(A1), 1n);
+  }
+  const other = m.newRoot();
+  m.map(CODE, R | X, frame, other);
+  const data = m.map(DATA, R | W, undefined, other);
+  m.view.setBigInt64(data * 4096, 2n, true);
+  for (let i = 0; i < 3; i++) {
+    for (const [root, value] of [[other, 2n], [m.root, 1n]] as const) {
+      m.cpu.setPageTable(root);
+      m.pc = CODE;
+      assert.equal(m.cpu.run(100), EXIT_ECALL);
+      assert.equal(m.x(A1), value);
+    }
+  }
+});
+
+both('counters', (options) => {
+  const m = start(options, [asm.csrrs(A0, 0, 0xc01), asm.csrrs(A1, 0, 0xc02), asm.addi(0, 0, 0), asm.csrrs(A2, 0, 0xc02), asm.ecall()]);
+  m.time = 123456789n;
+  assert.equal(m.cpu.run(1000), EXIT_ECALL);
+  assert.equal(m.x(A0), 123456789n);
+  assert.ok(m.x(A2) >= m.x(A1));
+});
+
+both('state can be taken out and put back', (options) => {
+  const m = start(options, [asm.addi(A0, A0, 1), asm.jal(0, -4)]);
+  m.setX(S0, 5);
+  m.cpu.run(100);
+  const saved = new Uint8Array(0x230);
+  m.cpu.saveState(saved);
+  const [a0, pc] = [m.x(A0), m.pc];
+  m.cpu.run(100);
+  m.setX(T0, 1);
+  assert.notEqual(m.x(A0), a0);
+  m.cpu.loadState(saved);
+  assert.deepEqual([m.x(A0), m.pc, m.x(S0), m.x(T0)], [a0, pc, 5n, 0n]);
+});
