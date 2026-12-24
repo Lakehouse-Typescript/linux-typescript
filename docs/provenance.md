@@ -10,15 +10,15 @@ This table names the document behind each part.
 | Processor | RISC-V Unprivileged ISA specification, WebAssembly core specification, IEEE 754 |
 | Common file layer, credentials | man-pages: open(2), path_resolution(7), inode(7), xattr(7), credentials(7), capabilities(7), user_namespaces(7) |
 | Sockets, addresses, socket options | man-pages: socket(2), socket(7), ip(7), ipv6(7), send(2), recv(2), cmsg(3), numbers from musl headers, edge cases from programs run on a real system |
-| IPv4, ARP, ICMP, IGMP, fragments | RFC 791, 792, 815, 826, 1122, 1191, 1812, 2113, 2236, 3168, 3376, 5227, 6864, icmp(7), arp(7), answers and counters of a real system for about 300 packets, among them bad ones and all IP options |
-| IPv6, neighbour discovery, ICMPv6, MLD | RFC 8200, 2292, 2710, 2711, 3542, 3590, 3810, 4291, 4443, 4861, 4862, 4942, 6724, 8201 |
+| IPv4, ARP, ICMP, IGMP, fragments | RFC 791, 792, 815, 826, 1122, 1191, 1812, 2113, 2236, 3168, 3376, 3678, 5227, 6864, icmp(7), arp(7), answers and counters of a real system for about 300 packets, among them bad ones and all IP options |
+| IPv6, neighbour discovery, ICMPv6, MLD | RFC 8200, 2292, 2710, 2711, 3542, 3590, 3678, 3810, 4291, 4443, 4861, 4862, 4942, 6724, 8201 |
 | UDP, raw and ping sockets | RFC 768, 3828, 6935, udp(7), udplite(7), raw(7), icmp(7) |
 | TCP | RFC 9293, 5681, 6298, 6582, 7323, 2018, 2883, 6675, 6937, 8985, 9438, 5961, 6528, 3522, 3168, tcp(7), segments that a real system answers with and how long it waits |
 | Packet sockets with rings and fanout, classic BPF | packet(7), structure layouts from the user headers, ring contents and errors observed with a C program on a real system, McCanne and Jacobson: The BSD Packet Filter (1993) |
 | Unix sockets | unix(7), queue lengths and errors observed on a real system |
 | /proc/net and network sysctls | proc(5), Documentation/networking/ip-sysctl.rst, files of a real system |
-| Bridge, VLAN, macvlan, ipvlan, veth, tun | IEEE 802.1D and 802.1Q as described in public texts, Documentation/networking/tuntap.rst and ipvlan.rst, ip-link(8), bridge(8), behaviour of a real system |
-| Netlink: routes, links, addresses, rules, neighbours, diagnostics, uevents, generic | netlink(7), rtnetlink(7), sock_diag(7), RFC 3549, Documentation/userspace-api/netlink, messages exchanged by `ip`, `bridge` and `ss` with a real system |
+| Bridge, VLAN, macvlan, ipvlan, veth, tun | IEEE 802.1D, 802.1Q and 802.1ad as described in public texts, Documentation/networking/tuntap.rst and ipvlan.rst, ip-link(8), bridge(8), behaviour of a real system |
+| Netlink: routes, links, addresses, rules, neighbours, diagnostics, uevents, generic | netlink(7), rtnetlink(7), sock_diag(7), RFC 3549, Documentation/userspace-api/netlink, messages exchanged by `ip`, `bridge` and `ss` with a real system, news that a real system sends when links change |
 | Packet filter: nf_tables, extensions of iptables, connection tracking, NAT | nft(8), iptables(8), iptables-extensions(8), conntrack(8), constants and layouts in the uapi headers, Documentation/networking/{nf_conntrack-sysctl,tproxy}.rst, RFC 5382, messages exchanged by `nft`, `iptables` and `conntrack` with a real system, counters of about 110 expressions there |
 | Gateway, DHCP and DNS servers, NAT to the host | RFC 2131, 2132, 1035, 6303, 6761, 6891, 4787. The addresses follow the user network of QEMU as its manual describes it |
 | Browser relay | RFC 6455, a protocol of our own |
