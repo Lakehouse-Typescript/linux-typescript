@@ -18,7 +18,7 @@ export interface NetSysctl {
    * Takes what a program wrote, and may return how many bytes of it were used.
    * Fails with EINVAL and the like. Null for read-only settings.
    */
-  set: ((text: string) => void) | null;
+  set: ((text: string) => number | void) | null;
 }
 
 /** Settings that are kept for whoever asks, but that change nothing here. */
@@ -198,7 +198,16 @@ function fastOpenKeys(text: string): string {
   return [digits.slice(0, 4), digits.slice(4)].filter((k) => k.length > 0).map((k) => k.join('-')).join(',');
 }
 
+const made = new WeakMap<NetNamespace, { devices: string; all: NetSysctl[] }>();
+/** All settings of a namespace. Programs ask file by file, so the list is kept until a device comes, goes or changes its name. */
 export function netSysctls(ns: NetNamespace): NetSysctl[] {
+  let devices = '';
+  for (const d of ns.devices.values()) devices += `${d.index}/${d.name}/`;
+  let have = made.get(ns);
+  if (have?.devices !== devices) made.set(ns, (have = { devices, all: make(ns) }));
+  return have.all;
+}
+function make(ns: NetNamespace): NetSysctl[] {
   const s = ns.sysctl;
   const out: NetSysctl[] = [];
   const forward4 = (v: number, before: number): void => {

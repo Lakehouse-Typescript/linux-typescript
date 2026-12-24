@@ -168,7 +168,7 @@ class TextFile extends OpenFile {
   override write(_task: TaskContext, buf: IoBuf): number {
     const b = buf.takeAll();
     if (!this.store) return -EINVAL;
-    return b.length === 0 ? 0 : ((this.store(fromBytes(b)) as number | undefined) ?? b.length);
+    return b.length === 0 ? 0 : (this.store(fromBytes(b)) ?? b.length);
   }
 }
 

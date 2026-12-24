@@ -659,13 +659,17 @@ export class UnixSocket extends Socket {
     return this.receiveStreamLater(task, m, got, enough);
   }
   private settled(m: Message, got: { done: number; over: boolean }, enough: number): number | null {
-    if (got.over || (got.done > 0 && got.done >= enough)) return got.done;
+    // Peeking never waits for more.
+    if (got.over || (got.done > 0 && (got.done >= enough || m.flags & MSG_PEEK))) return got.done;
     if (got.done === 0) {
       if (this.pendingError) return -this.takeError();
       if (this.readShut || this.peerGone) return 0;
       return m.nonBlocking ? -EAGAIN : null;
     }
-    return m.nonBlocking || this.pendingError || this.readShut || this.peerGone ? got.done : null;
+    // A read that wanted more finds the error on its second look, but what it has matters more. Nobody hears of the error then.
+    if (this.pendingError) this.takeError();
+    else if (!m.nonBlocking && !this.readShut && !this.peerGone) return null;
+    return got.done;
   }
   /** Before a read of nothing. It passes the mark like any other. */
   private somethingToRead(peek: boolean): boolean {
