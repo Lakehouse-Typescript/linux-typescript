@@ -1,10 +1,9 @@
 /** Finds the disk to start from, in a worker of a browser. */
 import { LinuxError } from '../error.ts';
 import { MemoryFile, SparseDisk } from '../fs/sparse-disk.ts';
-import type { DiskFile } from '../fs/sparse-disk.ts';
+import type { Disk, DiskFile } from '../fs/sparse-disk.ts';
 import { DISK_SIZE } from '../image/build.ts';
 import { copyDisk, diskIn, fillDisk, openArchive } from '../image/convert.ts';
-import type { Disk } from '../image/convert.ts';
 import { parseImageName, Registry } from '../image/registry.ts';
 import type { Progress } from '../image/registry.ts';
 import type { Host } from '../kernel/kernel.ts';

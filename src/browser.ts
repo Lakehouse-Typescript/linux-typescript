@@ -21,12 +21,14 @@ export interface BrowserBootOptions extends BootOptions {
 }
 
 function makeWorker(): Worker {
-  const options = { type: 'module', name: 'linux' } as const;
-  if (new URL(import.meta.url).origin === location.origin) return new Worker(new URL('./worker.js', import.meta.url), options);
+  // Some bundlers put the address of a file here.
+  const elsewhere = /^https?:/.test(import.meta.url) && new URL(import.meta.url).origin !== location.origin;
+  // And they look for exactly this expression.
+  if (!elsewhere) return new Worker(new URL('./worker.js', import.meta.url), { type: 'module', name: 'linux' });
   // A worker has to come from the same site, but may import from another one.
   const code = new Blob([`import ${JSON.stringify(import.meta.url.replace(/[^/]*$/, 'worker.js'))};`], { type: 'text/javascript' });
   const url = URL.createObjectURL(code);
-  const worker = new Worker(url, options);
+  const worker = new Worker(url, { type: 'module', name: 'linux' });
   worker.addEventListener('message', () => URL.revokeObjectURL(url), { once: true });
   return worker;
 }

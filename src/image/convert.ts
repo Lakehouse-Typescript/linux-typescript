@@ -1,7 +1,7 @@
 /** Makes disks from images, archives and other disks, wherever they are stored. */
 import type { BlockDevice } from '../fs/block.ts';
 import { isSparseDisk, RawDisk, SparseDisk } from '../fs/sparse-disk.ts';
-import type { DiskFile } from '../fs/sparse-disk.ts';
+import type { Disk, DiskFile } from '../fs/sparse-disk.ts';
 import type { Host } from '../kernel/kernel.ts';
 import { readArchive } from './archive.ts';
 import { configOf, DISK_SIZE, DiskBuilder, packDisk } from './build.ts';
@@ -9,9 +9,6 @@ import { emptyConfig } from './config.ts';
 import type { ImageConfig } from './config.ts';
 import { isDiskImage } from './kind.ts';
 import type { ImagePlatform, Progress } from './registry.ts';
-
-/** A disk that somebody has to close. */
-export type Disk = BlockDevice & { close(): void };
 
 export interface ImageContent {
   config: ImageConfig;

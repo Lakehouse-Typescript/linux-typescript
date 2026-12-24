@@ -25,6 +25,9 @@ export interface DiskFile {
   close(): void;
 }
 
+/** A disk that somebody has to close. */
+export type Disk = BlockDevice & { close(): void };
+
 const MAGIC = 'LTSDISK1';
 const UNIT = 4096;
 const PER_PAGE = UNIT / 4;

@@ -2,8 +2,8 @@ linux-typescript
 Copyright 2026 the authors of linux-typescript
 
 This is an independent implementation, written from public documentation and
-from the behaviour of running systems. docs/provenance.md in the source archive
-names the documents behind each part.
+from the behaviour of running systems. docs/provenance.md names the documents
+behind each part.
 
 The page of `linux-ts web` (dist/web/page.js) contains xterm.js and its fit
 addon, Copyright (c) 2017-2025 The xterm.js authors, Copyright (c) 2014-2016
