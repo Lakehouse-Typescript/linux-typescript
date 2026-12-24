@@ -91,6 +91,8 @@ export interface End {
 
 export interface Backend {
   readonly config: ImageConfig;
+  /** The program that is process 1, if there is one. */
+  readonly init: string[] | null;
   /** Called when the machine is off, whatever the reason. */
   onEnd: ((end: End) => void) | null;
   /** Gets what programs write to /dev/console. */

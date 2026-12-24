@@ -1,5 +1,5 @@
 /** A complete machine: kernel, root disk, network and the programs that its owner starts. */
-import { mountRoot } from './root.ts';
+import { findInit, mountRoot } from './root.ts';
 import type { BlockDevice } from '../fs/block.ts';
 import { hostFsType } from '../fs/hostfs.ts';
 import type { HostFolder } from '../fs/hostfs.ts';
@@ -12,6 +12,7 @@ import { readConfig } from '../image/build.ts';
 import { emptyConfig } from '../image/config.ts';
 import type { ImageConfig } from '../image/config.ts';
 import { createKernel, startInit } from '../kernel/boot.ts';
+import type { InitOptions } from '../kernel/boot.ts';
 import { ENXIO, Errno, fail } from '../kernel/errno.ts';
 import type { Host, Kernel } from '../kernel/kernel.ts';
 import { makeDirectories, readWhole, writeWhole } from '../kernel/outside.ts';
@@ -48,8 +49,8 @@ export interface MachineOptions {
   /** The machine may connect to services on the computer that it runs on, as 10.0.2.2. */
   loopback: boolean;
   shares: Share[];
-  /** A program that wants to be process 1. Without it, process 1 only waits. */
-  init: string[] | null;
+  /** A program that wants to be process 1. Without it, process 1 only waits. "auto" looks for an init system. */
+  init: string[] | 'auto' | null | ((config: ImageConfig) => string[] | 'auto' | null);
   env: Record<string, string>;
   interpretOnly?: boolean;
   /** Called with true when somebody waits for the machine, and with false when nobody does any more. */
@@ -62,6 +63,7 @@ export class Machine implements Backend {
   readonly kernel: Kernel;
   readonly files: FileBackend;
   config: ImageConfig = emptyConfig();
+  init: string[] | null = null;
   onEnd: ((end: End) => void) | null = null;
   private consoleEar: ((bytes: Uint8Array) => void) | null = null;
   /** What came on the console before anybody listened. */
@@ -174,20 +176,27 @@ export class Machine implements Backend {
   /** Switch it on. Resolves when programs can be started. */
   async boot(): Promise<void> {
     const { kernel, options } = this;
-    const { disk, init, hostname } = options;
+    const { disk, hostname } = options;
     kernel.devices.addDisk(disk);
     const env = { TERM: 'linux', HOME: '/root', ...options.env };
     const problem = await new Promise<unknown>((resolve) => {
       kernel.post(() => {
         try {
+          const start: InitOptions = { hostname };
           const t = startInit(
             kernel,
             (first) => {
-              this.root = mountRoot(kernel, first, disk.name);
-              this.config = readConfig(this.root.root) ?? this.config;
-              return this.root;
+              const root = mountRoot(kernel, first, disk.name);
+              this.root = root;
+              const stored = readConfig(root.root);
+              this.config = stored ?? this.config;
+              const init = typeof options.init === 'function' ? options.init(this.config) : options.init;
+              this.init = init === 'auto' ? findInit(root.root, stored) : init;
+              start.argv = this.init?.map(encodeText);
+              start.env = [...this.config.env, ...Object.entries(env).map(([k, v]) => `${k}=${v}`)].map(encodeText);
+              return root;
             },
-            { hostname, argv: init ?? undefined, env: Object.entries(env).map(([k, v]) => encodeText(`${k}=${v}`)) },
+            start,
           );
           this.connect(t);
           for (const s of options.shares) this.share(t, s);
@@ -203,7 +212,7 @@ export class Machine implements Backend {
     }
     await this.run('names', (t) => this.writeNames(t));
     // Such a machine has something to do by itself.
-    if (init) this.use(1);
+    if (this.init) this.use(1);
   }
   private connect(t: Task): void {
     const { net } = t.ns;

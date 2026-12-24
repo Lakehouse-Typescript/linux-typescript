@@ -1,0 +1,171 @@
+import { readFileSync } from 'node:fs';
+import type { BootOptions, ImageConfig, Linux } from '../api.ts';
+import { LinuxError } from '../error.ts';
+import { imageSource, ImageStore } from '../host/images-node.ts';
+import { isInit } from '../machine/root.ts';
+import { boot } from '../node.ts';
+import { Options, parsePublish, parseSize, parseVolume, UsageError } from './options.ts';
+import type { OptionSpec } from './options.ts';
+import { flushed, isTerminal, progressLine, rawKeys, windowSize, write } from './terminal.ts';
+
+export const RUN_OPTIONS: OptionSpec[] = [
+  { name: 'publish', short: 'p', value: 'HOST:GUEST', many: true, help: 'open a port of the machine on this computer, like 8080:80 or 5353:53/udp' },
+  { name: 'volume', short: 'v', value: 'HOST:GUEST[:ro]', many: true, help: 'share a file or directory, like ./site:/www' },
+  { name: 'env', short: 'e', value: 'NAME[=VALUE]', many: true, help: 'set an environment variable, or pass on the one from here' },
+  { name: 'env-file', value: 'FILE', many: true, help: 'read environment variables from a file' },
+  { name: 'workdir', short: 'w', value: 'PATH', help: 'where the program starts' },
+  { name: 'user', short: 'u', value: 'USER[:GROUP]', help: 'who runs it' },
+  { name: 'entrypoint', value: 'PROGRAM', help: 'run this instead of the program of the image' },
+  { name: 'disk', value: 'FILE', help: 'keep all changes in this disk image, made from IMAGE at the first run' },
+  { name: 'disk-size', value: 'SIZE', help: 'size of a new disk image (default 16g, takes only the room it needs)' },
+  { name: 'memory', short: 'm', value: 'SIZE', help: 'memory of the machine (default 512m)' },
+  { name: 'hostname', value: 'NAME', help: 'name of the machine (default linux-ts)' },
+  { name: 'host-access', help: 'let programs reach services on this computer, as 10.0.2.2' },
+  { name: 'no-network', help: 'a machine without a network' },
+  { name: 'init', help: 'run the program as process 1 on the console of the machine' },
+  { name: 'tty', short: 't', help: 'give the program a terminal (automatic when run from one)' },
+  { name: 'no-tty', short: 'T', help: 'use plain pipes, also in a terminal' },
+  { name: 'pull', help: 'look for a newer image first' },
+  { name: 'log', help: 'show messages of the kernel' },
+  { name: 'quiet', short: 'q', help: 'no progress of downloads' },
+  { name: 'interactive', short: 'i', help: '', hidden: true },
+  { name: 'rm', help: '', hidden: true },
+  { name: 'platform', value: 'PLATFORM', help: '', hidden: true },
+];
+
+export function environment(o: Options): Record<string, string> {
+  const out: Record<string, string> = {};
+  const add = (text: string): void => {
+    const equals = text.indexOf('=');
+    const name = equals < 0 ? text : text.slice(0, equals);
+    if (name === '') throw new UsageError(`"${text}" is no environment variable, use NAME=VALUE`);
+    const value = equals < 0 ? process.env[name] : text.slice(equals + 1);
+    if (value !== undefined) out[name] = value;
+  };
+  for (const file of o.all('env-file')) for (const line of readFileSync(file, 'utf8').split(/\r?\n/)) if (line.trim() !== '' && !line.startsWith('#')) add(line);
+  o.all('env').forEach(add);
+  return out;
+}
+
+/** What the machine is made of. The same options work for `web`. */
+export async function bootOptions(o: Options, image: string | undefined): Promise<BootOptions> {
+  const platform = o.get('platform');
+  if (platform !== undefined && platform !== 'linux/riscv64') throw new UsageError(`programs run on linux/riscv64, not on ${platform}`);
+  const line = progressLine(image ?? '', o.has('quiet'));
+  if (o.has('pull') && image !== undefined && imageSource(image).kind === 'name') await new ImageStore().pull(image, line.update).finally(line.end);
+  const size = o.get('disk-size');
+  return {
+    image,
+    disk: o.get('disk'),
+    diskSize: size === undefined ? undefined : parseSize(size, 1),
+    memory: Math.floor(parseSize(o.get('memory') ?? '512m', 1) / 2 ** 20),
+    hostname: o.get('hostname'),
+    env: environment(o),
+    network: o.has('no-network') ? false : { loopback: o.has('host-access') },
+    mounts: o.all('volume').map(parseVolume),
+    onProgress: line.update,
+    onLog: o.has('log') ? (text) => process.stderr.write(`${text}\n`) : undefined,
+  };
+}
+
+export async function run(args: string[]): Promise<number> {
+  const o = new Options(RUN_OPTIONS, args, true);
+  const [image, ...command] = o.rest;
+  if (image === undefined && !o.has('disk')) throw new UsageError('which image? Try: linux-ts run alpine');
+  if (o.has('tty') && !isTerminal()) throw new UsageError('there is no terminal here that the program could use');
+  const entrypoint = o.get('entrypoint');
+  const programOf = (config: ImageConfig): string[] =>
+    entrypoint !== undefined ? [entrypoint, ...command] : [...config.entrypoint, ...(command.length > 0 ? command : config.command)];
+  const linux = await boot({
+    ...(await bootOptions(o, image)),
+    init: (config) => {
+      const argv = programOf(config);
+      return argv.length === 0 ? 'auto' : o.has('init') || isInit(argv) ? argv : null;
+    },
+  });
+  process.stderr.isTTY && !o.has('quiet') && process.stderr.write('\r\x1b[K');
+  for (const p of o.all('publish').map(parsePublish)) {
+    const f = await linux.forward(p);
+    if (p.host === 0) process.stderr.write(`port ${p.guest} is http://${p.address}:${f.port}\n`);
+  }
+  if (linux.init) return onConsole(linux);
+  const argv = programOf(linux.config);
+  return attached(linux, argv.length > 0 ? argv : ['/bin/sh'], { cwd: o.get('workdir'), user: o.get('user') }, isTerminal() && !o.has('no-tty'));
+}
+
+/** Run one program with the input and output of this command. The machine ends with it. */
+async function attached(linux: Linux, argv: string[], options: { cwd?: string; user?: string }, tty: boolean): Promise<number> {
+  const { stdin, stdout, stderr } = process;
+  const term = process.env['TERM'];
+  const p = linux.spawn(argv, { ...options, tty: tty && windowSize(), env: tty && term ? { TERM: term } : {} });
+  let back = (): void => {};
+  let escaped = false;
+  const end = (): void => {
+    escaped = true;
+    p.kill('SIGKILL');
+  };
+  // Whoever reads our output is gone.
+  let broken = false;
+  for (const s of [stdout, stderr]) {
+    s.on('error', () => {
+      broken = true;
+      p.kill('SIGPIPE');
+    });
+  }
+  const writer = p.stdin.getWriter();
+  writer.closed.catch(() => {});
+  if (tty) {
+    back = rawKeys((b) => void writer.write(b).catch(() => {}), end);
+    stdout.on('resize', () => p.resize(windowSize()));
+  } else {
+    const feed = async (): Promise<void> => {
+      for await (const chunk of stdin) await writer.write(chunk as Uint8Array);
+      await writer.close();
+    };
+    feed().catch(() => {});
+  }
+  let interrupts = 0;
+  const passOn = (signal: NodeJS.Signals): void => {
+    if (signal === 'SIGINT' && ++interrupts >= 3) end();
+    else p.kill(signal);
+  };
+  for (const s of ['SIGINT', 'SIGTERM', 'SIGHUP', 'SIGQUIT'] as const) process.on(s, passOn);
+  const copy = async (from: ReadableStream<Uint8Array>, to: NodeJS.WriteStream): Promise<void> => {
+    for await (const chunk of from as unknown as AsyncIterable<Uint8Array>) await write(to, chunk);
+  };
+  const outputs = [copy(p.stdout, stdout), copy(p.stderr, stderr)];
+  try {
+    const { exitCode } = await p.done;
+    // Programs that stay behind may hold the output open, but nobody waits for them.
+    await linux.shutdown({ timeout: 0 });
+    await Promise.all(outputs);
+    await Promise.all([flushed(stdout), flushed(stderr)]);
+    return broken ? 141 : escaped && tty ? 130 : exitCode;
+  } finally {
+    back();
+    stdin.destroy();
+    await linux.shutdown({ timeout: 0 });
+  }
+}
+
+/** An init system runs everything. This is the console of the machine. */
+async function onConsole(linux: Linux): Promise<number> {
+  const { stdin, stdout } = process;
+  const { console: c } = linux;
+  c.resize(windowSize());
+  stdout.on('resize', () => c.resize(windowSize()));
+  let back = (): void => {};
+  const stop = (): void => void linux.shutdown({ timeout: 10000 });
+  if (stdin.isTTY) back = rawKeys((b) => c.write(b), stop);
+  else stdin.on('data', (b: Buffer) => c.write(new Uint8Array(b)));
+  for (const s of ['SIGINT', 'SIGTERM', 'SIGHUP'] as const) process.on(s, stop);
+  void (async () => {
+    for await (const chunk of c.output as unknown as AsyncIterable<Uint8Array>) await write(stdout, chunk);
+  })();
+  const end = await linux.ended;
+  await flushed(stdout);
+  back();
+  stdin.destroy();
+  if (end.reason === 'panic') throw new LinuxError('PANIC', end.message);
+  return end.exitCode;
+}

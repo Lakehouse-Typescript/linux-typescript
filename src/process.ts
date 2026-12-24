@@ -108,6 +108,9 @@ export class RunningProcess implements LinuxProcess, Dependent {
   readonly stdin: WritableStream<Uint8Array | string>;
   private readonly started = quiet<number>();
   private readonly ended = quiet<ExitStatus>();
+  private readonly drained = quiet<ExitStatus>();
+  /** What still has to happen before nothing more can come: the end of the program and of its outputs. */
+  private left = 3;
   private readonly program: Started;
   private readonly input = new Input(() => this.program);
   private readonly outputs = [1 as const, 2 as const].map((n) => new Output((bytes) => this.program.more(n, bytes)));
@@ -123,16 +126,19 @@ export class RunningProcess implements LinuxProcess, Dependent {
       },
       output: (n, bytes) => this.outputs[n - 1]!.push(bytes),
       closed: (n) => {
-        if (n > 0) return this.outputs[n - 1]!.end();
+        if (n > 0) {
+          this.outputs[n - 1]!.end();
+          return this.less();
+        }
         this.input.close();
         this.inputControl?.error(new LinuxError('EPIPE', 'the program does not read its input any more'));
       },
       taken: (n) => this.input.taken(n),
       exited: (status) => {
-        this.onGone();
         this.ended.resolve(exitStatus(status));
+        this.less();
       },
-      settled: () => {},
+      settled: () => this.drained.resolve(this.ended.promise),
     };
     this.stdin = new WritableStream<Uint8Array | string>({
       start: (c) => void (this.inputControl = c),
@@ -141,13 +147,21 @@ export class RunningProcess implements LinuxProcess, Dependent {
       abort: () => this.input.end(),
     });
     this.program = backend.start(spec, events);
-    if (spec.terminal) this.outputs[1]!.end();
+    if (!spec.terminal) return;
+    this.outputs[1]!.end();
+    this.less();
+  }
+  private less(): void {
+    if (--this.left === 0) this.onGone();
   }
   get pid(): Promise<number> {
     return this.started.promise;
   }
   get exit(): Promise<ExitStatus> {
     return this.ended.promise;
+  }
+  get done(): Promise<ExitStatus> {
+    return this.drained.promise;
   }
   get stdout(): ReadableStream<Uint8Array> {
     return this.outputs[0]!.stream;
@@ -160,6 +174,7 @@ export class RunningProcess implements LinuxProcess, Dependent {
     this.onGone();
     this.started.reject(e);
     this.ended.reject(e);
+    this.drained.resolve(this.ended.promise);
     this.input.close();
     this.inputControl?.error(e);
     for (const o of this.outputs) o.end();

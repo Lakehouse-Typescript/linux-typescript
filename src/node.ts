@@ -1,7 +1,7 @@
 /** Linux in Node. */
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import type { BootOptions, Linux } from './api.ts';
+import type { BootOptions, ImageConfig, Linux } from './api.ts';
 import { LinuxError } from './error.ts';
 import { SparseDisk } from './fs/sparse-disk.ts';
 import { NodeFile } from './host/disk-node.ts';
@@ -18,7 +18,9 @@ export { LinuxError } from './error.ts';
 export { defaultCacheDirectory, ImageStore } from './host/images-node.ts';
 export type { StoredImage } from './host/images-node.ts';
 
-export interface NodeBootOptions extends BootOptions {
+export interface NodeBootOptions extends Omit<BootOptions, 'init'> {
+  /** As a function, it can look at what the image says first. */
+  init?: BootOptions['init'] | ((config: ImageConfig) => string[] | 'auto' | null);
   /** Where images are kept. Default: the cache of `linux-ts`. */
   images?: ImageStore;
 }

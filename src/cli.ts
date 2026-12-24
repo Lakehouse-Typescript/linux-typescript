@@ -1,0 +1,90 @@
+#!/usr/bin/env node
+/** The command `linux-ts`. */
+import { readFileSync } from 'node:fs';
+import { LinuxError } from './error.ts';
+import { EXPORT_OPTIONS, exportFiles, images, pull, PULL_OPTIONS, remove } from './cli/images.ts';
+import { describe, UsageError } from './cli/options.ts';
+import type { OptionSpec } from './cli/options.ts';
+import { run, RUN_OPTIONS } from './cli/run.ts';
+
+interface Command {
+  usage: string;
+  help: string;
+  options: OptionSpec[];
+  more?: string;
+  main: (args: string[]) => Promise<number>;
+}
+
+const COMMANDS: Record<string, Command> = {
+  run: {
+    usage: 'run [OPTIONS] IMAGE [COMMAND...]',
+    help: 'start a machine and run a program in it',
+    options: RUN_OPTIONS,
+    more: `IMAGE is the name of a container image like alpine or python:3, a tar archive, or a
+disk image. Changes are gone afterwards, unless there is a --disk.
+In a terminal, Ctrl-] three times ends the machine.
+
+Examples:
+  linux-ts run alpine
+  linux-ts run -p 8080:80 -v ./site:/www python:3-slim python3 -m http.server 80 -d /www
+  linux-ts run --disk my.img debian
+  linux-ts run ./rootfs.tar /bin/sh`,
+    main: run,
+  },
+  pull: { usage: 'pull IMAGE...', help: 'download images, or newer versions of them', options: PULL_OPTIONS, main: pull },
+  images: { usage: 'images', help: 'list the images that are here', options: [], main: images },
+  rm: { usage: 'rm IMAGE...', help: 'delete images that are here', options: [], main: remove },
+  export: { usage: 'export [-o FILE] IMAGE', help: 'write the files of an image or a disk to a tar archive', options: EXPORT_OPTIONS, main: exportFiles },
+};
+
+function version(): string {
+  const { version: v } = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')) as { version: string };
+  return `linux-ts ${v}`;
+}
+function help(name?: string): string {
+  const c = name === undefined ? undefined : COMMANDS[name];
+  if (!c) {
+    const width = Math.max(...Object.keys(COMMANDS).map((k) => k.length)) + 2;
+    return `linux-ts runs Linux programs in a kernel written in TypeScript.
+
+Usage: linux-ts COMMAND
+
+${Object.entries(COMMANDS).map(([k, v]) => `  ${k.padEnd(width)}${v.help}`).join('\n')}
+
+"linux-ts help COMMAND" tells more about one of them.
+`;
+  }
+  return `Usage: linux-ts ${c.usage}\n\n${c.help[0]!.toUpperCase()}${c.help.slice(1)}.\n${c.options.length > 0 ? `\nOptions:\n${describe(c.options)}\n` : ''}${c.more ? `\n${c.more}\n` : ''}`;
+}
+
+async function main(args: string[]): Promise<number> {
+  const [name, ...rest] = args;
+  if (name === undefined || name === 'help' || name === '--help' || name === '-h') {
+    process.stdout.write(help(rest[0]));
+    return name === undefined ? 2 : 0;
+  }
+  if (name === 'version' || name === '--version' || name === '-V') {
+    process.stdout.write(`${version()}\n`);
+    return 0;
+  }
+  const command = COMMANDS[name];
+  if (!command) throw new UsageError(`there is no command "${name}"`);
+  if (rest[0] === '--help' || rest[0] === '-h') {
+    process.stdout.write(help(name));
+    return 0;
+  }
+  return command.main(rest);
+}
+
+try {
+  process.exitCode = await main(process.argv.slice(2));
+} catch (e) {
+  if (e instanceof UsageError) {
+    process.stderr.write(`linux-ts: ${e.message}\nSee "linux-ts help".\n`);
+    process.exitCode = 2;
+  } else if (e instanceof LinuxError || (e as NodeJS.ErrnoException).code !== undefined) {
+    process.stderr.write(`linux-ts: ${(e as Error).message}\n`);
+    // The numbers that shells use for programs that cannot be started.
+    process.exitCode = { ENOENT: 127, EACCES: 126, ENOEXEC: 126 }[(e as LinuxError).code] ?? 125;
+  } else throw e;
+}

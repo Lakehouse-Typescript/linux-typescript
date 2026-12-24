@@ -52,9 +52,10 @@ export interface BootOptions {
   /**
    * A program that wants to be process 1 and to start everything else, like
    * ["/sbin/init"]. By default process 1 is a part of the kernel that only
-   * waits, and the machine does what this library asks for.
+   * waits, and the machine does what this library asks for. With "auto", the
+   * image decides: an init system gets what it wants.
    */
-  init?: string[];
+  init?: string[] | 'auto';
   /** Hears about the download of an image. */
   onProgress?: (progress: Progress) => void;
   /** Gets messages of the kernel. */
@@ -108,6 +109,8 @@ export interface LinuxProcess {
   readonly stderr: ReadableStream<Uint8Array>;
   /** When the program ended. Fails when it cannot be started. */
   readonly exit: Promise<ExitStatus>;
+  /** Like `exit`, but only once everything that was written until then can be read, or was read. */
+  readonly done: Promise<ExitStatus>;
   /** Send a signal to the program and its process group. Default: "SIGTERM". */
   kill(signal?: string | number): void;
   /** Tell a program with a terminal that the window has another size. */
@@ -164,6 +167,8 @@ export interface LinuxConsole {
 export interface Linux extends AsyncDisposable {
   /** What the image says about how to run it. */
   readonly config: ImageConfig;
+  /** The program that is process 1, if there is one. */
+  readonly init: string[] | null;
   /** Run a program and collect its output. A string is a command for the shell. */
   exec(command: string | string[], options?: ExecOptions): Promise<ExecResult>;
   exec(command: string | string[], options: ExecOptions & { encoding: 'bytes' }): Promise<ExecResult<Uint8Array>>;

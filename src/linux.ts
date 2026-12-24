@@ -113,6 +113,9 @@ export class LinuxMachine implements Linux {
   get config(): ImageConfig {
     return this.backend.config;
   }
+  get init(): string[] | null {
+    return this.backend.init;
+  }
 
   private specOf(command: string | string[] | undefined, options: SpawnOptions): StartSpec {
     const { config } = this;
