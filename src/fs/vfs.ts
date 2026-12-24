@@ -93,6 +93,14 @@ export interface AttrChange {
 export const XATTR_CREATE = 1;
 export const XATTR_REPLACE = 2;
 
+/** A piece of a file on its device, in bytes. The flags are those of struct fiemap_extent. */
+export interface StoredExtent {
+  logical: number;
+  physical: number;
+  length: number;
+  flags: number;
+}
+
 /** A file, directory, device, ... independent of its names. */
 export abstract class Inode {
   readonly sb: SuperBlock;
@@ -238,6 +246,11 @@ export abstract class Inode {
   writePage(index: number, src: Uint8Array): void {}
   /** Bytes [offset, offset + length) are about to change. Get the space now, so that running out fails here with ENOSPC. */
   prepareWrite(offset: number, length: number): void {}
+  /**
+   * Where the data is on the device, in order, for the FIEMAP ioctl. Only
+   * extents that touch [from, to), and not more than `most`.
+   */
+  extents?(from: number, to: number, most?: number): StoredExtent[];
   /** Change the length. Cached pages beyond the new end are gone already. Sets `size`. */
   resize(size: number): void {
     this.size = size;

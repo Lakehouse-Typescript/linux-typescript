@@ -5,12 +5,13 @@ import { cString } from '../../lib/bytes.ts';
 import type { ByteString } from '../../lib/bytes.ts';
 import { PageCache } from '../pagecache.ts';
 import { Inode, S_IFMT, isDir, isLink, isReg } from '../vfs.ts';
-import type { AttrChange, DirEmit, Owner } from '../vfs.ts';
+import type { AttrChange, DirEmit, Owner, StoredExtent } from '../vfs.ts';
 import { aclFromDisk, aclFromUser, aclToDisk, aclToUser } from './acl.ts';
 import { crc32c, crc32cU32, crc32cZeros } from './crc.ts';
 import type { Directory } from './directory.ts';
 import { ExtentTree, LOGICAL_LIMIT } from './extents.ts';
 import type { BlockMap, MapRun } from './extents.ts';
+import { extentsOf } from './fiemap.ts';
 import type { Ext4Super } from './filesystem.ts';
 import type { Window, WindowOwner } from './groups.ts';
 import { IndirectMap } from './indirect.ts';
@@ -703,6 +704,10 @@ export class Ext4Inode extends Inode implements WindowOwner {
     const size = this.fs.geo.blockSize;
     this.pages?.truncate(this.size);
     this.zeroPart(this.size, Math.ceil(this.size / size) * size);
+    if (size === PAGE || this.size % PAGE === 0) return;
+    // Programs that may write to this page got space for the blocks up to the
+    // old end only. They have to ask again before they use the others.
+    for (const user of this.pages?.users ?? []) user.unmapPage(Math.floor(this.size / PAGE), true);
   }
 
   override allocate(mode: number, offset: number, length: number): void {
@@ -881,6 +886,10 @@ export class Ext4Inode extends Inode implements WindowOwner {
       pos = Math.min(until, end);
     }
     return hole ? this.size : -1;
+  }
+
+  override extents(from: number, to: number, most = Infinity): StoredExtent[] {
+    return extentsOf(this, from, to, most);
   }
 
   override sync(dataOnly: boolean): void {

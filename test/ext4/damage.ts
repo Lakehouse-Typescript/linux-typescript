@@ -26,7 +26,7 @@ interface Victim {
 }
 
 /** An image with some history. With `crashed`, its journal has work left, and is what gets damaged. */
-function usedImage(flavour: string, seed: number, crashed: boolean): Victim {
+export function usedImage(flavour: string, seed: number, crashed: boolean): Victim {
   const f = new Fuzzer(FLAVOURS[flavour]!(), seed, { steps: 0, maxFile: 200_000, burst: 400 });
   for (let i = 0; i < 500; i++) f.step();
   if (crashed) f.fs.commit();

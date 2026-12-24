@@ -153,6 +153,50 @@ test('growing a file never shows what was behind its end', { skip: noTools }, ()
   }
 });
 
+test('programs with a mapping ask for space again when the end moves', { skip: noTools }, () => {
+  const fs = mount(makeImage(8 * MB, ['-t', 'ext4', '-b', '1024']));
+  const file = fs.root.create('file', 0o100644, ROOT, 0);
+  const revoked: number[] = [];
+  file.pages!.users.add({ unmapPage: (index, onlyWrite) => void (onlyWrite && revoked.push(index)) });
+  write(file, 0, pattern(5000, 1));
+  file.resize(6000);
+  assert.deepEqual(revoked, [1]);
+  // A write behind the end leaves blocks without space, too.
+  write(file, 8000, pattern(10, 2));
+  assert.deepEqual(revoked, [1, 1]);
+  // Whole pages were prepared completely.
+  file.resize(8192);
+  revoked.length = 0;
+  file.resize(20000);
+  assert.deepEqual(revoked, []);
+  fs.shutdown();
+});
+
+test('the places of content that is not on the disk yet', { skip: noTools }, () => {
+  const fs = mount(makeImage(16 * MB));
+  const file = fs.root.create('file', 0o100644, ROOT, 0);
+  const shown = (from = 0, to = Infinity, most?: number): string[] =>
+    file.extents!(from, to, most).map((e) => `${e.logical}+${e.length} ${e.flags.toString(16)}${e.physical === 0 ? ' nowhere' : ''}`);
+  assert.deepEqual(shown(), []);
+  file.allocate(0, 0, 100_000);
+  assert.deepEqual(shown(), ['0+102400 801']);
+  write(file, 8192, pattern(5000, 1));
+  assert.deepEqual(shown(), ['0+8192 800', '8192+8192 6 nowhere', '16384+86016 801']);
+  // On the disk, although the mark is only taken off with the next commit.
+  file.pages!.writeOut();
+  assert.deepEqual(shown(), ['0+8192 800', '8192+8192 0', '16384+86016 801']);
+  fs.sync();
+  assert.deepEqual(shown(), ['0+8192 800', '8192+8192 0', '16384+86016 801']);
+  assert.deepEqual(shown(0, Infinity, 2), ['0+8192 800', '8192+8192 0']);
+  assert.deepEqual(shown(0, Infinity, 0), []);
+  assert.deepEqual(shown(10_000, 10_001), ['8192+4096 1']);
+  assert.deepEqual(shown(200_000, 300_000), []);
+  file.pin();
+  fs.root.unlink('file', file);
+  file.unpin();
+  fs.shutdown();
+});
+
 test('large files of ext3 with a full disk', { skip: noTools }, () => {
   const disk = makeImage(16 * MB, ['-t', 'ext3', '-b', '1024']);
   const fs = mount(disk);

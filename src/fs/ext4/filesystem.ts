@@ -621,7 +621,7 @@ export class Ext4Super extends SuperBlock {
   // ---- inodes
 
   /** The record of an inode: block and offset. */
-  private place(ino: number): { nr: number; at: number } {
+  place(ino: number): { nr: number; at: number } {
     const { geo } = this;
     const index = (ino - 1) % geo.inodesPerGroup;
     const nr = this.groups.tableAt(this.groups.groupOfInode(ino)) + Math.floor(index / geo.inodesPerBlock);
