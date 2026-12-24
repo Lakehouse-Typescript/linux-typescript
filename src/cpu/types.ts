@@ -39,7 +39,10 @@ export interface Cpu {
   /** Execute exactly one instruction. Returns EXIT_STEP if nothing else came up. */
   step(): ExitReason;
 
-  /** Switch to another address space. Drops all cached translations. */
+  /**
+   * Switch to another address space. Drops all cached translations, so page
+   * tables that are not in use may be changed without a flush.
+   */
   setPageTable(rootPhys: number): void;
   /** A mapping changed or went away. */
   flushPage(va: number): void;
