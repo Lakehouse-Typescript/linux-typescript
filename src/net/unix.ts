@@ -14,12 +14,12 @@ import type { ByteString } from '../lib/bytes.ts';
 import { StructReader, StructWriter } from '../lib/struct.ts';
 import { addTimestamp, parseControl, rightsMessage } from './cmsg.ts';
 import {
-  AF_UNIX, AF_UNSPEC, MSG_EOR, MSG_ERRQUEUE, MSG_OOB, MSG_PEEK, MSG_TRUNC, MSG_WAITALL, SCM_CREDENTIALS, SCM_RIGHTS, SHUT_RD, SHUT_WR,
+  AF_UNIX, AF_UNSPEC, MSG_ERRQUEUE, MSG_OOB, MSG_PEEK, MSG_TRUNC, MSG_WAITALL, SCM_CREDENTIALS, SCM_RIGHTS, SHUT_RD, SHUT_WR,
   SOCK_DGRAM, SOCK_STREAM, SOL_SOCKET,
 } from './constants.ts';
 import type { NetNamespace } from './namespace.ts';
 import { addressFamily } from './sockaddr.ts';
-import { chargeFor, Socket } from './socket.ts';
+import { Socket } from './socket.ts';
 import type { Message, PeerCred } from './socket.ts';
 import { collectIfStranded } from './unix-gc.ts';
 
@@ -54,9 +54,14 @@ interface Parcel {
 
 /** Buffer space of a stream piece. Big ones are kept in pages. */
 function pieceCharge(n: number): number {
-  if (n <= 3776) return chargeFor(n);
+  if (n <= 3776) return messageCharge(n);
   const paged = Math.min(n, Math.ceil((n - 3776) / 4096) * 4096);
-  return paged + chargeFor(n - paged);
+  return paged + messageCharge(n - paged);
+}
+/** Buffers come in powers of two, except for big ones. */
+function messageCharge(n: number): number {
+  if (n > 16064) return 256 + (Math.ceil((n - 16064) / 4096) + 4) * 4096;
+  return n <= 192 ? 768 : 256 + 2 ** Math.ceil(Math.log2(n + 320));
 }
 
 /** A message that is not sent after all. */
@@ -99,6 +104,17 @@ export class UnixSocket extends Socket {
   }
   /** In the queue of a listener. */
   awaited = false;
+
+  get shutdownMask(): number {
+    return (this.readShut ? 1 : 0) | (this.writeShut ? 2 : 0);
+  }
+  get queueLimit(): number {
+    return this.backlog;
+  }
+  /** Where the socket is in the filesystem, for `ss -e`. */
+  get boundFile(): { ino: number; dev: number } | null {
+    return this.file ? { ino: this.file.ino, dev: this.file.sb.dev } : null;
+  }
 
   private get stream(): boolean {
     return this.type === SOCK_STREAM;
@@ -460,9 +476,9 @@ export class UnixSocket extends Socket {
   }
   /** Null: wait for space, on this end or at the receiver. */
   private deliver(task: TaskContext, m: Message, data: Uint8Array, files: OpenFile[] | null, cred: PeerCred | null): number | null {
-    const to = m.name === null ? this.peer : this.find(task, m.name);
     if (this.pendingError) return -this.takeError();
     if (this.writeShut) return this.brokenPipe(task, m);
+    const to = m.name === null ? this.peer : this.find(task, m.name);
     if (to === null || to.closed) {
       if (!this.datagram) return this.brokenPipe(task, m);
       if (this.peer === to) {
@@ -476,7 +492,7 @@ export class UnixSocket extends Socket {
     if (this.sent >= this.sendBuffer) return null;
     // Two sockets that only talk to each other are limited by their buffers alone.
     if (to !== this && to.peer !== this && to.crowded) return null;
-    this.post(to, this.parcel(task, to, data, files, cred, chargeFor(data.length)));
+    this.post(to, this.parcel(task, to, data, files, cred, messageCharge(data.length)));
     return data.length;
   }
   private get crowded(): boolean {
@@ -560,7 +576,6 @@ export class UnixSocket extends Socket {
     const n = Math.min(data.length, m.data.left);
     if (n > 0) m.data.put(n < data.length ? data.subarray(0, n) : data);
     if (n < data.length) m.result |= MSG_TRUNC;
-    if (!this.datagram) m.result |= MSG_EOR;
     if (p.name.length > 2) m.name = p.name;
     addTimestamp(this, m, p.stamp);
     this.describe(p, m, peek);
@@ -775,5 +790,9 @@ export class UnixSocket extends Socket {
     let n = 0;
     for (const p of this.queue) n += p.data.length - p.used;
     return [n, this.sent];
+  }
+  /** Messages are charged to the socket that sent them. */
+  override get memory(): [number, number] {
+    return this.accepting ? [0, 0] : [0, this.sent];
   }
 }

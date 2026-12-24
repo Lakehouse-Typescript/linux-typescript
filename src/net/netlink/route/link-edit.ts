@@ -75,7 +75,7 @@ function configure(dev: NetDevice, a: Attributes): void {
 }
 
 /** ifi_flags with ifi_change. A change mask of 0 means that all flags are given. */
-function setFlags(dev: NetDevice, flags: number, change: number): void {
+export function setFlags(dev: NetDevice, flags: number, change: number): void {
   if (flags === 0 && change === 0) return;
   const mask = (change === 0 ? 0xffffffff : change) & SETTABLE;
   const before = dev.flags;

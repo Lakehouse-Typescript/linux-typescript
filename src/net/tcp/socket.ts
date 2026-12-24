@@ -241,12 +241,17 @@ export class TcpSocket extends InetSocket {
     }
     this.backlog = Math.min(backlog >>> 0, this.ns.sysctl.somaxconn);
   }
-  private stopListening(): void {
+  stopListening(errno = 0): void {
     this.accepting = false;
+    if (errno !== 0) this.setError(errno);
     this.ns.tcp.unlisten(this);
     for (const c of [...this.opening]) c.finish();
     this.opening.clear();
     for (const c of this.ready.splice(0)) c.abort();
+  }
+  /** What shutdown(2) closed, one bit per direction. */
+  get shutdownMask(): number {
+    return (this.readShut || this.conn?.in.ended ? 1 : 0) | (this.writeShut ? 2 : 0);
   }
   private get full(): boolean {
     return this.ready.length > this.backlog;
@@ -502,6 +507,7 @@ export class TcpSocket extends InetSocket {
     }
   }
   private finishReceive(m: Message, n: number): number {
+    if (this.conn?.in.ended && this.conn.in.unread === 0) this.conn.in.endSeen = true;
     if (n > 0 && m.wantsControl) {
       const { conn } = this;
       if (this.reportQueue && conn) m.controls.push(control32(C.SOL_TCP, C.TCP_INQ, conn.in.unread || (conn.in.ended ? 1 : 0)));
@@ -518,7 +524,10 @@ export class TcpSocket extends InetSocket {
       // The read ends in front of urgent data.
       return conn.urgentAt === conn.in.copied && conn.in.unread > 0 ? done : null;
     }
-    if (conn?.in.ended) return 0;
+    if (conn?.in.ended) {
+      conn.in.endSeen = true;
+      return 0;
+    }
     if (this.pendingError) return -this.takeError();
     if (this.readShut) return 0;
     if (over) return this.progress === CONNECTED ? 0 : -ENOTCONN;
@@ -688,6 +697,10 @@ export class TcpSocket extends InetSocket {
   override get queued(): [number, number] {
     if (this.accepting) return [this.ready.length, this.backlog];
     return this.conn ? [this.conn.in.unread, this.conn.out.bytes] : [0, 0];
+  }
+
+  override get memory(): [number, number] {
+    return this.accepting ? [0, 0] : this.queued;
   }
 
   override bufferChanged(): void {

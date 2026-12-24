@@ -111,6 +111,7 @@ export function rightsMessage(files: OpenFile[]): ControlMessage {
 
 /** Arrival time in the form that the socket asked for. */
 export function addTimestamp(s: Socket, m: Message, stamp: bigint): void {
+  if (s.wantsStamp) s.lastStamp = stamp || s.ns.kernel.realtime();
   if (s.timestamps === 0 && s.timestamping === 0) return;
   if (stamp === 0n) stamp = s.ns.kernel.realtime();
   const seconds = stamp / 1000000000n;

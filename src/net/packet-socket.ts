@@ -27,6 +27,8 @@ const STATISTICS = 6;
 const COPY_THRESH = 7;
 const AUXDATA = 8;
 const ORIGDEV = 9;
+const ROLLOVER_STATS = 21;
+const VNET_HDR_SIZE = 24;
 const VERSION = 10;
 const HDRLEN = 11;
 const RESERVE = 12;
@@ -97,6 +99,12 @@ export class PacketSocket extends Socket {
     if (protocol !== 0) ns.taps.add(this);
   }
 
+  /** For `ss -0`. */
+  settingsForDiag(): { version: number; reserve: number; flags: number; memberships: readonly Wish[] } {
+    const flags = (this.wanted !== 0 ? 1 : 0) | (this.auxdata ? 2 : 0) | (this.originalDevice ? 4 : 0);
+    return { version: this.version, reserve: this.reserve, flags, memberships: this.wishes };
+  }
+
   override bind(_task: TaskContext, address: Uint8Array): void {
     if (address.length < 12) fail(EINVAL);
     const r = new StructReader(address);
@@ -126,7 +134,8 @@ export class PacketSocket extends Socket {
     let protocol = this.wanted;
     let to: Uint8Array | null = null;
     if (m.name) {
-      if (m.name.length < 12) return -EINVAL;
+      // The whole structure is wanted, and the length inside of it is not believed.
+      if (m.name.length < 20) return -EINVAL;
       const r = new StructReader(m.name);
       if (r.u16() !== C.AF_PACKET) return -EINVAL;
       protocol = get16(m.name, 2);
@@ -134,8 +143,7 @@ export class PacketSocket extends Socket {
       const halen = r.at(11).u8();
       if (m.name.length < 12 + halen) return -EINVAL;
       dev = this.ns.devices.get(ifindex) ?? null;
-      to = m.name.slice(12, 12 + Math.min(halen, 8));
-      if (this.type === C.SOCK_DGRAM && dev && dev.framed && halen < 6) return -EINVAL;
+      to = m.name.slice(12, 18);
     }
     if (!dev) return -ENXIO;
     if (!dev.up) return -ENETDOWN;
@@ -151,11 +159,12 @@ export class PacketSocket extends Socket {
     if (raw) {
       p.mac = p.off;
       p.net = p.off + header;
-      p.protocol = header ? get16(p.buf, p.off + 12) : protocol;
+      // What the program says counts, even when the frame says something else.
+      p.protocol = header && (protocol === 0 || protocol === C.ETH_P_ALL) ? get16(p.buf, p.off + 12) : protocol;
       if (size > dev.mtu + header + (p.protocol === C.ETH_P_8021Q ? 4 : 0)) return -EMSGSIZE;
     } else {
       if (size > dev.mtu) return -EMSGSIZE;
-      dev.frame(p, protocol, to && to.length >= 6 ? to.subarray(0, 6) : new Uint8Array(6));
+      dev.frame(p, protocol, to ?? new Uint8Array(6));
     }
     dev.send(p);
     return size;
@@ -294,6 +303,8 @@ export class PacketSocket extends Socket {
         return v === 0 ? 32 : v === 1 ? 32 : v === 2 ? 48 : fail(EINVAL);
       }
       case RESERVE: return this.reserve;
+      case ROLLOVER_STATS: return fail(EINVAL);
+      case VNET_HDR_SIZE:
       case VNET_HDR:
       case FANOUT: return 0;
       case IGNORE_OUTGOING: return this.ignoreOutgoing ? 1 : 0;

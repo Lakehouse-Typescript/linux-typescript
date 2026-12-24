@@ -1,7 +1,7 @@
 /** What all kinds of sockets have in common. See socket(7). */
 import { O_RDWR, OpenFile } from '../fs/vfs.ts';
 import type { TaskContext } from '../kernel/context.ts';
-import { EAGAIN, EINTR, EINVAL, ENOTCONN, ENOTTY, EOPNOTSUPP, EPIPE, fail, RESTART_IF_ALLOWED } from '../kernel/errno.ts';
+import { EAGAIN, EINTR, EINVAL, ENOENT, ENOTCONN, ENOTTY, EOPNOTSUPP, EPIPE, fail, RESTART_IF_ALLOWED } from '../kernel/errno.ts';
 import type { IoBuf } from '../kernel/iobuf.ts';
 import { isBlocking, WaitQueue } from '../kernel/wait.ts';
 import type { Blocking, Maybe } from '../kernel/wait.ts';
@@ -71,6 +71,17 @@ export function chargeFor(bytes: number): number {
   if (bytes <= 140) return 832;
   if (bytes > 16000) return bytes + 832;
   return 256 + 2 ** Math.ceil(Math.log2(bytes + 352));
+}
+
+const SIOCGSTAMP = 0x8906;
+const SIOCGSTAMPNS = 0x8907;
+/**
+ * Requests about the network, which work on every socket. They need the
+ * whole of the network, which needs sockets, so syscalls.ts fills this in.
+ */
+let networkIoctl: (task: TaskContext, s: Socket, request: number, arg: number) => number | null = () => null;
+export function setNetworkIoctl(f: typeof networkIoctl): void {
+  networkIoctl = f;
 }
 
 export abstract class Socket extends OpenFile {
@@ -206,8 +217,18 @@ export abstract class Socket extends OpenFile {
   deviceBindingChanged(): void {}
   /** SIOCINQ and friends. */
   protected socketIoctl(task: TaskContext, request: number, arg: number): number {
-    return fail(ENOTTY);
+    if (request === SIOCGSTAMP || request === SIOCGSTAMPNS) return this.readStamp(task, arg, request === SIOCGSTAMPNS);
+    return networkIoctl(task, this, request, arg) ?? fail(ENOTTY);
   }
+  /** When the last message came in. Remembered from the first question on. */
+  private readStamp(task: TaskContext, arg: number, nanoseconds: boolean): number {
+    this.wantsStamp = true;
+    if (this.lastStamp === 0n) return -ENOENT;
+    task.mem.writeU64(arg, this.lastStamp / 1000000000n);
+    task.mem.writeU64(arg + 8, (this.lastStamp % 1000000000n) / (nanoseconds ? 1n : 1000n));
+    return 0;
+  }
+  wantsStamp = false;
 
   // ---- options
 

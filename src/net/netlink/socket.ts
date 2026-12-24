@@ -367,6 +367,10 @@ export class NetlinkSocket extends Socket {
 
   // ---- options
 
+  /** NDIAG_FLAG_* for `ss`. */
+  get diagFlags(): number {
+    return (this.dump ? 1 : 0) | (this.wantGroup ? 2 : 0) | (this.broadcastError ? 4 : 0) | (this.noOverrunError ? 8 : 0) | (this.allNamespaces ? 16 : 0) | (this.capAck ? 32 : 0);
+  }
   private option(name: number, on: boolean): boolean {
     switch (name) {
       case NETLINK_PKTINFO: this.wantGroup = on; break;

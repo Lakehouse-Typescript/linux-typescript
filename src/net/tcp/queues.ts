@@ -223,6 +223,8 @@ export class ReceiveQueue {
   earlyBytes = 0;
   /** The stream has ended. The FIN takes a sequence number but is no data. */
   ended = false;
+  /** Someone read up to the end. Until then, `ss` counts the FIN as well. */
+  endSeen = false;
 
   start(at: number): void {
     this.next = this.copied = at;
@@ -235,6 +237,10 @@ export class ReceiveQueue {
   }
   get unread(): number {
     return this.next - this.copied - (this.ended ? 1 : 0);
+  }
+  /** The queue as `ss` and /proc/net/tcp show it. */
+  get shown(): number {
+    return this.unread + (this.ended && !this.endSeen ? 1 : 0);
   }
   get hasEarly(): boolean {
     return this.early.length > 0;

@@ -12,8 +12,11 @@ import {
   MSG_CMSG_CLOEXEC, MSG_DONTWAIT, MSG_ERRQUEUE, MSG_WAITFORONE, SO_ATTACH_FILTER, SOCK_CLOEXEC, SOCK_NONBLOCK, SOL_SOCKET,
 } from './constants.ts';
 import { openPair, openSocket } from './families.ts';
+import { deviceIoctl } from './ioctl.ts';
 import { OptionInput } from './sockopt.ts';
-import { dropControls, Message, Socket } from './socket.ts';
+import { dropControls, Message, setNetworkIoctl, Socket } from './socket.ts';
+
+setNetworkIoctl(deviceIoctl);
 
 const TYPE_MASK = 0xf;
 /** sizeof(struct sockaddr_storage) */

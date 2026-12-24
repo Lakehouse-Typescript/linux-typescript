@@ -19,6 +19,8 @@ export class NetStack {
   readonly namespaces = new Set<NetNamespace>();
   private queue: Packet[] = [];
   private scheduled = false;
+  /** Number of the last event about a device, /sys/kernel/uevent_seqnum. */
+  ueventNumber = 0;
   private cookies = 0;
   /** Unix sockets that are on their way inside of messages, and how often. See unix-gc.ts. */
   readonly inFlight = new Map<OpenFile, number>();

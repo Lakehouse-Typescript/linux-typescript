@@ -14,6 +14,7 @@ import { Ipv4 } from './ipv4.ts';
 import { Ipv6 } from './ipv6.ts';
 import { Mib } from './mib.ts';
 import type { Neighbour } from './neighbour.ts';
+import { deviceUevent } from './netlink/uevent.ts';
 import type { NetlinkHub } from './netlink/socket.ts';
 import type { Netfilter } from './nf/hooks.ts';
 import type { Packet } from './packet.ts';
@@ -162,6 +163,7 @@ export class NetNamespace {
     this.devices.set(index, dev);
     this.routes.changed();
     dev.attach();
+    deviceUevent(dev, 'add');
     this.announcer?.link(dev, false, 0xffffffff);
     return dev;
   }
@@ -181,6 +183,7 @@ export class NetNamespace {
     this.devices.delete(dev.index);
     this.routes.changed();
     this.announcer?.link(dev, true, 0xffffffff);
+    deviceUevent(dev, 'remove');
   }
 
   removeDevice(dev: NetDevice, force = false): void {
@@ -203,7 +206,9 @@ export class NetNamespace {
 
   rename(dev: NetDevice, name: string): void {
     if (name === dev.name) return;
+    const before = dev.name;
     dev.name = this.pickName(name);
+    deviceUevent(dev, 'move', before);
     this.announcer?.link(dev, false, 0);
     // Labels follow the name, and have to differ from each other.
     dev.addresses4.forEach((a, i) => {

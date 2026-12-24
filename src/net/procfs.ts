@@ -55,6 +55,13 @@ function tcpFile(ns: NetNamespace, v6: boolean): string {
   for (const c of ns.tcp.all()) if (c.sock.family === family) add(connLine(ns, c));
   return `${lines.join('\n')}\n`;
 }
+/** The timer that will fire next, with the numbers that /proc/net/tcp uses: 0 none, 1 retransmit, 2 keepalive, 3 time wait, 4 window probe. */
+export function runningTimer(c: Conn): { kind: number; deadline: number } {
+  if (c.state === TIME_WAIT || (c.state === FIN_WAIT2 && c.orphan)) return { kind: 3, deadline: c.life.deadline };
+  if (c.state === SYN_RECV) return { kind: 1, deadline: c.timer.deadline };
+  if (c.waiting !== WAIT_NOTHING) return { kind: c.waiting === WAIT_WINDOW ? 4 : 1, deadline: c.timer.deadline };
+  return c.life.active ? { kind: 2, deadline: c.life.deadline } : { kind: 0, deadline: c.now() };
+}
 function connLine(ns: NetNamespace, c: Conn): string {
   const now = c.now();
   const ends = endpoints(c.localIp, c.localPort, c.remoteIp, c.remotePort);
@@ -65,33 +72,26 @@ function connLine(ns: NetNamespace, c: Conn): string {
   }
   const uid = pad(userOf(ns, c.sock.created.uid), 5);
   if (c.state === SYN_RECV) return `${ends} 03 00000000:00000000 01:${when(c.timer.deadline)} ${hex(c.ack.timeouts, 8)} ${uid} ${pad(0, 8)} 0 0 ${ref}`;
-  let kind = 0;
-  let deadline = now;
-  if (c.waiting !== WAIT_NOTHING) {
-    kind = c.waiting === WAIT_WINDOW ? 4 : 1;
-    ({ deadline } = c.timer);
-  } else if (c.life.active) {
-    kind = 2;
-    ({ deadline } = c.life);
-  }
+  const { kind, deadline } = runningTimer(c);
   const cork = (c.quick > 0 ? 1 : 0) * 2 + (c.interactive ? 1 : 0);
   const threshold = c.ack.ssthresh > 0x7ffffffe ? -1 : c.ack.ssthresh;
   const inode = c.orphan || c.listener !== null ? 0 : c.sock.inode.ino;
   const uses = c.orphan || c.listener !== null ? 1 : c.sock.useCount;
-  return `${ends} ${hex(c.state, 2)} ${hex(c.out.end - c.out.una, 8)}:${hex(c.in.unread, 8)} ${hex(kind, 2)}:${when(deadline)} ${hex(c.ack.timeouts, 8)} ${uid} ${pad(c.keepProbes, 8)} ${inode} ${uses} ${pointer(c.sock)} ${ticks(c.ack.rto())} ${c.in.unread > 0 ? 4 : 0} ${cork} ${c.ack.cwnd} ${threshold}`;
+  return `${ends} ${hex(c.state, 2)} ${hex(c.out.end - c.out.una, 8)}:${hex(c.in.shown, 8)} ${hex(kind, 2)}:${when(deadline)} ${hex(c.ack.timeouts, 8)} ${uid} ${pad(c.keepProbes, 8)} ${inode} ${uses} ${pointer(c.sock)} ${ticks(c.ack.rto())} ${c.in.unread > 0 ? 4 : 0} ${cork} ${c.ack.cwnd} ${threshold}`;
 }
 
 /** UDP, raw and ping sockets share a format. */
-function datagramFile(ns: NetNamespace, sockets: Iterable<InetSocket>, v6: boolean, protocol = 0, wide = false): string {
-  const width = v6 ? 0 : 127;
+function datagramFile(ns: NetNamespace, sockets: Iterable<InetSocket>, v6: boolean, protocol = 0, wide = false, width = v6 ? 0 : 127): string {
   const shift = wide ? ' ' : '';
   const lines = [(shift + head(v6, ' ref pointer drops')).padEnd(width)];
+  // Raw sockets have no port, the protocol stands in its place.
   for (const s of sockets) {
     if ((s.family === C.AF_INET6) !== v6 || (protocol && s.protocol !== protocol)) continue;
     const connected = s.remoteIp !== null;
     const [receive] = s.memory;
+    const port = isRaw(s) ? s.protocol : s.localPort;
     lines.push(
-      `${shift}${pad(s.localPort, 4)}: ${endpoints(s.localIp, s.localPort, s.remoteIp ?? zeroLike(s), s.remotePort)} ${connected ? '01' : '07'} 00000000:${hex(receive, 8)} 00:00000000 00000000 ${pad(userOf(ns, s.created.uid), 5)} ${pad(0, 8)} ${s.inode.ino} ${s.useCount} ${pointer(s)} ${s.drops}`.padEnd(width),
+      `${shift}${pad(port, 4)}: ${endpoints(s.localIp, port, s.remoteIp ?? zeroLike(s), s.remotePort)} ${connected ? '01' : '07'} 00000000:${hex(receive, 8)} 00:00000000 00000000 ${pad(userOf(ns, s.created.uid), 5)} ${pad(0, 8)} ${s.inode.ino} ${s.useCount + 1} ${pointer(s)} ${s.drops}`.padEnd(width),
     );
   }
   return `${lines.join('\n')}\n`;
@@ -239,6 +239,11 @@ function arpFile(ns: NetNamespace): string {
     const text = `${ip >>> 24}.${(ip >>> 16) & 255}.${(ip >>> 8) & 255}.${ip & 255}`;
     out += `${left(text, 16)} 0x${left(low(n.dev.type, 1), 10)}0x${left(low(flags, 1), 10)}${left(colons(n.mac ?? new Uint8Array(6)), 21)} *        ${n.dev.name}\n`;
   }
+  for (const p of ns.ip4.neighbours.proxies) {
+    const ip = p.ip as Ip4;
+    const text = `${ip >>> 24}.${(ip >>> 16) & 255}.${(ip >>> 8) & 255}.${ip & 255}`;
+    out += `${left(text, 16)} 0x${left(low(p.dev.type, 1), 10)}0x${left('c', 10)}${left('00:00:00:00:00:00', 21)} *        ${p.dev.name}\n`;
+  }
   return out;
 }
 
@@ -318,15 +323,18 @@ const isRaw = (s: Socket): boolean => s.type === C.SOCK_RAW && (s.family === C.A
 function sockstat(ns: NetNamespace): string {
   let orphans = 0;
   let inuse = 0;
+  // Connections without a socket of a program still take memory.
+  let alone = 0;
   for (const c of ns.tcp.all()) {
     if (c.state === TIME_WAIT) continue;
     if (c.orphan) orphans++;
+    if (c.orphan || c.listener !== null) alone++;
     if (!c.v6) inuse++;
   }
   for (const s of ns.tcp.allListeners()) if (s.family === C.AF_INET) inuse++;
   const v4 = (test: (s: Socket) => boolean) => (s: Socket): boolean => s.family === C.AF_INET && test(s);
   return (
-    `sockets: used ${ns.sockets.size}\nTCP: inuse ${inuse} orphan ${orphans} tw ${ns.tcp.waiting} alloc ${countOf(ns, isTcp)} mem ${pagesOf(ns, isTcp)}\n` +
+    `sockets: used ${ns.sockets.size}\nTCP: inuse ${inuse} orphan ${orphans} tw ${ns.tcp.waiting} alloc ${countOf(ns, isTcp) + alone} mem ${pagesOf(ns, isTcp)}\n` +
     `UDP: inuse ${countOf(ns, v4((s) => isUdp(s) && (s as InetSocket).localPort !== 0))} mem ${pagesOf(ns, isUdp)}\n` +
     `UDPLITE: inuse 0\nRAW: inuse ${countOf(ns, v4(isRaw))}\nFRAG: inuse 0 memory 0\n`
   );
@@ -384,7 +392,7 @@ export function procNetFiles(ns: NetNamespace): Record<string, () => string> {
     protocols: () => protocols(ns),
     psched: () => '000003e8 00000040 000f4240 3b9aca00\n',
     ptype: () => 'Type Device      Function\n0800          ip_rcv\n0806          arp_rcv\n86dd          ipv6_rcv\n',
-    raw: () => datagramFile(ns, ns.raw.all(), false),
+    raw: () => datagramFile(ns, ns.raw.all(), false, 0, false, 0),
     raw6: () => datagramFile(ns, ns.raw.all(), true),
     route: () => routeFile(ns),
     snmp: () => snmpFile(ns),

@@ -143,6 +143,10 @@ export class Writer {
     this.dv.setUint16(at, v, true);
     return this;
   }
+  /** Like `h`, in network byte order. */
+  n(v: number): this {
+    return this.h(((v & 255) << 8) | ((v >> 8) & 255));
+  }
   w(v: number): this {
     const at = this.room(4);
     this.dv.setUint32(at, v >>> 0, true);
