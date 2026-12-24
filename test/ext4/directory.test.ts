@@ -85,6 +85,27 @@ for (const [title, args] of [
   });
 }
 
+test('a directory that gets an index after it was forgotten', { skip: noTools }, () => {
+  const disk = makeImage(32 * MB);
+  const fs = mount(disk);
+  fs.idleInodes = 10;
+  const dir = fs.root.mkdir('dir', 0o755, ROOT);
+  dir.create('first', 0o100600, ROOT, 0);
+  fs.commit();
+  for (let i = 0; i < 50; i++) {
+    const file = fs.root.create(`file${i}`, 0o100600, ROOT, 0);
+    file.pin();
+    fs.commit();
+    file.unpin();
+  }
+  const again = fs.root.lookup('dir')!;
+  assert.ok(again !== dir);
+  for (let i = 0; i < 300; i++) again.create(`a-longer-name-${i}`, 0o100600, ROOT, 0);
+  fs.shutdown();
+  check(disk);
+  assert.equal(list(get(mount(disk), 'dir')).length, 301);
+});
+
 test('names with equal hashes', { skip: noTools }, () => {
   // Without a seed, TEA gives these two the highest hash values there are.
   const disk = makeImage(32 * MB, ['-t', 'ext4', '-b', '1024', '-E', 'hash_seed=00000000-0000-0000-0000-000000000000']);

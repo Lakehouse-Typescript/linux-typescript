@@ -80,7 +80,9 @@ export class Ext4Super extends SuperBlock {
   /** Blocks that no file can have. Unknown until the descriptors are read. */
   private zones: Zones | null = null;
   private readonly inodes = new Map<number, Ext4Inode>();
-  private shrinkAt = IDLE_INODES;
+  /** Unused inodes that stay in memory. */
+  idleInodes = IDLE_INODES;
+  private shrinkAt = 0;
   /** Inodes that differ from the inode table, by number. */
   private readonly dirty = new Map<number, Ext4Inode>();
   private readonly dirtyTables = new Set<number>();
@@ -773,7 +775,8 @@ export class Ext4Super extends SuperBlock {
 
   /** Forget unused inodes, those not used for the longest time first. */
   private shrinkInodes(): void {
-    let goal = IDLE_INODES / 8;
+    if (this.inodes.size < this.idleInodes) return;
+    let goal = this.idleInodes / 8;
     for (const inode of this.inodes.values()) {
       if (goal <= 0) break;
       goal -= 0.1;
@@ -783,7 +786,7 @@ export class Ext4Super extends SuperBlock {
       goal -= 0.9;
     }
     // Most were still needed. Do not look at them again for every new one.
-    this.shrinkAt = Math.max(IDLE_INODES, this.inodes.size + IDLE_INODES / 8);
+    this.shrinkAt = Math.max(this.idleInodes, this.inodes.size + this.idleInodes / 8);
   }
 
   // ---- space

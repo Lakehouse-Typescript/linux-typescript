@@ -177,8 +177,15 @@ export class Xattrs {
       if (fs.geo.checksums && b.view.getInt32(16, true) !== blockChecksum(b, fs.geo.seed)) fs.corrupt(`checksum of attribute block ${nr} is wrong`);
       b.checked = true;
       b.seal = (x) => sealBlock(x, fs);
+      this.remember(b.view.getUint32(12, true), nr);
     }
     return b;
+  }
+
+  private remember(hash: number, nr: number): void {
+    const { sharedXattrs } = this.inode.fs;
+    if (sharedXattrs.size > 4096) sharedXattrs.clear();
+    sharedXattrs.set(hash, nr);
   }
 
   private find(index: number, name: ByteString): Attribute | null {
@@ -305,7 +312,7 @@ export class Xattrs {
       if (own.view.getUint32(4, true) === 1) {
         fs.store.change(own);
         own.data.set(content);
-        fs.sharedXattrs.set(hash, own.nr);
+        this.remember(hash, own.nr);
         return;
       }
       this.leaveBlock();
@@ -314,8 +321,7 @@ export class Xattrs {
     b.data.set(content);
     b.seal = (x) => sealBlock(x, fs);
     inode.xattrBlock = b.nr;
-    if (fs.sharedXattrs.size > 4096) fs.sharedXattrs.clear();
-    fs.sharedXattrs.set(hash, b.nr);
+    this.remember(hash, b.nr);
   }
 
   /** Another block with the same content that can be shared. */

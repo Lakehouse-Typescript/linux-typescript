@@ -13,8 +13,8 @@ const all = Object.keys(FLAVOURS);
 
 for (const flavour of seeds ? all : ['default', 'own', '1k', 'ext2', 'inline']) {
   test(`random work on ${flavour}`, { skip: noTools }, () => {
-    if (!seeds) return fuzz(flavour, 1, { steps: 300, every: 150 });
-    for (let seed = 1; seed <= seeds; seed++) fuzz(flavour, seed, { steps: 2000, every: 400, maxFile: seed % 3 ? 600_000 : 8_000_000 });
+    if (!seeds) return fuzz(flavour, 1, { steps: 300, every: 150, forgetful: flavour === '1k' });
+    for (let seed = 1; seed <= seeds; seed++) fuzz(flavour, seed, { steps: 2000, every: 400, maxFile: seed % 3 ? 600_000 : 8_000_000, forgetful: seed % 2 === 0, memory: seed % 2 ? 64 : 5 });
   });
 }
 

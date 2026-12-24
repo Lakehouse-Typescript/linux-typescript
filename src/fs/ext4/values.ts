@@ -36,11 +36,18 @@ export class ValueInodes {
   read(ino: number, size: number, owner: Ext4Inode): Uint8Array {
     const inode = this.open(ino, size);
     const value = inode.readMeta(size);
-    const good = inode.view.getInt32(INO.atime, true) === crc32c(this.fs.geo.seed, value);
+    const hash = crc32c(this.fs.geo.seed, value);
+    const good = inode.view.getInt32(INO.atime, true) === hash;
     // An older form names the owner instead of keeping a hash.
     const old = inode.view.getUint32(INO.mtime, true) === owner.ino && inode.generation === owner.generation;
     if (!good && !old) this.fs.corrupt(`attribute value in inode ${ino} is damaged`);
+    if (good) this.remember(hash, ino);
     return value;
+  }
+
+  private remember(hash: number, ino: number): void {
+    if (this.known.size > 1024) this.known.clear();
+    this.known.set(hash, ino);
   }
 
   private clusters(size: number): number {
@@ -66,8 +73,7 @@ export class ValueInodes {
     inode.view.setInt32(INO.atime, hash, true);
     inode.view.setUint32(INO.mtime, Number(fs.kernel.realtime() / 1_000_000_000n), true);
     this.setUsers(inode, 1);
-    if (this.known.size > 1024) this.known.clear();
-    this.known.set(hash, inode.ino);
+    this.remember(hash, inode.ino);
     return inode.ino;
   }
 

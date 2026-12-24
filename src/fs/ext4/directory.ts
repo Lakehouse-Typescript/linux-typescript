@@ -131,10 +131,17 @@ export class Directory {
     return block;
   }
 
-  /** Have the checksum of this block kept up to date. */
+  // Only the first block is special for the checksum.
+  private readonly sealFirst = (block: Block): void => this.seal(block, 0);
+  private readonly sealOther = (block: Block): void => this.seal(block, 1);
+
+  /**
+   * Have the checksum of this block kept up to date. The block can stay in
+   * memory longer than the inode, so this also replaces an earlier owner,
+   * who does not know what happened since, like a new index.
+   */
   private own(block: Block, logical: number): void {
-    if (block.seal || !this.inode.fs.geo.checksums) return;
-    block.seal = () => this.seal(block, logical);
+    if (this.inode.fs.geo.checksums) block.seal = logical === 0 ? this.sealFirst : this.sealOther;
   }
 
   /** Where the index in this block starts, or 0 when the block has none. */

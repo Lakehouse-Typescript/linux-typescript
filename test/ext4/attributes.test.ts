@@ -82,6 +82,23 @@ test('files with equal attributes share a block', { skip: noTools }, () => {
   check(disk);
 });
 
+test('attributes seen after a mount are shared as well', { skip: noTools }, () => {
+  for (const [args, size] of [[['-t', 'ext4', '-I', '128'], 500], [['-t', 'ext4', '-O', 'ea_inode'], 20_000]] as const) {
+    const disk = makeImage(32 * MB, args);
+    const fs = mount(disk);
+    fs.root.create('a', 0o100644, ROOT, 0).setXattr('user.same', pattern(size, 1), 0);
+    fs.shutdown();
+    const again = mount(disk);
+    assert.deepEqual(get(again, 'a').getXattr('user.same'), pattern(size, 1));
+    const b = again.root.create('b', 0o100644, ROOT, 0);
+    const { free } = again.statfs();
+    b.setXattr('user.same', pattern(size, 1), 0);
+    assert.equal(again.statfs().free, free);
+    again.shutdown();
+    check(disk);
+  }
+});
+
 test('no room for an attribute', { skip: noTools }, () => {
   const disk = makeImage(32 * MB);
   const fs = mount(disk);

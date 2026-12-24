@@ -8,6 +8,7 @@ import { formatExt4 } from '../../src/fs/ext4/index.ts';
 import { isDir } from '../../src/fs/vfs.ts';
 import type { Inode } from '../../src/fs/vfs.ts';
 import { EFBIG, EINVAL, EMLINK, ENOSPC, EOPNOTSUPP, Errno, isErrno } from '../../src/kernel/errno.ts';
+import { FakeKernel } from '../support/fake.ts';
 import { MB, ROOT, Random, check, fallocate, fsync, list, makeImage, mount, pattern, read, truncate, write } from './support.ts';
 
 /** Feature sets that differ in how something is stored. */
@@ -76,6 +77,10 @@ export interface FuzzOptions {
   /** Directories get this many entries now and then. */
   burst?: number;
   mountOptions?: string;
+  /** Megabytes for cached pages. */
+  memory?: number;
+  /** Keep as little in memory as possible. */
+  forgetful?: boolean;
   /** Called after every step. */
   after?: (fuzzer: Fuzzer) => void;
 }
@@ -102,7 +107,10 @@ export class Fuzzer {
   }
 
   private open(): void {
-    this.fs = mount(this.disk, { options: this.options.mountOptions ?? '' });
+    this.fs = mount(this.disk, { options: this.options.mountOptions ?? '', kernel: new FakeKernel(this.options.memory ?? 64) });
+    if (!this.options.forgetful) return;
+    this.fs.idleInodes = 40;
+    this.fs.store.maxBlocks = 30;
   }
 
   // ---- finding things

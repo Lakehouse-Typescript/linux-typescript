@@ -45,7 +45,8 @@ interface Saved {
 export class Store {
   readonly disk: Disk;
   private readonly cache = new Map<number, Block>();
-  private readonly maxBlocks: number;
+  /** Blocks to keep, except for those that cannot go. */
+  maxBlocks: number;
   /** Changed since the last commit. */
   readonly changed = new Map<number, Block>();
   /** In the journal, but not yet in place. */
