@@ -514,19 +514,22 @@ export class Patch extends NetDevice {
   }
 }
 
-/** A VLAN on top of another device, IEEE 802.1Q. */
+/** A VLAN on top of another device, IEEE 802.1Q, or 802.1ad for the outer tag of two. */
 export class Vlan extends NetDevice {
   readonly lower: NetDevice;
   readonly id: number;
+  /** The type of a frame that says that there is a tag. */
+  readonly tag: number;
   /** VLAN_FLAG_*. */
   vlanFlags = 1;
 
-  constructor(ns: NetNamespace, name: string, lower: NetDevice, id: number) {
+  constructor(ns: NetNamespace, name: string, lower: NetDevice, id: number, tag = ETH_P_8021Q) {
     super(ns, name);
     if (id < 0 || id > 4095) fail(EINVAL);
     if (!lower.framed || lower.type !== ARPHRD_ETHER) fail(EOPNOTSUPP);
     this.lower = lower;
     this.id = id;
+    this.tag = tag;
     this.mtu = lower.mtu;
     this.address = lower.address;
     this.addressOrigin = 2;
@@ -551,7 +554,7 @@ export class Vlan extends NetDevice {
     const type = ethertype(p.buf, p.off);
     p.push(4);
     p.buf.copyWithin(p.off, p.off + 4, p.off + 16);
-    put16(p.buf, p.off + 12, ETH_P_8021Q);
+    put16(p.buf, p.off + 12, this.tag);
     put16(p.buf, p.off + 14, this.id);
     put16(p.buf, p.off + 16, type);
     p.mac = p.off;
@@ -562,7 +565,7 @@ export class Vlan extends NetDevice {
     if (p.length < 4) return false;
     const id = ((p.buf[p.off]! << 8) | p.buf[p.off + 1]!) & 0xfff;
     for (const u of lower.uppers) {
-      if (!(u instanceof Vlan) || u.id !== id || !u.up) continue;
+      if (!(u instanceof Vlan) || u.id !== id || u.tag !== p.protocol || !u.up) continue;
       // Move the addresses up over the tag, so that the device sees a plain frame.
       p.buf.copyWithin(p.mac + 4, p.mac, p.mac + 12);
       p.off = p.mac + 4;

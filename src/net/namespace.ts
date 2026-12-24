@@ -6,7 +6,7 @@ import { Addresses } from './addresses.ts';
 import type { Bridge, FdbEntry } from './bridge.ts';
 import type { Ip } from './addr.ts';
 import { NetSettings } from './conf.ts';
-import { AF_INET, AF_INET6, ETH_P_8021Q, ETH_P_ARP, ETH_P_IP, ETH_P_IPV6, IFF_UP, PACKET_MULTICAST } from './constants.ts';
+import { AF_INET, AF_INET6, ETH_P_8021AD, ETH_P_8021Q, ETH_P_ARP, ETH_P_IP, ETH_P_IPV6, IFF_UP, PACKET_MULTICAST } from './constants.ts';
 import { Loopback, Vlan } from './device.ts';
 import type { Address, NetDevice } from './device.ts';
 import type { Route, Rule } from './fib.ts';
@@ -305,7 +305,7 @@ export class NetNamespace {
       if (q === null) return;
       p = q;
     }
-    if (p.protocol === ETH_P_8021Q && dev.uppers.size > 0 && Vlan.accept(p, dev)) return;
+    if ((p.protocol === ETH_P_8021Q || p.protocol === ETH_P_8021AD) && dev.uppers.size > 0 && Vlan.accept(p, dev)) return;
     if (dev.intercept !== null && dev.intercept(p)) return;
     if (this.taps.active) this.taps.received(p, dev, false);
     if (p.protocol === ETH_P_IP) this.ip4.receive(p, dev);

@@ -188,7 +188,7 @@ export class PacketSocket extends Socket {
       p.net = p.off + header;
       // What the program says counts, even when the frame says something else.
       p.protocol = header && (protocol === 0 || protocol === C.ETH_P_ALL) ? get16(p.buf, p.off + 12) : protocol;
-      if (size > dev.mtu + header + (p.protocol === C.ETH_P_8021Q ? 4 : 0)) return -EMSGSIZE;
+      if (size > dev.mtu + header + (p.protocol === C.ETH_P_8021Q || p.protocol === C.ETH_P_8021AD ? 4 : 0)) return -EMSGSIZE;
     } else {
       if (size > dev.mtu) return -EMSGSIZE;
       dev.frame(p, protocol, to ?? new Uint8Array(6));

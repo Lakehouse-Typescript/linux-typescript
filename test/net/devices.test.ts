@@ -113,6 +113,13 @@ test('VLANs keep to themselves', () => {
   plug(new Vlan(other, 'eth0.7', b, 7), '10.6.0.2/24');
   assert.equal(ping(w.program(), inet('10.5.0.2', 0)), '10.5.0.2 0/0 16');
   assert.equal(ping(w.program(), inet('10.6.0.2', 0)), '10.6.0.1 3/1 44');
+  // The same number with the tag of 802.1ad is another VLAN, which may carry some itself.
+  const outer = plug(new Vlan(w.ns, 'outer', a, 5, 0x88a8), '10.8.0.1/24');
+  const far = plug(new Vlan(other, 'outer', b, 5, 0x88a8), '10.8.0.2/24');
+  assert.equal(ping(w.program(), inet('10.8.0.2', 0)), '10.8.0.2 0/0 16');
+  plug(new Vlan(w.ns, 'inner', outer, 9), '10.9.0.1/24');
+  plug(new Vlan(other, 'inner', far, 9), '10.9.0.2/24');
+  assert.equal(ping(w.program(), inet('10.9.0.2', 0)), '10.9.0.2 0/0 16');
 });
 
 test('macvlan devices see each other only as a bridge', () => {

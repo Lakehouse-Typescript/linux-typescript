@@ -2,7 +2,7 @@
 import { EEXIST, EINVAL, EOPNOTSUPP, ERANGE } from '../../../kernel/errno.ts';
 import { Bridge } from '../../bridge.ts';
 import type { BridgePort } from '../../bridge.ts';
-import { ETH_P_8021Q } from '../../constants.ts';
+import { ETH_P_8021AD, ETH_P_8021Q } from '../../constants.ts';
 import { Dummy, Veth, Vlan } from '../../device.ts';
 import type { NetDevice } from '../../device.ts';
 import { Ipvlan, IPVLAN_L3S, Macvlan, MACVLAN_BRIDGE, MACVLAN_PASSTHRU, MACVLAN_PRIVATE, MACVLAN_VEPA } from '../../macvlan.ts';
@@ -52,16 +52,16 @@ const vlan: Kind = {
     const lower = c.link ?? refuse(EINVAL, 'link not specified');
     if (id.u16 >= 4095) refuse(EINVAL, 'Invalid VLAN id');
     const protocol = c.data!.get(IFLA_VLAN_PROTOCOL)?.be16 ?? ETH_P_8021Q;
-    if (protocol !== ETH_P_8021Q) refuse(EOPNOTSUPP, 'Unsupported VLAN protocol');
-    for (const u of lower.uppers) if (u instanceof Vlan && u.id === id.u16) refuse(EEXIST, 'VLAN device already exists');
-    const dev = new Vlan(c.ns, c.name || 'vlan%d', lower, id.u16);
+    if (protocol !== ETH_P_8021Q && protocol !== ETH_P_8021AD) refuse(EOPNOTSUPP, 'Unsupported VLAN protocol');
+    for (const u of lower.uppers) if (u instanceof Vlan && u.id === id.u16 && u.tag === protocol) refuse(EEXIST, 'VLAN device already exists');
+    const dev = new Vlan(c.ns, c.name || 'vlan%d', lower, id.u16, protocol);
     changeVlan(dev, c.data!);
     return dev;
   },
   change: (dev, data) => changeVlan(dev as Vlan, data),
   describe(w, dev) {
     const d = dev as Vlan;
-    w.be16(IFLA_VLAN_PROTOCOL, ETH_P_8021Q).u16(IFLA_VLAN_ID, d.id);
+    w.be16(IFLA_VLAN_PROTOCOL, d.tag).u16(IFLA_VLAN_ID, d.id);
     w.nest(IFLA_VLAN_FLAGS, () => w.w(d.vlanFlags).w(0xffffffff));
   },
 };
