@@ -11,7 +11,7 @@
  */
 import { fork } from 'node:child_process';
 import type { ChildProcess } from 'node:child_process';
-import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { gunzipSync } from 'node:zlib';
 import { MemoryDisk } from '../src/fs/block.ts';
@@ -46,21 +46,28 @@ for (const list of options.f!.split(',')) {
   }
 }
 
+const bin = join(installed, 'opt/ltp/testcases/bin');
+/** Directories with test programs, and the files in and below each. */
+let families: Set<string>[] | null = null;
+function findFamilies(): Set<string>[] {
+  const out: Set<string>[] = [];
+  const list = (dir: string): string[] => {
+    const all = readdirSync(dir, { withFileTypes: true });
+    const files = all.filter((e) => !e.isDirectory()).map((e) => e.name);
+    const below = all.filter((e) => e.isDirectory()).flatMap((e) => list(join(dir, e.name)));
+    const own = [...files, ...below].filter((f) => existsSync(join(bin, f)));
+    // A directory for many kinds of tests is no family.
+    if (own.length > 0 && own.length < 150) out.push(new Set(own));
+    return own;
+  };
+  list(join(build, 'testcases'));
+  return out;
+}
+
 /** Test programs live in one directory with the helpers they start. */
 function filesFor(program: string): TarFile[] {
-  const kernel = join(build, 'testcases/kernel');
-  const bin = join(installed, 'opt/ltp/testcases/bin');
-  const found = new Set<string>();
-  const list = (dir: string): string[] => readdirSync(dir, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? list(join(dir, e.name)) : [e.name]));
-  for (const part of options.f === 'syscalls' ? ['syscalls'] : ['syscalls', 'containers', 'controllers']) {
-    for (const dir of readdirSync(join(kernel, part))) {
-      const path = join(kernel, part, dir);
-      if (!statSync(path).isDirectory()) continue;
-      const inside = list(path);
-      if (inside.includes(program)) for (const f of inside) if (existsSync(join(bin, f))) found.add(f);
-    }
-  }
-  found.add(program);
+  const found = new Set<string>([program]);
+  for (const f of (families ??= findFamilies())) if (f.has(program)) for (const x of f) found.add(x);
   // Shell tests share a library with helper programs.
   if (program.endsWith('.sh')) for (const f of readdirSync(bin)) if (/^tst_|_lib\.sh$|^(ns|cgroup)_/.test(f)) found.add(f);
   const files = [...found].filter((f) => existsSync(join(bin, f))).map((f) => ({ name: `opt/ltp/testcases/bin/${f}`, data: new Uint8Array(readFileSync(join(bin, f))), mode: 0o755 }));
