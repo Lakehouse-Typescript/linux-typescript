@@ -16,15 +16,26 @@ export async function online(): Promise<boolean> {
   }
 }
 
-/** An Alpine that is only reached by messages, as in a browser. */
-export async function remote(options: BootOptions = {}): Promise<Linux> {
+async function start(options: BootOptions, stay: boolean): Promise<Machine> {
   const store = new ImageStore();
   const base = store.open(await store.get('alpine'));
   const machine = new Machine({
-    host: nodeHost(), disk: SparseDisk.create('vda', new MemoryFile(), base.size, { base, volatile: true, chunk: 16384 }), keep: false, memoryMB: 256,
-    hostname: options.hostname ?? 'linux-ts', network: null, loopback: false, shares: [], init: options.init ?? null, env: options.env ?? {},
+    host: nodeHost(undefined, stay), disk: SparseDisk.create('vda', new MemoryFile(), base.size, { base, volatile: true, chunk: 16384 }), keep: false,
+    memoryMB: 256, hostname: options.hostname ?? 'linux-ts', network: null, loopback: false, shares: [], init: options.init ?? null, env: options.env ?? {},
   });
   await machine.boot();
+  return machine;
+}
+
+/** An Alpine and what is behind it. It keeps Node running until it is shut down. */
+export async function inside(options: BootOptions = {}): Promise<{ machine: Machine; linux: Linux }> {
+  const machine = await start(options, true);
+  return { machine, linux: new LinuxMachine(machine, options) };
+}
+
+/** An Alpine that is only reached by messages, as in a browser. */
+export async function remote(options: BootOptions = {}): Promise<Linux> {
+  const machine = await start(options, false);
   const { port1, port2 } = new MessageChannel();
   serveMachine(port2, machine);
   return new LinuxMachine(new RemoteMachine(port1, machine.config, machine.init, () => port1.close()), options);

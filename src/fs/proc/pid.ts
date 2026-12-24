@@ -148,7 +148,7 @@ abstract class NumberDir extends PidDir {
 /** The text for an open file, as readlink shows it. */
 export function describeFile(file: OpenFile, root: Place): ByteString {
   if (!file.path) {
-    if (file instanceof RegularFile && file.title) return `${file.title.startsWith('/') ? '' : '/'}${file.title} (deleted)`;
+    if (file instanceof RegularFile && file.title) return `${file.title.startsWith('/') ? '' : '/'}${file.title.replace(/ \(deleted\)$/, '')} (deleted)`;
     return file.label || file.inode.readlink();
   }
   return describePlace(file.path as Place, root);
@@ -156,7 +156,8 @@ export function describeFile(file: OpenFile, root: Place): ByteString {
 function describePlace(place: Place, root: Place): ByteString {
   const text = pathString(place, root);
   const path = text ?? (place.dentry.parent || place.mount.parent ? detachedPath(place) : place.dentry.name);
-  return place.dentry.gone ? `${path} (deleted)` : path;
+  // Without a parent it never had a name that could be deleted.
+  return place.dentry.gone && place.dentry.parent ? `${path} (deleted)` : path;
 }
 /** For what cannot be reached from the root of the reader. */
 function detachedPath(place: Place): ByteString {
@@ -286,7 +287,11 @@ class NsDir extends PidDir {
       },
       (t) => {
         who.inspect(t);
-        return who.fs.kernel.filesystems.nsFs.place(target());
+        const { kernel } = who.fs;
+        const ref = kernel.filesystems.nsFs.place(target());
+        // Whoever opens or mounts it takes a hold of its own before that.
+        kernel.defer(() => ref.release());
+        return ref;
       },
     );
   }
