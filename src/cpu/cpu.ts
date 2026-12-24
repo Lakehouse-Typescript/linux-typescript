@@ -3,18 +3,17 @@ import { clearTlb, CodePages, Views } from './codepages.ts';
 import { buildCore, type CoreExports, type CoreImports } from './core.ts';
 import { decode } from './decode.ts';
 import {
-  ACCESS_EXEC, EXIT_STEP, type ExitReason, JUMP_CACHE, JUMP_CACHE_END, JUMP_CACHE_ENTRIES, PAGE_SIZE, STATE, STATE_FP_PRECISE, STATE_FUEL, STATE_INSTRET, STATE_PC, STATE_PT_ROOT, STATE_SAVE_BYTES,
+  ACCESS_EXEC, EXIT_STEP, type ExitReason, JUMP_CACHE, JUMP_CACHE_END, PAGE_SIZE, STATE, STATE_FP_PRECISE, STATE_FUEL, STATE_INSTRET, STATE_PC, STATE_PT_ROOT, STATE_SAVE_BYTES,
   TASK_SIZE, TLB_ENTRIES, TLB_FETCH, TLB_LOAD, TLB_STORE, type Access,
 } from './layout.ts';
-import { EXEC_SEEN, EXEC_SEEN_ENTRIES, EXIT_HOT, EXIT_SYNC, HOT_LIMIT, JUMP_GEN, RUN_FUEL, STRADDLE_SLOT } from './private.ts';
+import { EXEC_SEEN, EXEC_SEEN_ENTRIES, EXIT_HOT, EXIT_SYNC, JUMP_GEN, RUN_FUEL, STRADDLE_SLOT } from './private.ts';
+import { Regions } from './regions.ts';
 import { writeSlot } from './slots.ts';
 import type { Cpu, CpuHost, CpuOptions, CpuStats } from './types.ts';
 import { F32, F64, ModuleBuilder, relaxedMadd32, relaxedMadd64 } from './wasm.ts';
 
 /** Above this many pages it is cheaper to empty the translation caches. */
 const FLUSH_ALL_PAGES = 256;
-/** Count for a jump target that cannot be compiled. */
-const NEVER = -0x7fffffff;
 
 /**
  * Whether the host multiplies and adds with one rounding. Relaxed SIMD leaves
@@ -39,6 +38,7 @@ class Processor implements Cpu {
   private readonly host: CpuHost;
   private readonly pages: CodePages;
   private readonly core: CoreExports;
+  private readonly regions: Regions;
   private generation = 1;
 
   constructor(memory: WebAssembly.Memory, host: CpuHost, options: CpuOptions) {
@@ -56,8 +56,11 @@ class Processor implements Cpu {
     };
     const fused = hasFusedMadd();
     const module = new WebAssembly.Module(buildCore(fused));
-    this.core = new WebAssembly.Instance(module, { env: { memory, table }, host: imports as WebAssembly.ModuleImports }).exports as CoreExports;
-    this.mem.i32[HOT_LIMIT >> 2] = options.interpretOnly ? 0x7fffffff : options.compileEagerly ? 0 : 1000;
+    const env = { memory, table };
+    this.core = new WebAssembly.Instance(module, { env, host: imports as WebAssembly.ModuleImports }).exports as CoreExports;
+    this.regions = new Regions(this.mem, this.pages, table, { env, core: this.core }, this.core.walk, fused, this.stats, options);
+    this.regions.onRemove = () => this.forgetJumps();
+    this.pages.onDrop = (frame) => this.regions.dropFrame(frame);
     this.flushAll();
   }
 
@@ -70,7 +73,7 @@ class Processor implements Cpu {
     for (;;) {
       reason = this.core.run();
       if (reason === EXIT_SYNC) this.syncInstructionCache();
-      else if (reason === EXIT_HOT) this.compile();
+      else if (reason === EXIT_HOT) this.regions.hot((i32[STATE_PC >> 2]! >>> 0) + i32[(STATE_PC >> 2) + 1]! * 2 ** 32);
       else break;
     }
     f64[STATE_INSTRET >> 3]! += fuel - i32[STATE_FUEL >> 2]!;
@@ -95,13 +98,6 @@ class Processor implements Cpu {
   private selectMode(): void {
     const { i32 } = this.mem;
     i32[JUMP_GEN >> 2] = (this.generation << 1) | (i32[STATE_FP_PRECISE >> 2] ? 1 : 0);
-  }
-
-  /** Compiles the code at STATE_PC, which the dispatcher found to be hot. */
-  private compile(): void {
-    const { i32 } = this.mem;
-    const pc = i32[STATE_PC >> 2]!;
-    i32[(JUMP_CACHE + (((pc << 3) ^ (pc >>> 11)) & ((JUMP_CACHE_ENTRIES - 1) << 4)) + 8) >> 2] = NEVER;
   }
 
   // -- called from generated code ---------------------------------------------

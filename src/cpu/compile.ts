@@ -1,0 +1,401 @@
+/**
+ * Turns a region into one WebAssembly function.
+ *
+ * Guest registers live in locals. An entry loads the registers that matter
+ * from there on, and every way out stores those that may have changed.
+ * The code does not contain guest addresses: the function is told where it
+ * was entered and works out its base address from that.
+ */
+import {
+  ACCESS_READ, ACCESS_WRITE, EXIT_BREAK, EXIT_ECALL, EXIT_FAULT, EXIT_ILLEGAL, STATE_EXIT, STATE_F, STATE_FP_PRECISE, STATE_FRM, STATE_FUEL, STATE_PC, STATE_X, TLB_LOAD, TLB_STORE,
+} from './layout.ts';
+import { LIBRARY, REGION_PARAMS } from './core.ts';
+import { box, BRANCH, canonical32, canonical64, type Context, dynamicRm, exactForm, FAST, fastKey, type HostAddress, jalrTarget, type Library, PLAIN, unbox } from './emit.ts';
+import { csrFunction, tlbIndex } from './interp.ts';
+import type { Insn } from './decode.ts';
+import { CSR_FRM, OP_INFO, type OpName, RM_DYNAMIC, RM_NEAREST } from './ops.ts';
+import { EXIT_SYNC } from './private.ts';
+import { type Block, exitsOf, mayChangeMode, mayLeave, type Region, type RegSet, usesOf } from './region.ts';
+import { type Jumps, structure } from './structure.ts';
+import { call, F32, type F32x, F64, f64, type F64x, Fn, type Func, I32, i32, type I32x, I64, i64, type I64x, type Label, type Local, type ModuleBuilder, type ValType } from './wasm.ts';
+
+const n32 = i32.const;
+const n64 = i64.const;
+const zero = n32(0);
+
+/** The core functions as a compiled module sees them. */
+export interface Imports extends Library {
+  loadSlow: Func<typeof I32>;
+  storeSlow: Func<typeof I32>;
+  atomicSlow: Func<typeof I32>;
+}
+
+const SIGNATURES: Record<(typeof LIBRARY)[number], [readonly ValType[], ValType]> = {
+  mulAdd: [[I64, I64, I64, I32, I32], I64],
+  div: [[I64, I64, I32, I32], I64],
+  sqrt: [[I64, I32, I32], I64],
+  convert: [[I64, I32, I32], I64],
+  toInt: [[I64, I32, I32, I32], I64],
+  fromInt: [[I64, I32, I32, I32], I64],
+  compare: [[I64, I64, I32, I32], I32],
+  minMax: [[I64, I64, I32, I32], I64],
+  fma64: [[F64, F64, F64], F64],
+  fma32: [[F32, F32, F32], F32],
+  classify: [[I64, I32], I64],
+  csr: [[I32, I64], I64],
+  loadSlow: [[I64, I32], I32],
+  storeSlow: [[I64, I64, I32], I32],
+  atomicSlow: [[I64, I32, I32], I32],
+};
+
+export function importCore(m: ModuleBuilder): Imports {
+  m.importMemory('env', 'memory');
+  m.importTable('env', 'table');
+  return Object.fromEntries(LIBRARY.map((name) => [name, m.importFunc('core', name, ...SIGNATURES[name])])) as unknown as Imports;
+}
+
+export interface CompileOptions {
+  readonly precise: boolean;
+  readonly fusedMadd: boolean;
+}
+
+export function compileRegion(m: ModuleBuilder, lib: Imports, region: Region, options: CompileOptions): Func<typeof I64> {
+  return m.func(REGION_PARAMS, I64, (f) => new RegionCompiler(f, lib, region, options).emit());
+}
+
+/** One way out in the middle of a block, shared by the instructions that have the same registers to store. */
+interface SideExit {
+  readonly dirty: RegSet;
+  readonly label: Label;
+}
+
+class RegionCompiler implements Context {
+  readonly f: Fn;
+  readonly lib: Imports;
+  readonly fusedMadd: boolean;
+  private readonly region: Region;
+  private readonly precise: boolean;
+  private readonly xs: (Local<typeof I64> | undefined)[] = [];
+  private readonly fs: (Local<typeof F64> | undefined)[] = [];
+  /** Address of the first page of the region. */
+  private readonly base: Local<typeof I64>;
+  private readonly fuel: Local<typeof I32>;
+  /** For exceptional exits: offset of the instruction and the reason. */
+  private readonly leaveAt: Local<typeof I32>;
+  private readonly leaveReason: Local<typeof I32>;
+  private leaveLabel!: Label;
+  private insn!: Insn;
+  private at = 0;
+  private sideExit: Label | undefined;
+
+  constructor(f: Fn, lib: Imports, region: Region, options: CompileOptions) {
+    this.f = f;
+    this.lib = lib;
+    this.region = region;
+    this.precise = options.precise;
+    this.fusedMadd = options.fusedMadd;
+    this.base = f.local(I64);
+    this.fuel = f.local(I32);
+    this.leaveAt = f.local(I32);
+    this.leaveReason = f.local(I32);
+  }
+
+  emit(): void {
+    const { f, region } = this;
+    const { blocks } = region;
+    f.set(this.fuel, i32.load(zero, STATE_FUEL));
+    f.block((leave) => {
+      this.leaveLabel = leave;
+      structure(f, { size: blocks.length, successors: (n) => blocks[n]!.successors }, region.entries, {
+        enter: (jumps) => this.enter(jumps),
+        node: (n, isHead, jumps) => this.block(blocks[n]!, isHead, jumps),
+      });
+    });
+    f.storeI32(zero, this.fuel, STATE_FUEL);
+    f.storeI32(zero, this.leaveReason, STATE_EXIT);
+    const pc = f.keep(i64.add(this.base, i64.extendU(this.leaveAt)));
+    f.storeI64(zero, pc, STATE_PC);
+    f.push(i64.or(pc, n64(1)));
+  }
+
+  private x(n: number): Local<typeof I64> {
+    return (this.xs[n] ??= this.f.local(I64));
+  }
+  private d(n: number): Local<typeof F64> {
+    return (this.fs[n] ??= this.f.local(F64));
+  }
+
+  /** Loads what the entry needs and jumps to its block. */
+  private enter(jumps: Jumps): void {
+    const { f } = this;
+    const { blocks, entries } = this.region;
+    const stub = (entry: number): void => {
+      const block = blocks[entries[entry]!]!;
+      f.set(this.base, i64.sub(f.param(0, I64), n64(block.start)));
+      eachBit(block.liveIn.x, (r) => f.set(this.x(r), i64.load(zero, STATE_X + r * 8)));
+      eachBit(block.liveIn.f, (r) => f.set(this.d(r), f64.load(zero, STATE_F + r * 8)));
+      jumps.to(entries[entry]!);
+    };
+    if (entries.length > 1) {
+      const labels = entries.map(() => f.openBlock()).reverse();
+      f.brTable(labels, labels[0]!, f.param(1, I32));
+      entries.forEach((_, i) => {
+        f.close();
+        stub(i);
+      });
+    } else stub(0);
+  }
+
+  private spill(dirty: RegSet): void {
+    const { f } = this;
+    eachBit(dirty.x, (r) => f.storeI64(zero, this.x(r), STATE_X + r * 8));
+    eachBit(dirty.f, (r) => f.storeF64(zero, this.d(r), STATE_F + r * 8));
+  }
+
+  /** Back to the dispatcher, which goes on at `pc`. */
+  private exit(dirty: RegSet, pc: I64x): void {
+    this.spill(dirty);
+    this.f.storeI32(zero, this.fuel, STATE_FUEL);
+    this.f.ret(pc);
+  }
+
+  private block(block: Block, isHead: boolean, jumps: Jumps): void {
+    const { f } = this;
+    // Ways out in the middle of the block. The set of registers to store only grows.
+    const uses = { x: 0, f: 0 };
+    const defs = { x: 0, f: 0 };
+    const dirty = { ...block.dirtyIn };
+    const sets: RegSet[] = [];
+    const setOf: number[] = [];
+    block.insns.forEach((insn, i) => {
+      if (mayLeave(insn, this.precise)) {
+        const last = sets[sets.length - 1];
+        if (!last || last.x !== dirty.x || last.f !== dirty.f) sets.push({ ...dirty });
+        setOf[i] = sets.length - 1;
+      }
+      usesOf(insn, uses, defs);
+      dirty.x |= defs.x;
+      dirty.f |= defs.f;
+    });
+    const exits: SideExit[] = sets.reverse().map((set) => ({ dirty: set, label: f.openBlock() })).reverse();
+
+    if (isHead) f.if(i32.leS(this.fuel, zero), () => this.exit(block.dirtyIn, i64.add(this.base, n64(block.start))));
+    f.set(this.fuel, i32.sub(this.fuel, n32(block.insns.length)));
+    const last = block.insns.length - 1;
+    block.insns.forEach((insn, i) => {
+      this.insn = insn;
+      this.at = block.at[i]!;
+      this.sideExit = setOf[i] === undefined ? undefined : exits[setOf[i]!]!.label;
+      f.scoped(() => {
+        if (i !== last || !this.terminator(block, jumps)) this.plain();
+      });
+    });
+    if (exitsOf(block)[0] === block.end && exitsOf(block).length === 1) this.goOn(block, block.end, jumps);
+
+    for (const { dirty: set } of exits) {
+      f.close();
+      this.spill(set);
+      f.br(this.leaveLabel);
+    }
+  }
+
+  private goOn(block: Block, offset: number, jumps: Jumps): void {
+    const to = this.region.blockAt.get(offset);
+    if (to === undefined) this.exit(block.dirtyOut, i64.add(this.base, n64(offset)));
+    else jumps.to(to);
+  }
+
+  /** Ends the function at the current instruction, once the registers are stored. */
+  private leave(reason: I32x, to: Label): void {
+    this.f.set(this.leaveAt, n32(this.at));
+    this.f.set(this.leaveReason, reason);
+    this.f.br(to);
+  }
+
+  /** Emits the last instruction of a block if it decides where to go on. */
+  private terminator(block: Block, jumps: Jumps): boolean {
+    const { f, insn } = this;
+    const { name, kind } = OP_INFO[insn.op]!;
+    const link = (): void => this.setX(i64.add(this.base, n64(block.end)));
+    switch (kind) {
+      case 'branch': {
+        const [taken, next] = exitsOf(block) as [number, number];
+        const cond = BRANCH[name]!(this.x1, this.x2);
+        const to = this.region.blockAt.get(taken);
+        if (to === undefined) f.if(cond, () => this.exit(block.dirtyOut, i64.add(this.base, n64(taken))));
+        else jumps.toIf(cond, to);
+        this.goOn(block, next, jumps);
+        return true;
+      }
+      case 'jump': {
+        if (name === 'jal') {
+          const target = this.at + insn.imm;
+          if (insn.rd === 0) this.goOn(block, target, jumps);
+          else {
+            link();
+            this.exit(block.dirtyOut, i64.add(this.base, n64(target)));
+          }
+        } else {
+          const target = f.keep(jalrTarget(this));
+          if (insn.rd !== 0) link();
+          this.exit(block.dirtyOut, target);
+        }
+        return true;
+      }
+      case 'system': {
+        const reason = { ecall: EXIT_ECALL, ebreak: EXIT_BREAK, fence_i: EXIT_SYNC }[name as string] ?? EXIT_ILLEGAL;
+        this.spill(block.dirtyOut);
+        if (name === 'fence_i') this.at += insn.length;
+        this.leave(n32(reason), this.leaveLabel);
+        return true;
+      }
+      case 'csr':
+        if (!mayChangeMode(insn)) return false;
+        this.csr();
+        // The rest of the region only fits one kind of floating point.
+        f.if(i32.ne(i32.ne(i32.load(zero, STATE_FP_PRECISE), zero), n32(this.precise ? 1 : 0)), () => this.exit(block.dirtyOut, i64.add(this.base, n64(block.end))));
+        this.goOn(block, block.end, jumps);
+        return true;
+    }
+    return false;
+  }
+
+  private plain(): void {
+    const { insn } = this;
+    const { name, kind, regs, rm } = OP_INFO[insn.op]!;
+    if (kind === 'farith') {
+      const mode = insn.rm === RM_DYNAMIC ? RM_NEAREST : insn.rm;
+      const fast = FAST[fastKey(name, mode)];
+      if (!this.precise && fast && (mode === RM_NEAREST || fastKey(name, mode) !== name)) return fast(this);
+      return exactForm(name)(this, this.roundingMode(!!rm));
+    }
+    if (kind === 'csr') return this.csr();
+    // Hints: results that go to x0 are not worth computing.
+    if (kind === 'alu' && regs[0] === 'x' && insn.rd === 0) return;
+    PLAIN[name]!(this);
+  }
+
+  private roundingMode(hasField: boolean): I32x {
+    const { insn, f } = this;
+    if (!hasField || insn.rm !== RM_DYNAMIC) return n32(insn.rm);
+    if (!this.precise) return n32(RM_NEAREST);
+    const rm = f.keep(dynamicRm());
+    f.if(i32.gtU(rm, n32(4)), () => this.leave(n32(EXIT_ILLEGAL), this.sideExit!));
+    return rm;
+  }
+
+  private csr(): void {
+    const { insn, f } = this;
+    const { name } = OP_INFO[insn.op]!;
+    if (insn.imm === CSR_FRM && !mayChangeMode(insn)) return this.setX(i64.extendU(i32.load(zero, STATE_FRM)));
+    // The instruction counter is worked out from the fuel.
+    f.storeI32(zero, this.fuel, STATE_FUEL);
+    const action = insn.imm | (csrFunction(name as OpName) << 12) | (insn.rd ? 1 << 14 : 0);
+    this.setX(call(this.lib.csr, n32(action), name.endsWith('i') ? n64(insn.rs1) : this.x1));
+  }
+
+  // -- operands -----------------------------------------------------------------
+
+  get x1(): I64x {
+    return this.insn.rs1 ? this.x(this.insn.rs1) : n64(0);
+  }
+  get x2(): I64x {
+    return this.insn.rs2 ? this.x(this.insn.rs2) : n64(0);
+  }
+  get imm(): I64x {
+    return n64(this.insn.imm);
+  }
+  get imm32(): I32x {
+    return n32(this.insn.imm);
+  }
+  get pc(): I64x {
+    return i64.add(this.base, n64(this.at));
+  }
+  setX(value: I64x): void {
+    if (this.insn.rd) this.f.set(this.x(this.insn.rd), value);
+    else this.f.drop(value);
+  }
+
+  private source(n: 1 | 2 | 3): number {
+    return n === 1 ? this.insn.rs1 : n === 2 ? this.insn.rs2 : this.insn.rs3;
+  }
+  bits(n: 1 | 2 | 3): I64x {
+    return i64.reinterpret(this.d(this.source(n)));
+  }
+  double(n: 1 | 2 | 3): F64x {
+    return this.d(this.source(n));
+  }
+  single(n: 1 | 2 | 3): F32x {
+    return unbox(this.f.keep(this.bits(n)));
+  }
+  setBits(value: I64x): void {
+    this.setDouble(f64.reinterpret(value), false);
+  }
+  setDouble(value: F64x, mayBeNaN: boolean): void {
+    this.f.set(this.d(this.insn.rd), mayBeNaN ? canonical64(this.f, value) : value);
+  }
+  setSingle(value: F32x, mayBeNaN: boolean): void {
+    this.setBits(box(mayBeNaN ? canonical32(this.f, value) : value));
+  }
+
+  // -- memory ---------------------------------------------------------------------
+
+  private orFault(done: I32x): void {
+    this.f.if(i32.eqz(done), () => this.leave(n32(EXIT_FAULT), this.sideExit!));
+  }
+
+  load(bytes: 1 | 2 | 4 | 8): HostAddress {
+    const { f } = this;
+    const va = f.keep(i64.add(this.x1, this.imm));
+    const entry = f.keep(tlbIndex(va));
+    const host = f.temp(I32);
+    f.if(
+      i64.gtU(i64.xor(va, i64.load(entry, TLB_LOAD)), n64(4096 - bytes)),
+      () => {
+        f.set(host, call(this.lib.loadSlow, va, n32(bytes)));
+        this.orFault(host);
+      },
+      () => f.set(host, i32.add(i32.wrap(va), i32.load(entry, TLB_LOAD + 8))),
+    );
+    return { base: host, offset: 0 };
+  }
+
+  store(bytes: 1 | 2 | 4 | 8, value: I64x | F64x): void {
+    const { f } = this;
+    const va = f.keep(i64.add(this.x1, this.imm));
+    const entry = f.keep(tlbIndex(va));
+    f.if(
+      i64.gtU(i64.xor(va, i64.load(entry, TLB_STORE)), n64(4096 - bytes)),
+      () => {
+        const raw = value.type === F64 ? i64.reinterpret(value as F64x) : (value as I64x);
+        this.orFault(call(this.lib.storeSlow, va, raw, n32(bytes)));
+      },
+      () => {
+        const host = i32.add(i32.wrap(va), i32.load(entry, TLB_STORE + 8));
+        if (value.type === F64) f.storeF64(host, value as F64x);
+        else f.storeLow(host, value as I64x, bytes);
+      },
+    );
+  }
+
+  atomic(bytes: 4 | 8, write: boolean): I32x {
+    const { f } = this;
+    const tlb = write ? TLB_STORE : TLB_LOAD;
+    const va = this.x1;
+    const entry = f.keep(tlbIndex(va));
+    const host = f.temp(I32);
+    f.if(
+      i64.ne(i64.and(va, n64(-4096 | (bytes - 1))), i64.load(entry, tlb)),
+      () => {
+        f.set(host, call(this.lib.atomicSlow, va, n32(bytes), n32(write ? ACCESS_WRITE : ACCESS_READ)));
+        this.orFault(host);
+      },
+      () => f.set(host, i32.add(i32.wrap(va), i32.load(entry, tlb + 8))),
+    );
+    return host;
+  }
+}
+
+function eachBit(set: number, body: (bit: number) => void): void {
+  for (let s = set; s; s &= s - 1) body(31 - Math.clz32(s & -s));
+}
