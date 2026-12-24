@@ -70,6 +70,8 @@ interface Safe {
   chain: readonly Node[];
   version: number;
   data: Uint8Array;
+  /** The name was synced as well. */
+  named: boolean;
 }
 
 /** Changes of a file and of the directories above it. */
@@ -96,13 +98,13 @@ export function crashTest(flavour: string, seed: number, steps: number, chance: 
       const states = crashed;
       crashed = [];
       for (const c of states) {
-        examine(c.disk, c.promised);
+        examine(c.disk, c.promised, random, flavour.startsWith('bigalloc'));
         count++;
       }
       if (!f.synced) continue;
       promised = f.synced === 'all' ? new Map() : new Map(promised);
       f.forEachNode((node, path, chain) => {
-        if (f.synced === 'all' || path === f.synced) promised.set(path, { node, chain, version: versionOf(chain), data: node.data.slice() });
+        if (f.synced === 'all' || path === f.synced) promised.set(path, { node, chain, version: versionOf(chain), data: node.data.slice(), named: f.synced === 'all' || f.syncedName });
       });
     }
     disk.onEvent = null;
@@ -114,11 +116,24 @@ export function crashTest(flavour: string, seed: number, steps: number, chance: 
   return count;
 }
 
-function examine(disk: MemoryDisk, promised: Map<string, Safe>): void {
+/** Crash again while the first crash is repaired. */
+function crashWhileRecovering(disk: MemoryDisk, random: Random): MemoryDisk {
+  const again = new CrashDisk(disk, 1024);
+  let moments = 0;
+  let result = disk;
+  again.onEvent = () => {
+    if (random.below(++moments) === 0) result = again.crash(random);
+  };
+  mount(again);
+  return result;
+}
+
+function examine(disk: MemoryDisk, promised: Map<string, Safe>, random: Random, bigalloc: boolean): void {
+  const twice = crashWhileRecovering(disk, random);
   // Once with the recovery of e2fsck, once with ours. Both must lead to the same files.
   const other = recovered(disk);
-  // e2fsck leaves this flag behind, after a crash of the real system as well.
-  check(other, /orphan_present is set/);
+  // Version 1.47.0 leaves these things behind, after a crash of the real system as well.
+  check(other, bigalloc ? /orphan_present is set|orphan file|Free blocks count wrong/i : /orphan_present is set|orphan file/i);
   const fs = mount(disk);
   try {
     keepsPromises(fs, promised);
@@ -130,6 +145,10 @@ function examine(disk: MemoryDisk, promised: Map<string, Safe>): void {
     assert.deepEqual(Object.keys(contents(fsOther)).sort(), Object.keys(tree).sort(), 'e2fsck recovers other files');
     assert.deepEqual(contents(fsOther), tree, 'e2fsck recovers other content');
     fsOther.shutdown();
+    const fsTwice = mount(twice);
+    assert.deepEqual(contents(fsTwice), tree, 'a second crash during the recovery changes something');
+    fsTwice.shutdown();
+    check(twice);
   } catch (e) {
     throw new Error(`after the crash: ${messages(fs).join('\n')}\n${String((e as Error).stack)}`);
   }
@@ -139,6 +158,7 @@ function keepsPromises(fs: Ext4Super, promised: Map<string, Safe>): void {
   for (const [path, p] of promised) {
     if (versionOf(p.chain) !== p.version) continue;
     const inode = find(fs, path);
+    if (!inode && !p.named) continue;
     assert.ok(inode, `${path} was synced, but is gone`);
     if (p.node.kind === 'file') assert.ok(Buffer.compare(read(inode), p.data) === 0, `${path} was synced, but has other content`);
     if (p.node.kind === 'link') assert.equal(inode.readlink(), p.node.target);

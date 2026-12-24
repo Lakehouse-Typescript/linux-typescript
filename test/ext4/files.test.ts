@@ -202,6 +202,9 @@ test('fdatasync does not commit when only data changed', { skip: noTools }, () =
   const disk = makeImage(32 * MB);
   const fs = mount(disk);
   const file = open(fs);
+  const start = fs.transaction;
+  fsync(file, true);
+  assert.equal(fs.transaction, start + 1, 'a new file');
   write(file, 0, pattern(8192, 1));
   fsync(file);
   const before = fs.transaction;

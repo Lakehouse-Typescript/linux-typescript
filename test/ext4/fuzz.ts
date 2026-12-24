@@ -96,6 +96,8 @@ export class Fuzzer {
   log: string[] = [];
   /** What the last step brought to safety. */
   synced: string | 'all' | null = null;
+  /** False when it was only the content: fdatasync(2) can leave out a new name. */
+  syncedName = true;
   private serial = 0;
 
   constructor(disk: BlockDevice, seed: number, options: FuzzOptions) {
@@ -539,9 +541,12 @@ export class Fuzzer {
   private fsync(): void {
     const f = this.anyFile();
     if (!f) return;
-    this.note(f.path);
-    fsync(f.inode, this.random.chance(0.5));
+    const dataOnly = this.random.chance(0.5);
+    this.note(dataOnly ? `data of ${f.path}` : f.path);
+    const before = this.fs.transaction;
+    fsync(f.inode, dataOnly);
     if (f.node.links > 0) this.synced = f.path;
+    this.syncedName = !dataOnly || this.fs.transaction > before;
   }
   private sync(): void {
     this.fs.sync();

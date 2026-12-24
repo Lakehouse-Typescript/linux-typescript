@@ -18,8 +18,9 @@ for (const flavour of seeds ? all : ['default', 'own', '1k', 'ext2', 'inline']) 
   });
 }
 
-for (const flavour of seeds ? all : ['default', 'orphan-file']) {
-  // Without a journal a crash may break things.
+// Without a journal a crash may break things.
+const journaled = all.filter((f) => !['ext2', 'ext2-4k', 'no-journal'].includes(f));
+for (const flavour of seeds ? journaled : ['default', 'orphan-file']) {
   test(`crashes of ${flavour}`, { skip: noTools }, () => {
     for (let seed = 1; seed <= (seeds || 1); seed++) crashTest(flavour, seed, seeds ? 300 : 60, 0.05);
   });

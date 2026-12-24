@@ -716,6 +716,8 @@ export class Ext4Super extends SuperBlock {
     inode.gid = owner.gid;
     inode.atime = inode.mtime = inode.ctime = inode.btime = this.kernel.realtime();
     inode.touch();
+    // On a real system even fdatasync(2) makes a new file permanent.
+    inode.layoutChangedIn = this.transaction;
     if (isReg(mode) || isDir(mode)) inode.startMap();
     return inode;
   }
