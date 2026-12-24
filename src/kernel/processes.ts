@@ -202,6 +202,8 @@ export class Processes {
 
     const cred = want(CLONE_NEWUSER) ? makeUserNamespace(t) : t.cred;
     this.admit(t, cred.uid);
+    const group = r.cgroup === undefined ? t.cgroup : this.kernel.cgroups.target(t, t.files.get(r.cgroup, true));
+    group.admit();
 
     const thread = want(CLONE_THREAD);
     const undo: (() => void)[] = [];
@@ -262,7 +264,7 @@ export class Processes {
       child.thpDisabled = t.thpDisabled;
       if (!want(CLONE_VM)) child.rseq = { ...t.rseq };
       this.inheritScheduling(t, child);
-      t.cgroup.add(child);
+      group.add(child);
       this.kernel.keys.forked(t, child);
       if (want(CLONE_SYSVSEM)) {
         child.semUndo = t.semUndo ??= new UndoList();

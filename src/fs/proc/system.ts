@@ -151,7 +151,7 @@ export function fillRoot(fs: ProcFs, root: VirtualDir): void {
   file('devices', () =>
     `Character devices:\n${devices.charNames.map(([n, name]) => `${String(n).padStart(3)} ${name}\n`).join('')}\nBlock devices:\n${[...devices.blockNames].map(([n, name]) => `${String(n).padStart(3)} ${name}\n`).join('')}`);
   file('diskstats', () =>
-    [...devices.allDisks()].map(({ dev, device: d }) => `${String(devMajor(dev)).padStart(4)} ${String(devMinor(dev)).padStart(7)} ${d.name} 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0\n`).join(''));
+    [...devices.allDisks()].map((d) => `${String(devMajor(d.dev)).padStart(4)} ${String(devMinor(d.dev)).padStart(7)} ${d.name} ${d.use.blockStat.join(' ')}\n`).join(''));
   file('execdomains', () => '0-0\tLinux           \t[kernel]\n');
   file('filesystems', () => [...filesystems.types.values()].map((f) => `${f.nodev ? 'nodev' : ''}\t${f.name}\n`).join(''));
   file('interrupts', () => '           CPU0       \n');
@@ -172,8 +172,8 @@ export function fillRoot(fs: ProcFs, root: VirtualDir): void {
   empty('modules');
   file('partitions', () =>
     'major minor  #blocks  name\n\n' +
-    [...devices.allDisks()].filter(({ device }) => device.size > 0).map(({ dev, device: d }) =>
-      `${String(devMajor(dev)).padStart(4)} ${String(devMinor(dev)).padStart(8)} ${String(d.size / 1024).padStart(10)} ${d.name}\n`).join(''));
+    [...devices.allDisks()].filter((d) => d.size > 0).map((d) =>
+      `${String(devMajor(d.dev)).padStart(4)} ${String(devMinor(d.dev)).padStart(8)} ${String(d.size / 1024).padStart(10)} ${d.name}\n`).join(''));
   file('softirqs', () => '                    CPU0       \n');
   file('stat', () => stat(kernel));
   file('swaps', () => 'Filename\t\t\t\tType\t\tSize\t\tUsed\t\tPriority\n');

@@ -115,9 +115,11 @@ export class FileSystems implements Keeper {
     if (!d) this.tops.set(sb, (d = new DentryNode('/', null, sb.root)));
     return d;
   }
-  mountOf(sb: SuperBlock, flags: number): MountNode {
+  mountOf(sb: SuperBlock, flags: number, t?: Task): MountNode {
     this.adopt(sb);
-    return new MountNode(sb, this.top(sb), flags);
+    let top = this.top(sb);
+    if (t) for (const name of sb.rootFor(t).split('/')) if (name !== '') top = top.child(name) ?? fail(ENOENT);
+    return new MountNode(sb, top, flags);
   }
 
   /** Make or find the instance that mount(2) asks for. */

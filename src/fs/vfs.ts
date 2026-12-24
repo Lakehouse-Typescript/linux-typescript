@@ -336,6 +336,10 @@ export abstract class SuperBlock {
   findInode(ino: number): Inode | null {
     return null;
   }
+  /** Path of the directory that `task` gets as the top when it mounts this. */
+  rootFor(task: TaskContext): ByteString {
+    return '/';
+  }
   /** Bring everything to stable storage. */
   sync(): void {}
   /** Called now and then, so that written data does not stay in memory only. */

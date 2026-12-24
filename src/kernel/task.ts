@@ -241,6 +241,10 @@ export class Task implements TaskContext, HeapItem, Waiter {
   cred: Cred;
   ns: Namespaces;
   cgroup!: Cgroup;
+  /** What it adds to the load of its group while it is ready to run. */
+  competing: { level: Cgroup; weight: number } | null = null;
+  /** Its group is over a limit, see Cgroup.settle. */
+  burdened = false;
   comm: string;
   /** Ran into a mistake in the kernel. */
   oopsed = false;
@@ -440,9 +444,7 @@ export class Task implements TaskContext, HeapItem, Waiter {
   }
   /** Capability over a file: its owner has to exist in the caller's user namespace. */
   capableOver(cap: number, inode: Inode): boolean {
-    const { userns } = this.cred;
-    if (userns !== this.kernel.initUserns && (userns.uidFromHost(inode.uid) < 0 || userns.gidFromHost(inode.gid) < 0)) return false;
-    return this.cred.capable(cap, userns);
+    return this.cred.capableOver(cap, inode);
   }
   limit(resource: number): number {
     return this.process.limits[resource]!.soft;
@@ -525,7 +527,7 @@ export class Task implements TaskContext, HeapItem, Waiter {
   }
   /** SIGKILL is pending. */
   get dying(): boolean {
-    return this.process.exiting || (this.pending.set & (1n << BigInt(SIGKILL - 1))) !== 0n;
+    return this.process.exiting || ((this.pending.set | this.process.pending.set) & (1n << BigInt(SIGKILL - 1))) !== 0n;
   }
 
   // ---- files

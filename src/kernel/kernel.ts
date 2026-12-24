@@ -327,12 +327,14 @@ export class Kernel implements KernelServices, Machine, CpuHost {
       this.cpu.setPageTable(t.space.root);
     }
     t.enterCpu(this.cpuView);
+    this.phys.payer = t.cgroup.payer;
     try {
       this.advance(t);
     } finally {
       if (t.state === 'runnable') t.usage.involuntary++;
       else t.usage.voluntary++;
       t.leaveCpu();
+      this.phys.payer = 0;
       scheduler.stop(t);
     }
   }
@@ -353,6 +355,7 @@ export class Kernel implements KernelServices, Machine, CpuHost {
       t.usage.stime += spent;
       this.systemTime += spent;
       this.scheduler.charge(t, spent);
+      t.cgroup.spend(spent, false);
       this.mark = now;
     };
     for (;;) {
@@ -380,6 +383,7 @@ export class Kernel implements KernelServices, Machine, CpuHost {
       t.usage.utime += spent;
       this.userTime += spent;
       this.scheduler.charge(t, spent);
+      t.cgroup.spend(spent, true);
       this.mark = now;
       switch (reason) {
         case EXIT_ECALL:

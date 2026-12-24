@@ -13,6 +13,7 @@ import {
   EXDEV,
   fail,
 } from '../kernel/errno.ts';
+import type { Cred } from '../kernel/cred.ts';
 import type { Task } from '../kernel/task.ts';
 import type { ByteString } from '../lib/bytes.ts';
 import { checkAcl } from './acl.ts';
@@ -47,9 +48,10 @@ export const samePlace = (a: Place, b: Place): boolean => a.dentry === b.dentry 
 
 /** Do the file's mode bits, ACL or the caller's capabilities allow `mask`? */
 export function permitted(task: Task, inode: Inode, mask: number): boolean {
-  const own = inode.permission(task, mask);
-  if (own !== null) return own;
-  const { cred } = task;
+  return inode.permission(task, mask) ?? permittedFor(task.cred, inode, mask);
+}
+/** The same for credentials that may differ from those of the running thread. */
+export function permittedFor(cred: Cred, inode: Inode, mask: number): boolean {
   const { mode } = inode;
   let bits: number;
   if (cred.fsuid === inode.uid) {
@@ -61,12 +63,12 @@ export function permitted(task: Task, inode: Inode, mask: number): boolean {
   }
   if ((bits & mask) === mask) return true;
   if (isDir(mode)) {
-    if (!(mask & MAY_WRITE) && task.capableOver(CAP_DAC_READ_SEARCH, inode)) return true;
-    return task.capableOver(CAP_DAC_OVERRIDE, inode);
+    if (!(mask & MAY_WRITE) && cred.capableOver(CAP_DAC_READ_SEARCH, inode)) return true;
+    return cred.capableOver(CAP_DAC_OVERRIDE, inode);
   }
-  if (mask === MAY_READ && task.capableOver(CAP_DAC_READ_SEARCH, inode)) return true;
+  if (mask === MAY_READ && cred.capableOver(CAP_DAC_READ_SEARCH, inode)) return true;
   // Root still needs one execute bit to run a file.
-  if (!(mask & MAY_EXEC) || (mode & 0o111) !== 0) return task.capableOver(CAP_DAC_OVERRIDE, inode);
+  if (!(mask & MAY_EXEC) || (mode & 0o111) !== 0) return cred.capableOver(CAP_DAC_OVERRIDE, inode);
   return false;
 }
 

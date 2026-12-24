@@ -169,6 +169,11 @@ export class Signals {
     return true;
   }
 
+  /** For the kernel's own reasons, nothing can prevent it. */
+  killNow(p: Process): void {
+    this.sendToProcess(p, { signo: SIGKILL, code: SI_KERNEL }, true);
+  }
+
   sendToGroup(members: Iterable<Process>, info: SigInfo): void {
     for (const p of [...members]) this.sendToProcess(p, { ...info });
   }
@@ -178,6 +183,7 @@ export class Signals {
     if (kill) {
       t.process.continueQueue.wakeAll();
       t.tracing?.release();
+      if (t.cgroup.parked.delete(t)) this.kernel.scheduler.unpark(t);
     }
     t.wake('signal');
     if (t === this.kernel.scheduler.current) this.kernel.interruptUser();
@@ -216,7 +222,7 @@ export class Signals {
   work(t: Task): Maybe<void> {
     t.attention = false;
     const p = t.process;
-    if (!t.interrupted && !p.stopped && p.stopReported && !p.exiting && !t.killedByExec && !t.tracing?.wantsStop) {
+    if (!t.interrupted && !t.burdened && !p.stopped && p.stopReported && !p.exiting && !t.killedByExec && !t.tracing?.wantsStop) {
       return this.finishCall(t);
     }
     return this.slowWork(t);
@@ -227,6 +233,11 @@ export class Signals {
     for (;;) {
       if (t.killedByExec && !p.exiting) return yield* this.kernel.processes.exitThread(t, 0);
       if (p.exiting) return yield* this.kernel.processes.exitThread(t, p.exitStatus);
+      if (t.burdened) {
+        t.burdened = false;
+        yield* t.cgroup.settle(t);
+        continue;
+      }
       if (t.tracing?.wantsStop) {
         yield* t.tracing.requestedStop(t);
         continue;

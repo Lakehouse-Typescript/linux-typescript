@@ -16,6 +16,11 @@ export class PhysMem {
   readonly frames: number;
   /** How many users each frame has. 0 means free. */
   readonly uses: Int32Array;
+  /** The control group that pays for each frame, 0 for none. */
+  readonly payers: Uint32Array;
+  /** Who pays for frames that are taken from now on. */
+  payer = 0;
+  onCharge: ((payer: number, frames: number) => void) | null = null;
   private readonly freeList: Uint32Array;
   private freeCount = 0;
   /** All page caches that hold frames, oldest first. */
@@ -37,6 +42,7 @@ export class PhysMem {
     this.view = new DataView(buffer);
     this.frames = this.u8.length / PAGE_SIZE;
     this.uses = new Int32Array(this.frames);
+    this.payers = new Uint32Array(this.frames);
     this.freeList = new Uint32Array(this.frames);
     // Low frames come out first, which keeps the touched part of the memory small.
     for (let f = this.frames - 1; f >= FIRST_FRAME; f--) this.freeList[this.freeCount++] = f;
@@ -54,6 +60,10 @@ export class PhysMem {
     while (this.freeCount === 0) if (!this.reclaim?.()) fail(ENOMEM);
     const frame = this.freeList[--this.freeCount]!;
     this.uses[frame] = 1;
+    if (this.payer !== 0) {
+      this.payers[frame] = this.payer;
+      this.onCharge!(this.payer, 1);
+    }
     if (zeroed) this.u8.fill(0, frame << PAGE_SHIFT, (frame << PAGE_SHIFT) + PAGE_SIZE);
     return frame;
   }
@@ -67,6 +77,11 @@ export class PhysMem {
     if (n > 0) return;
     if (n < 0) throw new Error(`frame ${frame} released twice`);
     this.onFree?.(frame);
+    const payer = this.payers[frame]!;
+    if (payer !== 0) {
+      this.payers[frame] = 0;
+      this.onCharge!(payer, -1);
+    }
     this.freeList[this.freeCount++] = frame;
   }
 

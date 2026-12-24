@@ -166,7 +166,7 @@ function newMount(t: Task, type: string, source: ByteString, on: Place, flags: n
   checkVisible(t, type);
   const sb = filesystems.open(t, type, source, options, (flags & MS_RDONLY) !== 0);
   if (sb.mounts === 0) sb.syncFlags = flags & SYNC_FLAGS;
-  const tree = filesystems.mountOf(sb, mountFlags(flags));
+  const tree = filesystems.mountOf(sb, mountFlags(flags), t);
   if (isMountPoint(on) && on.mount.sb === sb && on.mount.root === tree.root) {
     removeTree(tree);
     fail(EBUSY);
@@ -554,7 +554,7 @@ export const mountCalls: Table = {
     const sb = c.made ?? fail(EINVAL);
     if (c.spent) fail(EBUSY);
     c.spent = true;
-    return install(t, new DetachedFile(t, t.kernel.filesystems.mountOf(sb, mode), 0), (flags & 1) !== 0);
+    return install(t, new DetachedFile(t, t.kernel.filesystems.mountOf(sb, mode, t), 0), (flags & 1) !== 0);
   },
   mount_setattr: (t, dirfd, path, flags, attr, size) => setAttributes(t, dirfd | 0, path, flags | 0, attr, size),
 };

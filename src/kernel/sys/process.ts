@@ -57,7 +57,6 @@ function* clone(t: Task, r: CloneRequest): Blocking<number> {
     if (tracing.seized) own.stopAtStart(child);
     else kernel.signals.sendToTask(child, { signo: SIGSTOP, code: SI_USER }, true);
   }
-  if (r.cgroup !== undefined) kernel.cgroups.moveInto(t, child, t.files.get(r.cgroup, true));
   const p = child.process;
   kernel.processes.launch(child);
   if (event !== 0 && t.tracing) yield* t.tracing.event(t, event, child.pidRef.in(t.tracing.tracer.pidRef.ns));

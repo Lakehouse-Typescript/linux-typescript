@@ -18,6 +18,7 @@ import { openSlave, Pty, PtyMaster, DevPts, DevPtsType } from '../tty/pty.ts';
 import type { Terminal } from '../tty/terminal.ts';
 import { TerminalFile } from '../tty/terminal.ts';
 import { HiddenFs, HiddenInode } from './anon.ts';
+import { DiskUse } from '../kernel/cgroup.ts';
 import type { BlockDevice } from './block.ts';
 import type { DentryNode } from './dentry.ts';
 import type { MountNode } from './mount.ts';
@@ -350,10 +351,56 @@ export class LoopDisk implements BlockDevice {
   }
 }
 
-interface Disk {
-  dev: number;
-  device: BlockDevice;
-  content: BlockInode;
+/** A disk that has a number. What goes in and out is counted, also for the control group that asked for it. */
+export class Disk implements BlockDevice {
+  readonly dev: number;
+  readonly inner: BlockDevice;
+  readonly content: BlockInode;
+  readonly use = new DiskUse();
+  readonly discard?: (offset: number, length: number) => void;
+  private readonly kernel: Kernel;
+
+  constructor(kernel: Kernel, fs: HiddenFs, dev: number, inner: BlockDevice) {
+    this.kernel = kernel;
+    this.dev = dev;
+    this.inner = inner;
+    this.content = new BlockInode(fs, kernel, this);
+    this.content.pin();
+    if (inner.discard) {
+      this.discard = (offset, length) => {
+        this.count('d', length);
+        inner.discard!(offset, length);
+      };
+    }
+  }
+  get name(): string {
+    return this.inner.name;
+  }
+  get size(): number {
+    return this.inner.size;
+  }
+  get sectorSize(): number {
+    return this.inner.sectorSize;
+  }
+  get readOnly(): boolean {
+    return this.inner.readOnly;
+  }
+  private count(kind: 'r' | 'w' | 'd', bytes: number): void {
+    this.use.add(kind, bytes);
+    const { cgroups, scheduler } = this.kernel;
+    (scheduler.current?.cgroup ?? cgroups.root).transfer(this.dev, kind, bytes);
+  }
+  read(offset: number, dst: Uint8Array): void {
+    this.count('r', dst.length);
+    this.inner.read(offset, dst);
+  }
+  write(offset: number, src: Uint8Array): void {
+    this.count('w', src.length);
+    this.inner.write(offset, src);
+  }
+  flush(): void {
+    this.inner.flush();
+  }
 }
 
 class DevTmpFsType implements FileSystemType {
@@ -443,9 +490,7 @@ export class Devices {
     return dir.create(last, mode, { uid: 0, gid: 0 }, rdev) as MemInode;
   }
   addDisk(device: BlockDevice, dev = makeDev(254, 16 * this.lastDisk++)): number {
-    const content = new BlockInode(this.blockFs, this.kernel, device);
-    content.pin();
-    this.disks.set(dev, { dev, device, content });
+    this.disks.set(dev, new Disk(this.kernel, this.blockFs, dev, device));
     this.node(device.name, S_IFBLK | 0o660, dev);
     return dev;
   }
@@ -458,15 +503,15 @@ export class Devices {
 
   // ---- looking around
 
-  blockDevice(dev: number): BlockDevice | undefined {
-    return this.disks.get(dev)?.device;
+  blockDevice(dev: number): Disk | undefined {
+    return this.disks.get(dev);
   }
   numberOf(device: BlockDevice): number {
-    for (const d of this.disks.values()) if (d.device === device) return d.dev;
+    for (const d of this.disks.values()) if (d === device || d.inner === device) return d.dev;
     return 0;
   }
-  *allDisks(): Generator<{ dev: number; device: BlockDevice }> {
-    yield* this.disks.values();
+  allDisks(): Iterable<Disk> {
+    return this.disks.values();
   }
   /** For /proc/devices. */
   get charNames(): [number, string][] {
@@ -483,7 +528,7 @@ export class Devices {
   /** Bring writes that went through a device file to the device, and forget what was read. */
   syncBlockDevice(device: BlockDevice, drop: boolean): void {
     for (const d of this.disks.values()) {
-      if (d.device !== device) continue;
+      if (d !== device && d.inner !== device) continue;
       d.content.pages!.writeOut();
       if (drop) d.content.pages!.drop();
     }
@@ -492,7 +537,7 @@ export class Devices {
     for (const d of this.disks.values()) {
       if (d.content.pages!.dirtyCount > 0) {
         d.content.pages!.writeOut();
-        d.device.flush();
+        d.flush();
       }
     }
   }
@@ -503,7 +548,7 @@ export class Devices {
     const major = devMajor(inode.rdev);
     if ((inode.mode & S_IFMT) === S_IFBLK) {
       const disk = this.disks.get(inode.rdev) ?? fail(ENXIO);
-      if (disk.device.readOnly && (flags & 3) !== 0) fail(EROFS);
+      if (disk.readOnly && (flags & 3) !== 0) fail(EROFS);
       if (disk.content.pages!.dirtyCount === 0) disk.content.pages!.drop();
       return new BlockFile(this, inode, path, flags, disk.content);
     }

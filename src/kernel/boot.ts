@@ -5,6 +5,7 @@ import { Notifier } from '../fs/inotify.ts';
 import { FileOps } from '../fs/ops.ts';
 import { ProcType } from '../fs/proc/index.ts';
 import { Devices } from '../fs/devices.ts';
+import { CgroupFsType } from '../fs/cgroupfs.ts';
 import { FileSystems } from '../fs/registry.ts';
 import { SysFsType } from '../fs/sysfs.ts';
 import { MemFs, TmpFsType } from '../fs/tmpfs.ts';
@@ -69,7 +70,7 @@ export function createKernel(options: BootOptions): Kernel {
   kernel.initUserns = new UserNamespace(null, 0, 0, kernel.newInum());
   kernel.initPidns = new PidNamespace(null, kernel.newInum(), kernel.initUserns);
   kernel.log(5, `Linux version ${RELEASE} ${VERSION}`);
-  kernel.cgroups = new CgroupTree();
+  kernel.cgroups = new CgroupTree(kernel);
   kernel.processes = new Processes(kernel);
   kernel.futexes = new Futexes();
   kernel.vdso = new Vdso();
@@ -79,6 +80,7 @@ export function createKernel(options: BootOptions): Kernel {
   kernel.devices = new Devices(kernel);
   kernel.filesystems.register(new ProcType(kernel));
   kernel.filesystems.register(new SysFsType(kernel));
+  kernel.filesystems.register(new CgroupFsType(kernel));
   kernel.filesystems.adopt(NetStack.of(kernel).sockfs);
   kernel.messageQueues = new MqFsType(kernel);
   kernel.filesystems.register(kernel.messageQueues);

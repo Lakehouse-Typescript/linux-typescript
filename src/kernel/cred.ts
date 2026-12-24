@@ -174,6 +174,13 @@ export class Cred {
     return Object.assign(Object.create(Cred.prototype) as Cred, this, change);
   }
 
+  /** Over a file: its owner has to exist in this user namespace. */
+  capableOver(cap: number, inode: { uid: number; gid: number }): boolean {
+    const { userns } = this;
+    if (userns.parent && (userns.uidFromHost(inode.uid) < 0 || userns.gidFromHost(inode.gid) < 0)) return false;
+    return this.capable(cap, userns);
+  }
+
   /** Whether these credentials hold `cap` over things that belong to `ns`. */
   capable(cap: number, ns: UserNamespace): boolean {
     for (let at: UserNamespace | null = ns; at; at = at.parent) {

@@ -7,14 +7,15 @@ import { decodeText, encodeText } from '../lib/bytes.ts';
 import type { ByteString } from '../lib/bytes.ts';
 import type { NetDevice } from '../net/device.ts';
 import type { NetNamespace } from '../net/namespace.ts';
+import { DELEGATED } from './cgroupfs.ts';
 import { LoopDisk } from './devices.ts';
+import type { Disk } from './devices.ts';
 import { pathString } from './walk.ts';
 import type { Place } from './walk.ts';
 import type { MemInode } from './tmpfs.ts';
 import { devMajor, devMinor, dirType, S_IFCHR, S_IFDIR, S_IFMT } from './vfs.ts';
 import type { DirEmit, FileSystemType, Inode, MountRequest, SuperBlock } from './vfs.ts';
 import { LinkInode, parseNumber, TextInode, VirtualDir, VirtualFs } from './virtual.ts';
-import type { BlockDevice } from './block.ts';
 
 type Value = string | number;
 type Attribute = Value | (() => Value) | [() => Value, (t: Task, text: string) => void];
@@ -104,8 +105,8 @@ export class SysFs extends VirtualFs {
 
   // ---- devices
 
-  private disks(): [string, { dev: number; device: BlockDevice }][] {
-    return [...this.kernel.devices.allDisks()].map((d) => [d.device.name.replace(/\//g, '!'), d]);
+  private disks(): [string, Disk][] {
+    return [...this.kernel.devices.allDisks()].map((d) => [d.name.replace(/\//g, '!'), d]);
   }
   /** Character devices are what /dev has. */
   private *charNodes(): Generator<CharNode> {
@@ -152,20 +153,20 @@ export class SysFs extends VirtualFs {
       sizelimit: () => device.sizeLimit,
     });
   }
-  private diskDir(d: { dev: number; device: BlockDevice }): VirtualDir {
-    const { device, dev } = d;
-    const inside = (): [string, LoopDisk][] => (device instanceof LoopDisk && device.file ? [['loop', device]] : []);
+  private diskDir(d: Disk): VirtualDir {
+    const { dev, inner, use } = d;
+    const inside = (): [string, LoopDisk][] => (inner instanceof LoopDisk && inner.file ? [['loop', inner]] : []);
     const dir = attributes(new ListDir(this, inside, (_n, loop) => this.loopDir(loop)), {
       alignment_offset: 0, capability: 0, dev: devText(dev), discard_alignment: 0, ext_range: 256, hidden: 0,
-      inflight: '       0        0', range: 1, removable: 0, ro: () => Number(device.readOnly), size: () => Math.floor(device.size / 512),
-      stat: '       0        0        0        0        0        0        0        0        0        0        0        0        0        0        0        0        0',
-      uevent: [() => `MAJOR=${devMajor(dev)}\nMINOR=${devMinor(dev)}\nDEVNAME=${device.name}\nDEVTYPE=disk\n`, () => {}],
+      inflight: '       0        0', range: 1, removable: 0, ro: () => Number(d.readOnly), size: () => Math.floor(d.size / 512),
+      stat: () => use.blockStat.map((n) => String(n).padStart(8)).join(' '),
+      uevent: [() => `MAJOR=${devMajor(dev)}\nMINOR=${devMinor(dev)}\nDEVNAME=${d.name}\nDEVTYPE=disk\n`, () => {}],
     });
     attributes(this.sub(dir, 'queue'), {
-      add_random: 0, chunk_sectors: 0, dax: 0, discard_granularity: () => (device.discard ? 4096 : 0), discard_max_bytes: () => (device.discard ? 4294966784 : 0),
-      discard_max_hw_bytes: () => (device.discard ? 4294966784 : 0), discard_zeroes_data: 0, dma_alignment: 511, fua: 0, hw_sector_size: () => device.sectorSize,
-      io_poll: 0, iostats: 1, logical_block_size: () => device.sectorSize, max_hw_sectors_kb: 1280, max_sectors_kb: 1280, max_segment_size: 65536, max_segments: 128,
-      minimum_io_size: () => device.sectorSize, nomerges: 0, nr_requests: 128, nr_zones: 0, optimal_io_size: 0, physical_block_size: () => device.sectorSize,
+      add_random: 0, chunk_sectors: 0, dax: 0, discard_granularity: () => (d.discard ? 4096 : 0), discard_max_bytes: () => (d.discard ? 4294966784 : 0),
+      discard_max_hw_bytes: () => (d.discard ? 4294966784 : 0), discard_zeroes_data: 0, dma_alignment: 511, fua: 0, hw_sector_size: () => d.sectorSize,
+      io_poll: 0, iostats: 1, logical_block_size: () => d.sectorSize, max_hw_sectors_kb: 1280, max_sectors_kb: 1280, max_segment_size: 65536, max_segments: 128,
+      minimum_io_size: () => d.sectorSize, nomerges: 0, nr_requests: 128, nr_zones: 0, optimal_io_size: 0, physical_block_size: () => d.sectorSize,
       read_ahead_kb: 128, rotational: 0, rq_affinity: 1, scheduler: '[none]', stable_writes: 0, write_cache: 'write back', write_same_max_bytes: 0,
       write_zeroes_max_bytes: 0, zoned: 'none',
     });
@@ -220,11 +221,11 @@ export class SysFs extends VirtualFs {
     const virtual = this.sub(root, 'devices', 'virtual');
     const classes = this.sub(root, 'class');
     const numbers = this.sub(root, 'dev');
-    const disks = (): [string, { dev: number; device: BlockDevice }][] => this.disks();
+    const disks = (): [string, Disk][] => this.disks();
     virtual.add('block', new ListDir(this, disks, (_n, d) => this.diskDir(d)));
     root.add('block', new ListDir(this, disks, (name) => this.link(`../devices/virtual/block/${name}`)));
     classes.add('block', new ListDir(this, disks, (name) => this.link(`../../devices/virtual/block/${name}`)));
-    numbers.add('block', new ListDir(this, () => disks().map(([, d]) => [devText(d.dev), d]), (_n, d) => this.link(`../../devices/virtual/block/${d.device.name.replace(/\//g, '!')}`)));
+    numbers.add('block', new ListDir(this, () => disks().map(([, d]) => [devText(d.dev), d]), (_n, d) => this.link(`../../devices/virtual/block/${d.name.replace(/\//g, '!')}`)));
     for (const s of ['mem', 'misc', 'tty']) {
       const some = (): [string, CharNode][] => [...this.charNodes()].filter((c) => c.subsystem === s).map((c) => [c.name, c]);
       virtual.add(s, new ListDir(this, some, (_n, c) => this.charDir(c)));
@@ -263,7 +264,7 @@ export class SysFs extends VirtualFs {
     attributes(this.sub(root, 'kernel'), {
       address_bits: 64, cpu_byteorder: 'little', fscaps: 1, notes: '', profiling: 0, rcu_expedited: 0, rcu_normal: 0, uevent_seqnum: 1,
     });
-    attributes(this.sub(root, 'kernel', 'cgroup'), { delegate: 'cgroup.procs\ncgroup.threads\ncgroup.subtree_control\nmemory.oom.group\nmemory.reclaim', features: 'nsdelegate\nfavordynmods\nmemory_localevents\nmemory_recursiveprot\n' });
+    attributes(this.sub(root, 'kernel', 'cgroup'), { delegate: DELEGATED.join('\n'), features: 'nsdelegate\nfavordynmods\nmemory_localevents\nmemory_recursiveprot\n' });
     attributes(this.sub(root, 'kernel', 'mm', 'transparent_hugepage'), { enabled: 'always madvise [never]', defrag: 'always defer defer+madvise madvise [never]', shmem_enabled: 'always within_size advise [never] deny force', hpage_pmd_size: 2097152 });
     for (const name of ['debug', 'security', 'tracing', 'config']) this.sub(root, 'kernel', name);
   }

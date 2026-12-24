@@ -53,12 +53,40 @@ export class Scheduler {
   }
 
   private weight(t: Task): number {
-    return (t.policy === SCHED_IDLE ? IDLE_WEIGHT : niceWeight(t.nice)) * (t.cgroup?.share ?? 1);
+    return t.policy === SCHED_IDLE ? IDLE_WEIGHT : niceWeight(t.nice);
+  }
+
+  // ---- control groups: each divides its share between those of its members that are ready
+
+  /** Is it ready to run? Then it counts in its group from now on. */
+  count(t: Task): void {
+    const level = t.cgroup.level;
+    if (t.competing || !level.parent || Scheduler.isRealtime(t) || t.policy === SCHED_DEADLINE) return;
+    t.competing = { level, weight: this.weight(t) };
+    level.ready(t.competing.weight, true);
+  }
+  /** The opposite. Returns whether the thread is ready. */
+  uncount(t: Task): boolean {
+    const c = t.competing;
+    t.competing = null;
+    c?.level.ready(c.weight, false);
+    return t.state === 'runnable';
+  }
+  /** The thread's group may run again. */
+  unpark(t: Task): void {
+    if (t.state === 'runnable' && t !== this.current) this.wake(t);
+  }
+  /** Take a thread aside when its group has to stand still. */
+  private setAside(t: Task): boolean {
+    if (!t.cgroup.stops(t)) return false;
+    t.cgroup.parked.add(t);
+    return true;
   }
 
   /** A thread became ready. */
   wake(t: Task): void {
     if (t === this.current) return;
+    this.count(t);
     if (!t.queued && !Scheduler.isRealtime(t) && t.policy !== SCHED_DEADLINE) {
       t.virtualTime = Math.max(t.virtualTime, this.floor - SLEEP_CREDIT);
     }
@@ -100,8 +128,10 @@ export class Scheduler {
   change(t: Task, fn: () => void): void {
     const waiting = t.queued;
     if (waiting) this.dequeue(t);
+    const ready = this.uncount(t);
     fn();
     t.sliceLeft = 0;
+    if (ready) this.count(t);
     if (waiting) this.enqueue(t, false);
     this.preempt = true;
   }
@@ -131,6 +161,12 @@ export class Scheduler {
 
   /** Take the next thread off the queue. */
   pick(): Task | null {
+    for (;;) {
+      const t = this.first();
+      if (!t || !t.cgroup.parent || !this.setAside(t)) return t;
+    }
+  }
+  private first(): Task | null {
     if (this.deadlines.size > 0) {
       let best: Task | null = null;
       for (const t of this.deadlines) if (!best || t.deadline.due < best.deadline.due) best = t;
@@ -164,7 +200,7 @@ export class Scheduler {
       t.sliceLeft -= ns;
       if (t.sliceLeft <= 0 && (this.realtime[t.rtPriority]?.length ?? 0) > 0) this.preempt = true;
     } else {
-      t.virtualTime += (ns * NICE_0) / this.weight(t);
+      t.virtualTime += (ns * NICE_0) / (t.cgroup.parent ? this.weight(t) * t.cgroup.share : this.weight(t));
       t.sliceLeft -= ns;
       if (t.sliceLeft <= 0 && this.contended) this.preempt = true;
     }
@@ -180,7 +216,10 @@ export class Scheduler {
   /** The current thread leaves the CPU. If it is still ready it goes back to the queue. */
   stop(t: Task): void {
     this.current = null;
-    if (t.state !== 'runnable') return;
+    if (t.state !== 'runnable') {
+      this.uncount(t);
+      return;
+    }
     // A preempted FIFO thread stays first in line, one that used up its slice or yielded goes last.
     const toEnd = this.yielded === t || (t.policy === SCHED_RR && t.sliceLeft <= 0);
     if (this.yielded === t) this.yielded = null;

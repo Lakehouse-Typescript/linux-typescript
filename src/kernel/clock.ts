@@ -10,7 +10,7 @@ export interface TimeSource {
   epoch(): number;
 }
 
-class TimerEntry implements Timer, HeapItem {
+export class TimerEntry implements Timer, HeapItem {
   heapIndex = -1;
   readonly deadline: number;
   readonly fn: () => void;

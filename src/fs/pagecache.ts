@@ -125,13 +125,14 @@ export class PageCache {
   }
 
   /** Give back clean pages in [from, to) that nobody maps. Returns how many frames were freed. */
-  shrink(limit: number, from = 0, to = Infinity): number {
+  shrink(limit: number, from = 0, to = Infinity, only?: (frame: number) => boolean): number {
     if (this.permanent) return 0;
     let freed = 0;
     for (const [i, frame] of this.frames) {
       if (freed >= limit) break;
       if (i < from || i >= to) continue;
       if (this.phys.uses[frame] !== 1 || this.dirtyPages.has(i)) continue;
+      if (only && !only(frame)) continue;
       this.remove(i);
       this.phys.put(frame);
       freed++;

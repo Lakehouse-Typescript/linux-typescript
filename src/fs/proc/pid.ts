@@ -700,7 +700,7 @@ const PER_THREAD: Record<string, Maker> = {
     return dir;
   },
   auxv: secret(0o400, (who) => who.space?.auxv ?? ''),
-  cgroup: show(0o444, (who, t) => `0::${who.task.cgroup.path(t.ns.cgroup.root)}\n`),
+  cgroup: show(0o444, (who, t) => `0::${who.task.cgroup.path(t.ns.cgroup.root)}${who.task.cgroup.removed ? ' (deleted)' : ''}\n`),
   clear_refs: text(0o200, (who) => ({
     write: (_t, v) => {
       parseNumber(v, 1, 5);
