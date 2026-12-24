@@ -139,6 +139,9 @@ const STANDARD_MOUNTS: [type: string, target: string, options: string, flags: nu
   ['tmpfs', '/run', 'mode=755', 6],
 ];
 
+/** Names below /dev that every program expects, for example the <(...) of bash. */
+const DEV_LINKS = { fd: '/proc/self/fd', stdin: '/proc/self/fd/0', stdout: '/proc/self/fd/1', stderr: '/proc/self/fd/2', core: '/proc/kcore' };
+
 function mountStandard(t: Task): void {
   const { filesystems } = t.kernel;
   for (const [type, target, options, flags] of STANDARD_MOUNTS) {
@@ -155,6 +158,7 @@ function mountStandard(t: Task): void {
       const at = walk(t, target);
       if (at.dentry === at.mount.root && at.mount !== t.fs.root.mount) continue;
       attachMount(filesystems.mountOf(filesystems.open(t, type, type, options, false), flags | MS_RELATIME), at.mount, at.dentry);
+      if (target === '/dev') for (const [name, to] of Object.entries(DEV_LINKS)) t.kernel.files.symlink(t, to, `/dev/${name}`, {});
     } catch (e) {
       // An image without this directory does not need it.
       if (!(e instanceof Errno)) throw e;
