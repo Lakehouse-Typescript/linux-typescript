@@ -1,5 +1,5 @@
 /** Routing tables and policy rules, for both families. See ip-route(8), ip-rule(8) and rtnetlink(7). */
-import { EACCES, EEXIST, EHOSTUNREACH, EINVAL, ENETUNREACH, ESRCH, fail } from '../kernel/errno.ts';
+import { EACCES, EEXIST, EHOSTUNREACH, EINVAL, ENETUNREACH, ENOENT, fail } from '../kernel/errno.ts';
 import { inNetwork, ipBits, network } from './addr.ts';
 import type { Ip } from './addr.ts';
 import { AF_INET } from './constants.ts';
@@ -90,6 +90,8 @@ export interface RouteQuery {
   protocol: number;
   sport: number;
   dport: number;
+  /** Only routes of at least this scope, for checking next hops. */
+  minScope: number;
 }
 
 export const FR_ACT_TO_TBL = 1;
@@ -197,7 +199,7 @@ export class Fib {
   readonly tables = new Map<number, Table>();
   rules: Rule[];
   /** Nobody touched the rules, so the three standard tables can be tried directly. */
-  private plain = true;
+  plain = true;
   private readonly now: () => number;
 
   constructor(family: number, now: () => number) {
@@ -233,6 +235,7 @@ export class Fib {
   }
 
   private usable(r: Route, q: RouteQuery): boolean {
+    if (r.scope < q.minScope) return false;
     if (r.tos !== 0 && r.tos !== (q.tos & 0x1c)) return false;
     if (r.src !== null && (q.src === null || !inNetwork(q.src, r.src, r.srcPrefix))) return false;
     if (r.expires !== 0 && r.expires <= this.now()) return false;
@@ -325,8 +328,9 @@ export class Fib {
       if (how.replace) {
         const old = peers[0]!;
         if (twin && twin !== old) fail(EEXIST);
+        // The new one takes the place of the old one among its equals.
+        t.insert(r, t.same(r.dst, r.prefix).indexOf(old));
         t.remove(old);
-        t.insert(r);
         return old;
       }
       if (twin) fail(EEXIST);
@@ -342,7 +346,7 @@ export class Fib {
     }
     if (!how.create) {
       this.dropEmpty(r.table);
-      fail(ESRCH);
+      fail(ENOENT);
     }
     t.insert(r);
     return null;

@@ -35,7 +35,7 @@ export interface Path {
 }
 
 export function query(dst: Ip, fields: Partial<RouteQuery> = {}): RouteQuery {
-  return { dst, src: null, oif: 0, iif: 0, tos: 0, mark: 0, uid: 0, protocol: 0, sport: 0, dport: 0, ...fields };
+  return { dst, src: null, oif: 0, iif: 0, tos: 0, mark: 0, uid: 0, protocol: 0, sport: 0, dport: 0, minScope: 0, ...fields };
 }
 
 export const PATH_MTU_MIN6 = 1280;
@@ -129,8 +129,8 @@ export class Routes {
     const hop = this.pickHop(r, q);
     if (!hop?.dev) return -ENETUNREACH;
     const src = q.src || r.prefsrc || this.sourceFor(hop.dev, typeof hop.gateway === 'number' ? hop.gateway : dst, r.scope) || 0;
-    const path = this.direct(dst, src, hop.dev, special ? (dst === BROADCAST4 ? RTN_BROADCAST : RTN_MULTICAST) : RTN_UNICAST, r);
-    if (hop.gateway !== null) {
+    const path = this.direct(dst, src, hop.dev, special ? (dst === BROADCAST4 ? RTN_BROADCAST : RTN_MULTICAST) : RTN_UNICAST, special ? null : r);
+    if (hop.gateway !== null && !special) {
       path.gateway = (this.redirects.size > 0 && this.redirects.get(dst)) || hop.gateway;
       path.hop = path.gateway;
     }

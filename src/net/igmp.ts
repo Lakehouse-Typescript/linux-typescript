@@ -1,8 +1,8 @@
 /** Telling multicast routers which groups we want: IGMPv3, RFC 3376, and answers to older queries. */
-import { isMulticast4, readIp4, writeIp } from './addr.ts';
+import { isMulticast4, multicastMac, readIp4, writeIp } from './addr.ts';
 import type { Ip, Ip4 } from './addr.ts';
 import { checksum, get16, put16 } from './checksum.ts';
-import { IFF_LOOPBACK, IPPROTO_IGMP } from './constants.ts';
+import { ARPHRD_ETHER, IFF_LOOPBACK, IPPROTO_IGMP } from './constants.ts';
 import type { NetDevice } from './device.ts';
 import { RT_SCOPE_LINK, RTN_MULTICAST } from './fib.ts';
 import type { NetNamespace } from './namespace.ts';
@@ -34,7 +34,9 @@ export class Igmp {
   join(dev: NetDevice, group: Ip): void {
     const n = dev.groups.get(group) ?? 0;
     dev.groups.set(group, n + 1);
-    if (n === 0 && typeof group === 'number') this.changed(dev, group, true);
+    if (n > 0) return;
+    if (dev.type === ARPHRD_ETHER) dev.joinMac(multicastMac(group));
+    if (typeof group === 'number') this.changed(dev, group, true);
   }
   leave(dev: NetDevice, group: Ip): void {
     const n = dev.groups.get(group) ?? 0;
@@ -42,7 +44,9 @@ export class Igmp {
       dev.groups.set(group, n - 1);
       return;
     }
-    if (dev.groups.delete(group) && typeof group === 'number') this.changed(dev, group, false);
+    if (!dev.groups.delete(group)) return;
+    if (dev.type === ARPHRD_ETHER) dev.leaveMac(multicastMac(group));
+    if (typeof group === 'number') this.changed(dev, group, false);
   }
 
   private changed(dev: NetDevice, group: Ip4, joined: boolean): void {

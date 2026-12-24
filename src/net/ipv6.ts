@@ -58,6 +58,10 @@ export class Ipv6 {
     this.ns.ip4.igmp.join(dev, ALL_NODES);
     this.ns.ip4.igmp.join(dev, ALL_NODES_HOST);
   }
+  leaveAllNodes(dev: NetDevice): void {
+    this.ns.ip4.igmp.leave(dev, ALL_NODES);
+    this.ns.ip4.igmp.leave(dev, ALL_NODES_HOST);
+  }
   probeDuplicate(dev: NetDevice, ip: Ip6): void {
     this.discovery.probe(dev, ip);
   }

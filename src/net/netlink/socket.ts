@@ -87,6 +87,8 @@ export interface Protocol {
   readonly open: boolean;
   /** Whether programs without privileges may send to other programs. */
   readonly chat: boolean;
+  /** The kernel does not listen, so that sending to it fails. */
+  readonly deaf?: boolean;
   /** One datagram of a program. */
   request(r: Request): Answer;
   /** Takes whole datagrams instead, for protocols with batches. */
@@ -123,6 +125,7 @@ export class NetlinkSocket extends Socket {
   private wantGroup = false;
   private broadcastError = false;
   noOverrunError = false;
+  /** Hears about devices in all namespaces that have a number here. */
   allNamespaces = false;
   private capAck = false;
   extendedAck = false;
@@ -156,6 +159,10 @@ export class NetlinkSocket extends Socket {
     this.bound = true;
     this.hub.add(this);
   }
+  private regrouped(): void {
+    this.hub.regroup(this);
+    this.kind.membership?.(this.ns);
+  }
   private mayListen(task: TaskContext): boolean {
     return this.kind.open || task.capable(CAP_NET_ADMIN, this.ns.owner);
   }
@@ -176,7 +183,7 @@ export class NetlinkSocket extends Socket {
       if (groups & (1 << (g - 1))) this.groups.add(g);
       else this.groups.delete(g);
     }
-    this.kind.membership?.(this.ns);
+    this.regrouped();
   }
   override connect(task: TaskContext, address: Uint8Array): number {
     if (address.length < 2) fail(EINVAL);
@@ -216,15 +223,17 @@ export class NetlinkSocket extends Socket {
     if (m.data.left > this.sendBuffer - 32) return -EMSGSIZE;
     const data = m.data.takeAll();
     // A group is a bit mask here, and only the lowest one counts.
-    if (to.groups) this.hub.publish(this.protocol, 32 - Math.clz32(to.groups & -to.groups), data, this.port, this);
+    const group = to.groups === 0 ? 0 : 32 - Math.clz32(to.groups & -to.groups);
+    if (group !== 0) this.hub.publish(this.protocol, group, data, this.port, (s) => s === this || (to.port !== 0 && s.port === to.port));
     if (to.port === 0) {
-      if (this.kind.groups === 32 && this.kind.chat && !this.kind.batch && this.protocol === NETLINK_USERSOCK) return to.groups ? -ECONNREFUSED : -ECONNREFUSED;
+      if (this.kind.deaf) return -ECONNREFUSED;
       this.toKernel(task, data);
       return data.length;
     }
     const other = this.hub.find(this.protocol, to.port);
-    if (!other) return -ECONNREFUSED;
-    if (!other.hear(data, this.port, 0)) return -EAGAIN;
+    // A connected socket hears nobody but its peer.
+    if (!other || (other.peer !== null && other.peer.port !== this.port)) return -ECONNREFUSED;
+    if (!other.hear(data, this.port, group)) return -EAGAIN;
     return data.length;
   }
 
@@ -287,10 +296,14 @@ export class NetlinkSocket extends Socket {
     } else w.raw(message).align();
     if (this.extendedAck && e !== null && (e.text !== '' || e.offset >= 0)) {
       flags |= NLM_F_ACK_TLVS;
-      if (e.text !== '') w.text(NLMSGERR_ATTR_MSG, e.text);
-      if (e.offset >= 0) w.u32(NLMSGERR_ATTR_OFFS, e.offset);
+      this.explain(w, e.text, e.offset);
     }
     this.reply(encode({ type: NLMSG_ERROR, flags, body: w.finish() }, seq, this.port));
+  }
+
+  private explain(w: Writer, text: string, offset: number): void {
+    if (text !== '') w.text(NLMSGERR_ATTR_MSG, text);
+    if (offset >= 0) w.u32(NLMSGERR_ATTR_OFFS, offset);
   }
 
   /** Put the next part of a dump into the queue once the last one was read. */
@@ -314,12 +327,20 @@ export class NetlinkSocket extends Socket {
         }
         w.raw(next).align();
       }
+      if (w.length > 0) {
+        // The end comes separately, so that a dump is under way until the program has seen all of it.
+        this.reply(w.finish());
+        return;
+      }
       this.dump = null;
-      if (w.length > 0) this.reply(w.finish());
-      this.reply(encode({ type: NLMSG_DONE, flags: dump.flags & ~NLM_F_DUMP_FILTERED, body: new Uint8Array(4) }, dump.seq, this.port));
+      this.reply(encode({ type: NLMSG_DONE, flags: dump.flags, body: new Uint8Array(4) }, dump.seq, this.port));
     } catch (e) {
       this.dump = null;
-      this.reply(encode({ type: NLMSG_DONE, flags: NLM_F_MULTI, body: new Writer().w(-asRefusal(e).errno).finish() }, dump.seq, this.port));
+      const { errno, text, offset } = asRefusal(e);
+      const last = new Writer().w(-errno);
+      const explained = this.extendedAck && (text !== '' || offset >= 0);
+      if (explained) this.explain(last, text, offset);
+      this.reply(encode({ type: NLMSG_DONE, flags: dump.flags | (explained ? NLM_F_ACK_TLVS : 0), body: last.finish() }, dump.seq, this.port));
     }
   }
 
@@ -367,7 +388,7 @@ export class NetlinkSocket extends Socket {
       if (v < 1 || v > this.kind.groups) fail(EINVAL);
       if (name === NETLINK_ADD_MEMBERSHIP) this.groups.add(v);
       else this.groups.delete(v);
-      this.kind.membership?.(this.ns);
+      this.regrouped();
       return;
     }
     if (!this.option(name, v !== 0)) fail(ENOPROTOOPT);
@@ -401,11 +422,9 @@ export class NetlinkSocket extends Socket {
     this.inbox.clear();
     this.groups.clear();
     this.hub.remove(this);
-    this.kind.membership?.(this.ns);
+    this.regrouped();
   }
 }
-
-const NETLINK_USERSOCK = 2;
 
 export function asRefusal(e: unknown): Refusal {
   if (e instanceof Refusal) return e;
@@ -421,6 +440,7 @@ function netlinkName(port: number, groups: number): Uint8Array {
 export class NetlinkHub {
   private readonly ns: NetNamespace;
   private readonly sockets = new Map<number, Map<number, NetlinkSocket>>();
+  private readonly members = new Set<NetlinkSocket>();
 
   constructor(ns: NetNamespace) {
     this.ns = ns;
@@ -439,18 +459,28 @@ export class NetlinkHub {
   remove(s: NetlinkSocket): void {
     if (s.bound) this.sockets.get(s.protocol)?.delete(s.port);
   }
+  /** Called after a socket joined or left groups. Members need no address. */
+  regroup(s: NetlinkSocket): void {
+    if (s.groups.size > 0) this.members.add(s);
+    else this.members.delete(s);
+  }
   listening(protocol: number, group: number): boolean {
-    for (const s of this.sockets.get(protocol)?.values() ?? []) if (s.groups.has(group)) return true;
+    for (const s of this.members) if (s.protocol === protocol && s.groups.has(group)) return true;
     return false;
   }
   /** Send to everybody who joined a group. */
-  publish(protocol: number, group: number, data: Uint8Array, from = 0, except: NetlinkSocket | null = null): number {
+  publish(protocol: number, group: number, data: Uint8Array, from = 0, except: ((s: NetlinkSocket) => boolean) | null = null): number {
     let reached = 0;
-    for (const s of [...(this.sockets.get(protocol)?.values() ?? [])]) {
-      if (s === except || !s.groups.has(group)) continue;
+    for (const s of [...this.members]) {
+      if (s.protocol !== protocol || !s.groups.has(group) || except?.(s)) continue;
       if (s.hear(data, from, group)) reached++;
     }
     return reached;
+  }
+  /** The request that is being worked on. Notifications name its sender and number. */
+  cause: Request | null = null;
+  publishReply(protocol: number, group: number, r: Reply): void {
+    this.publish(protocol, group, encode(r, this.cause?.seq ?? 0, this.cause?.sock.port ?? 0));
   }
   /** /proc/net/netlink */
   table(): string {

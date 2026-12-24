@@ -1,4 +1,5 @@
 /** Devices that share the hardware of another one: macvlan and ipvlan, see ip-link(8). */
+import { Bridge } from './bridge.ts';
 import { EBUSY, EINVAL, fail } from '../kernel/errno.ts';
 import { fromBytes } from '../lib/bytes.ts';
 import { readIp4, readIp6 } from './addr.ts';
@@ -22,6 +23,7 @@ export const IPVLAN_L3S = 2;
 /** What both kinds have in common. */
 abstract class Tenant extends NetDevice {
   readonly lower: NetDevice;
+  private listening = false;
 
   constructor(ns: NetNamespace, name: string, lower: NetDevice) {
     super(ns, name);
@@ -30,11 +32,15 @@ abstract class Tenant extends NetDevice {
     this.lower = lower;
     this.mtu = lower.mtu;
   }
-  /** Called once nothing can go wrong any more. */
-  attach(): void {
+  override attach(): void {
     this.lower.uppers.add(this);
     this.lower.intercept = (p) => this.arrived(p);
-    this.lower.promiscuous(1);
+  }
+  override upChanged(): void {
+    // Other devices could sort out by address what comes in, a bridge has to hand over everything.
+    if (!(this.lower instanceof Bridge) || this.up === this.listening) return;
+    this.listening = this.up;
+    this.lower.promiscuous(this.up ? 1 : -1);
   }
   override get carrier(): boolean {
     return this.lower.running;
@@ -52,7 +58,6 @@ abstract class Tenant extends NetDevice {
   override removed(): void {
     const { lower } = this;
     if (!lower.uppers.delete(this)) return;
-    lower.promiscuous(-1);
     if (![...lower.uppers].some((u) => u instanceof Tenant)) lower.intercept = null;
   }
   protected siblings(): Tenant[] {

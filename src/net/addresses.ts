@@ -4,12 +4,12 @@
  */
 import { EADDRNOTAVAIL, EEXIST, EINVAL, fail } from '../kernel/errno.ts';
 import {
-  ANY6, BROADCAST4, inNetwork, ipBits, isLinkLocal6, isMulticast, linkLocalFor, LOOPBACK4, LOOPBACK6, network,
+  ANY6, BROADCAST4, inNetwork, ipBits, isLinkLocal6, isMulticast, linkLocalFor, LOOPBACK4, LOOPBACK6, multicastMac, network,
 } from './addr.ts';
 import type { Ip, Ip4, Ip6 } from './addr.ts';
 import { ARPHRD_ETHER, IFF_LOOPBACK, IFF_NOARP } from './constants.ts';
 import {
-  IFA_F_DADFAILED, IFA_F_NODAD, IFA_F_NOPREFIXROUTE, IFA_F_OPTIMISTIC, IFA_F_PERMANENT, IFA_F_SECONDARY, IFA_F_TENTATIVE, Loopback,
+  IFA_F_DADFAILED, IFA_F_DEPRECATED, IFA_F_NODAD, IFA_F_NOPREFIXROUTE, IFA_F_OPTIMISTIC, IFA_F_PERMANENT, IFA_F_SECONDARY, IFA_F_TENTATIVE, Loopback,
 } from './device.ts';
 import type { Address, NetDevice } from './device.ts';
 import {
@@ -23,6 +23,7 @@ import { broadcastOf } from './routing.ts';
 // Origins of automatic addresses, IFAPROT_*.
 const FROM_LOOPBACK = 1;
 const FROM_LINK = 3;
+const ALL_HOSTS = 0xe0000001;
 
 export function makeAddress(ns: NetNamespace, ip: Ip, prefix: number, fields: Partial<Address> = {}): Address {
   const now = ns.kernel.now();
@@ -34,9 +35,22 @@ export function makeAddress(ns: NetNamespace, ip: Ip, prefix: number, fields: Pa
 
 export class Addresses {
   private readonly ns: NetNamespace;
+  /** Addresses whose solicited-node group was joined, and devices that joined the groups of all nodes. */
+  private readonly solicited = new WeakSet<Address>();
+  private readonly allNodes = new WeakSet<NetDevice>();
+  private readonly allHosts = new WeakSet<NetDevice>();
 
   constructor(ns: NetNamespace) {
     this.ns = ns;
+  }
+
+  private joinSolicited(dev: NetDevice, a: Address): void {
+    if (dev.flags & (IFF_LOOPBACK | IFF_NOARP) || this.solicited.has(a)) return;
+    this.solicited.add(a);
+    this.ns.ip6.joinSolicited(dev, a.ip as Ip6);
+  }
+  private leaveSolicited(dev: NetDevice, a: Address): void {
+    if (this.solicited.delete(a)) this.ns.ip6.leaveSolicited(dev, a.ip as Ip6);
   }
 
   private install(r: Route): void {
@@ -62,6 +76,8 @@ export class Addresses {
 
   add4(dev: NetDevice, a: Address): void {
     const ip = a.ip as Ip4;
+    // Accepted, but without any effect.
+    if (ip === 0) return;
     const list = dev.addresses4;
     a.label ||= dev.name;
     const twin = list.find((o) => o.prefix === a.prefix && inNetwork(a.peer, o.peer, o.prefix) && !(o.flags & IFA_F_SECONDARY));
@@ -75,8 +91,8 @@ export class Addresses {
       if (at < 0) at = list.length;
     }
     list.splice(at, 0, a);
-    this.route4(dev, a);
     this.ns.announcer?.address(dev, a, false);
+    this.route4(dev, a);
     this.expire(dev, a);
   }
 
@@ -145,7 +161,7 @@ export class Addresses {
       a.flags |= IFA_F_TENTATIVE;
     }
     this.route6(dev, a);
-    if (dev.up) this.ns.ip6.joinSolicited(dev, ip);
+    if (dev.up) this.joinSolicited(dev, a);
     if (dev.running) this.detectDuplicate(dev, a);
     this.ns.announcer?.address(dev, a, false);
     this.expire(dev, a);
@@ -202,7 +218,7 @@ export class Addresses {
   remove6(dev: NetDevice, a: Address): void {
     const list = dev.addresses6;
     list.splice(list.indexOf(a), 1);
-    if (dev.up) this.ns.ip6.leaveSolicited(dev, a.ip as Ip6);
+    this.leaveSolicited(dev, a);
     const shared = list.some((o) => o.prefix === a.prefix && inNetwork(o.ip, a.ip, a.prefix) && !(o.flags & IFA_F_NOPREFIXROUTE));
     this.uninstall((r) => {
       if (r.hops[0]?.dev !== dev || r.protocol !== 2) return r.prefsrc === a.ip;
@@ -220,13 +236,20 @@ export class Addresses {
     else this.remove6(dev, a);
   }
 
-  /** Addresses with a lifetime go away by themselves. */
+  /** Addresses with a lifetime are used less and less, and then go away by themselves. */
   expire(dev: NetDevice, a: Address): void {
-    if (a.validUntil === Infinity) return;
-    this.ns.kernel.addTimer(a.validUntil, () => {
-      if (dev.dead || !(dev.addresses4.includes(a) || dev.addresses6.includes(a))) return;
-      if (a.validUntil > this.ns.kernel.now()) this.expire(dev, a);
-      else this.remove(dev, a);
+    const { kernel } = this.ns;
+    const soon = kernel.now() >= a.preferredUntil ? a.validUntil : Math.min(a.preferredUntil, a.validUntil);
+    if (soon === Infinity) return;
+    kernel.addTimer(soon, () => {
+      if (dev.dead || dev.ns !== this.ns || !(dev.addresses4.includes(a) || dev.addresses6.includes(a))) return;
+      const now = kernel.now();
+      if (a.validUntil <= now) return this.remove(dev, a);
+      if (a.preferredUntil <= now && !(a.flags & IFA_F_DEPRECATED)) {
+        a.flags |= IFA_F_DEPRECATED;
+        this.ns.announcer?.address(dev, a, false);
+      }
+      this.expire(dev, a);
     });
   }
 
@@ -238,16 +261,23 @@ export class Addresses {
       }
     }
     for (const a of dev.addresses4) this.route4(dev, a);
+    if (dev.type === ARPHRD_ETHER && !this.allHosts.has(dev)) {
+      this.allHosts.add(dev);
+      dev.joinMac(multicastMac(ALL_HOSTS));
+    }
     if (!this.enabled6(dev)) return;
+    if (!this.allNodes.has(dev)) {
+      this.allNodes.add(dev);
+      this.ns.ip6.joinAllNodes(dev);
+    }
     if (dev instanceof Loopback) {
       if (!dev.address6(LOOPBACK6)) this.add6(dev, makeAddress(this.ns, LOOPBACK6, 128, { origin: FROM_LOOPBACK }));
       return;
     }
     this.install(makeRoute(`\xff${ANY6.slice(1)}`, 8, RT_TABLE_LOCAL, RTN_MULTICAST, { priority: 256, hops: [hopTo(dev)] }));
-    this.ns.ip6.joinAllNodes(dev);
     for (const a of dev.addresses6) {
       this.route6(dev, a);
-      this.ns.ip6.joinSolicited(dev, a.ip as Ip6);
+      this.joinSolicited(dev, a);
     }
     if (dev.running) this.linkReady(dev);
   }
@@ -267,7 +297,10 @@ export class Addresses {
     if (!(this.ns.sysctl.all6.keep_addr_on_down || dev.conf6.keep_addr_on_down)) {
       for (const a of dev.addresses6.slice()) this.remove6(dev, a);
     }
-    dev.groups.clear();
+    // Groups that sockets joined stay.
+    for (const a of dev.addresses6) this.leaveSolicited(dev, a);
+    if (this.allNodes.delete(dev)) this.ns.ip6.leaveAllNodes(dev);
+    if (this.allHosts.delete(dev)) dev.leaveMac(multicastMac(ALL_HOSTS));
     this.dropRoutes(dev, false);
   }
   /** The device leaves this namespace. */

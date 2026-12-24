@@ -73,6 +73,8 @@ export const OPER_UP = 6;
 export interface Master extends NetDevice {
   addPort(port: NetDevice): void;
   removePort(port: NetDevice): void;
+  /** Address or MTU of a port changed. */
+  portChanged(port: NetDevice): void;
 }
 
 export abstract class NetDevice {
@@ -96,8 +98,19 @@ export abstract class NetDevice {
   master: Master | null = null;
   /** Device below (vlan, macvlan) or the other end (veth), for IFLA_LINK. */
   promiscuity = 0;
+  /** IFF_PROMISC when the administrator asked for it. */
+  wantsPromiscuous = 0;
   allMulti = 0;
   carrierChanges = 0;
+  /** How many of the changes were for the better. */
+  carrierUps = 0;
+  /** More names, which may be longer (`ip link property add altname`). */
+  readonly altNames: string[] = [];
+  /** Queues that were asked for. Only shown, there is one thread anyway. */
+  txQueues = 1;
+  rxQueues = 1;
+  /** IF_LINK_MODE_*. */
+  linkMode = 0;
   readonly stats: DeviceStats = {
     rxPackets: 0, rxBytes: 0, rxErrors: 0, rxDropped: 0, rxMulticast: 0,
     txPackets: 0, txBytes: 0, txErrors: 0, txDropped: 0, collisions: 0,
@@ -126,6 +139,10 @@ export abstract class NetDevice {
   get kind(): string {
     return '';
   }
+  /** Cannot move to another namespace. */
+  get immovable(): boolean {
+    return false;
+  }
   /** Goes away with its namespace. The others return to the first one. */
   get virtual(): boolean {
     return this.kind !== '';
@@ -144,10 +161,9 @@ export abstract class NetDevice {
     return this.running ? OPER_UP : OPER_DOWN;
   }
   get shownFlags(): number {
-    let f = this.flags;
-    if (this.running) f |= IFF_RUNNING | IFF_LOWER_UP;
-    if (this.master) f |= 0;
-    return f;
+    // What sockets and bridges asked for stays hidden.
+    const f = (this.flags & ~IFF_PROMISC) | this.wantsPromiscuous;
+    return this.running ? f | IFF_RUNNING | IFF_LOWER_UP : f;
   }
   /** Interface index that IFLA_LINK reports, and its namespace when it is another one. */
   get link(): { index: number; ns: NetNamespace } | null {
@@ -172,13 +188,19 @@ export abstract class NetDevice {
   /** Put one frame on the wire. `p.off` is where the frame begins. */
   protected abstract transmit(p: Packet): void;
 
+  /** The device is part of its namespace now, so nothing can go wrong with creating it any more. */
+  attach(): void {}
   /** Called when the administrator switches the device on or off. */
   upChanged(): void {}
   /** Something below changed state. */
   carrierChanged(): void {
-    this.carrierChanges++;
+    this.countCarrier();
     this.ns.deviceChanged(this);
     for (const u of this.uppers) u.carrierChanged();
+  }
+  protected countCarrier(): void {
+    this.carrierChanges++;
+    if (this.carrier) this.carrierUps++;
   }
   setAddress(mac: Uint8Array): void {
     this.address = mac;
@@ -265,6 +287,8 @@ export abstract class NetDevice {
     return PACKET_HOST;
   }
 
+  /** More addresses of its own that someone set by hand, `bridge fdb add ... self`. */
+  readonly extraMacs = new Set<ByteString>();
   joinMac(mac: Uint8Array): void {
     const key = fromBytes(mac);
     this.macGroups.set(key, (this.macGroups.get(key) ?? 0) + 1);
@@ -313,6 +337,9 @@ export class Loopback extends NetDevice {
   override get virtual(): boolean {
     return true;
   }
+  override get immovable(): boolean {
+    return true;
+  }
   override get operState(): number {
     return this.running ? OPER_UNKNOWN : OPER_DOWN;
   }
@@ -355,6 +382,8 @@ export class Veth extends NetDevice {
     super(ns, name);
     this.address = randomMac(ns);
     this.addressOrigin = 1;
+    // Born with the cable unplugged.
+    this.carrierChanges = 1;
   }
   static pair(ns: NetNamespace, name: string, peerNs: NetNamespace, peerName: string): [Veth, Veth] {
     const a = new Veth(ns, name);
@@ -382,7 +411,7 @@ export class Veth extends NetDevice {
   override upChanged(): void {
     const { peer } = this;
     if (peer?.up) {
-      this.carrierChanges++;
+      this.countCarrier();
       peer.carrierChanged();
     }
   }
@@ -482,7 +511,9 @@ export class Vlan extends NetDevice {
     this.mtu = lower.mtu;
     this.address = lower.address;
     this.addressOrigin = 2;
-    lower.uppers.add(this);
+  }
+  override attach(): void {
+    this.lower.uppers.add(this);
   }
   override get kind(): string {
     return 'vlan';

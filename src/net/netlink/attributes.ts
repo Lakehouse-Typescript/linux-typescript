@@ -132,20 +132,25 @@ export class Writer {
     return at;
   }
   // Plain fields, for the fixed parts.
+  // The place comes first, because making room can replace the buffer.
   b(v: number): this {
-    this.dv.setUint8(this.room(1), v);
+    const at = this.room(1);
+    this.dv.setUint8(at, v);
     return this;
   }
   h(v: number): this {
-    this.dv.setUint16(this.room(2), v, true);
+    const at = this.room(2);
+    this.dv.setUint16(at, v, true);
     return this;
   }
   w(v: number): this {
-    this.dv.setUint32(this.room(4), v >>> 0, true);
+    const at = this.room(4);
+    this.dv.setUint32(at, v >>> 0, true);
     return this;
   }
   x(v: number | bigint): this {
-    this.dv.setBigUint64(this.room(8), BigInt.asUintN(64, BigInt(v)), true);
+    const at = this.room(8);
+    this.dv.setBigUint64(at, BigInt.asUintN(64, BigInt(v)), true);
     return this;
   }
   raw(b: Uint8Array): this {
@@ -165,31 +170,38 @@ export class Writer {
     return at + 4;
   }
   u8(type: number, v: number): this {
-    this.dv.setUint8(this.head(type, 1), v);
+    const at = this.head(type, 1);
+    this.dv.setUint8(at, v);
     return this;
   }
   u16(type: number, v: number): this {
-    this.dv.setUint16(this.head(type, 2), v, true);
+    const at = this.head(type, 2);
+    this.dv.setUint16(at, v, true);
     return this;
   }
   u32(type: number, v: number): this {
-    this.dv.setUint32(this.head(type, 4), v >>> 0, true);
+    const at = this.head(type, 4);
+    this.dv.setUint32(at, v >>> 0, true);
     return this;
   }
   u64(type: number, v: number | bigint): this {
-    this.dv.setBigUint64(this.head(type, 8), BigInt.asUintN(64, BigInt(v)), true);
+    const at = this.head(type, 8);
+    this.dv.setBigUint64(at, BigInt.asUintN(64, BigInt(v)), true);
     return this;
   }
   be16(type: number, v: number): this {
-    this.dv.setUint16(this.head(type, 2), v, false);
+    const at = this.head(type, 2);
+    this.dv.setUint16(at, v, false);
     return this;
   }
   be32(type: number, v: number): this {
-    this.dv.setUint32(this.head(type, 4), v >>> 0, false);
+    const at = this.head(type, 4);
+    this.dv.setUint32(at, v >>> 0, false);
     return this;
   }
   be64(type: number, v: number | bigint): this {
-    this.dv.setBigUint64(this.head(type, 8), BigInt.asUintN(64, BigInt(v)), false);
+    const at = this.head(type, 8);
+    this.dv.setBigUint64(at, BigInt.asUintN(64, BigInt(v)), false);
     return this;
   }
   bytes(type: number, b: Uint8Array): this {
@@ -203,7 +215,8 @@ export class Writer {
   }
   ip(type: number, ip: Ip): this {
     if (typeof ip === 'string') return this.bytes(type, toBytes(ip));
-    put32(this.buf, this.head(type, 4), ip);
+    const at = this.head(type, 4);
+    put32(this.buf, at, ip);
     return this;
   }
   /** An attribute without a value. */

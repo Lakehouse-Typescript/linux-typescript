@@ -3,6 +3,7 @@ import type { UserNamespace } from '../kernel/cred.ts';
 import { EBUSY, EEXIST, EINVAL, ENODEV, ERANGE, fail } from '../kernel/errno.ts';
 import type { KernelServices } from '../kernel/services.ts';
 import { Addresses } from './addresses.ts';
+import type { Bridge, FdbEntry } from './bridge.ts';
 import type { Ip } from './addr.ts';
 import { NetSettings } from './conf.ts';
 import { AF_INET, AF_INET6, ETH_P_8021Q, ETH_P_ARP, ETH_P_IP, ETH_P_IPV6, IFF_UP, PACKET_MULTICAST } from './constants.ts';
@@ -29,8 +30,14 @@ import type { UnixSocket } from './unix.ts';
 export interface Announcer {
   link(dev: NetDevice, gone: boolean, changed: number): void;
   address(dev: NetDevice, a: Address, gone: boolean): void;
-  route(r: Route, gone: boolean, replaced?: boolean): void;
+  /** What sysctl shows below net/ipv4/conf is under a new name. */
+  settings(dev: NetDevice): void;
+  route(r: Route, gone: boolean, how?: 'add' | 'replace' | 'append'): void;
   neighbour(n: Neighbour, gone: boolean): void;
+  /** A bridge found out where an address is, or forgot it. */
+  learned(b: Bridge, e: FdbEntry, gone: boolean): void;
+  /** A port is about to leave its bridge. */
+  leaving(port: NetDevice): void;
   rule(r: Rule, family: number, gone: boolean): void;
 }
 
@@ -127,7 +134,7 @@ export class NetNamespace {
   // ---- devices
 
   byName(name: string): NetDevice | undefined {
-    for (const d of this.devices.values()) if (d.name === name) return d;
+    for (const d of this.devices.values()) if (d.name === name || d.altNames.includes(name)) return d;
     return undefined;
   }
   /** Turns a template like `veth%d` into a free name, and checks other names. */
@@ -154,6 +161,7 @@ export class NetNamespace {
     dev.ns = this;
     this.devices.set(index, dev);
     this.routes.changed();
+    dev.attach();
     this.announcer?.link(dev, false, 0xffffffff);
     return dev;
   }
@@ -196,8 +204,14 @@ export class NetNamespace {
   rename(dev: NetDevice, name: string): void {
     if (name === dev.name) return;
     dev.name = this.pickName(name);
-    for (const a of dev.addresses4) if (a.label.split(':')[0] !== name) a.label = name + (a.label.includes(':') ? a.label.slice(a.label.indexOf(':')) : '');
     this.announcer?.link(dev, false, 0);
+    // Labels follow the name, and have to differ from each other.
+    dev.addresses4.forEach((a, i) => {
+      const colon = a.label.indexOf(':');
+      a.label = name + (colon >= 0 ? a.label.slice(colon) : i > 0 ? `:${i + 1}` : '');
+      this.announcer?.address(dev, a, false);
+    });
+    this.announcer?.settings(dev);
   }
 
   /** `ip link set up` and `down`. */
@@ -215,6 +229,7 @@ export class NetNamespace {
       dev.upChanged();
     }
     for (const u of dev.uppers) u.carrierChanged();
+    dev.master?.carrierChanged();
     this.routes.changed();
     this.taps.deviceState(dev, up);
     this.announcer?.link(dev, false, IFF_UP);
@@ -224,6 +239,12 @@ export class NetNamespace {
   deviceChanged(dev: NetDevice): void {
     if (dev.up) this.addresses.carrier(dev);
     dev.master?.carrierChanged();
+    this.announcer?.link(dev, false, 0);
+  }
+  /** Somebody set its address, MTU, alias or the like. */
+  deviceEdited(dev: NetDevice): void {
+    dev.master?.portChanged(dev);
+    this.routes.changed();
     this.announcer?.link(dev, false, 0);
   }
   neighbourChanged(n: Neighbour, gone: boolean): void {

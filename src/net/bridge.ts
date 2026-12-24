@@ -7,7 +7,7 @@ import { fromBytes, toBytes } from '../lib/bytes.ts';
 import type { ByteString } from '../lib/bytes.ts';
 import { macKey } from './addr.ts';
 import { put16 } from './checksum.ts';
-import { ARPHRD_ETHER, ETH_P_8021Q, IFF_LOOPBACK, PACKET_HOST } from './constants.ts';
+import { ARPHRD_ETHER, ETH_P_8021Q, IFF_LOOPBACK, IFF_PROMISC, PACKET_HOST } from './constants.ts';
 import { ETH_HEADER, NetDevice, OPER_DOWN, OPER_UP, randomMac } from './device.ts';
 import type { Master } from './device.ts';
 import type { NetNamespace } from './namespace.ts';
@@ -99,6 +99,9 @@ export class Bridge extends NetDevice implements Master {
   override get kind(): string {
     return 'bridge';
   }
+  override get immovable(): boolean {
+    return true;
+  }
   override get carrier(): boolean {
     for (const p of this.ports.values()) if (p.state === PORT_FORWARDING) return true;
     return false;
@@ -127,27 +130,32 @@ export class Bridge extends NetDevice implements Master {
     dev.master = this;
     dev.intercept = (p) => this.arrived(port, p);
     dev.promiscuous(1);
+    dev.allMulti++;
     this.learnFixed(dev.address, port);
     this.adjust();
     const had = this.carrier;
     this.updateState(port);
+    this.ns.announcer?.link(dev, false, IFF_PROMISC);
     if (this.carrier !== had) this.linkChanged();
   }
   removePort(dev: NetDevice): void {
     const port = this.ports.get(dev);
     if (!port) return;
     const had = this.carrier;
+    this.ns.announcer?.leaving(dev);
     this.ports.delete(dev);
     dev.master = null;
     dev.intercept = null;
     dev.promiscuous(-1);
-    for (const [key, e] of this.fdb) if (e.port === port) this.fdb.delete(key);
+    dev.allMulti--;
+    for (const e of [...this.fdb.values()]) if (e.port === port) this.drop(e);
     this.adjust();
+    this.ns.announcer?.link(dev, false, IFF_PROMISC);
     if (this.carrier !== had) this.linkChanged();
   }
   private updateState(port: BridgePort): void {
     port.state = port.dev.running ? PORT_FORWARDING : PORT_DISABLED;
-    if (port.state === PORT_DISABLED) for (const [key, e] of this.fdb) if (e.port === port && !e.fixed && !e.local) this.fdb.delete(key);
+    if (port.state === PORT_DISABLED) this.forgetPort(port);
   }
   /** Called when the state of a port changes. */
   override carrierChanged(): void {
@@ -161,8 +169,8 @@ export class Bridge extends NetDevice implements Master {
   /** The bridge takes the lowest address and the smallest MTU of its ports, unless told otherwise. */
   private adjust(): void {
     const devs = [...this.ports.keys()];
-    if (!this.macChosen && devs.length > 0) {
-      const lowest = devs.map((d) => d.address).sort((a, b) => (fromBytes(a) < fromBytes(b) ? -1 : 1))[0]!;
+    if (!this.macChosen) {
+      const lowest = devs.map((d) => d.address).sort((a, b) => (fromBytes(a) < fromBytes(b) ? -1 : 1))[0] ?? new Uint8Array(6);
       if (fromBytes(lowest) !== fromBytes(this.address)) {
         this.address = lowest;
         this.ns.routes.changed();
@@ -174,13 +182,16 @@ export class Bridge extends NetDevice implements Master {
   portChanged(dev: NetDevice): void {
     const port = this.ports.get(dev);
     if (!port) return;
-    for (const [key, e] of this.fdb) if (e.port === port && e.local) this.fdb.delete(key);
+    for (const e of [...this.fdb.values()]) if (e.port === port && e.local) this.drop(e);
     this.learnFixed(dev.address, port);
     this.adjust();
   }
   override setAddress(mac: Uint8Array): void {
+    const old = this.macChosen ? this.fdb.get(this.key(macKey(this.address), 0)) : undefined;
+    if (old) this.drop(old);
     super.setAddress(mac);
     this.macChosen = true;
+    this.learnFixed(mac, null);
   }
   override setMtu(mtu: number): void {
     super.setMtu(mtu);
@@ -195,26 +206,31 @@ export class Bridge extends NetDevice implements Master {
   private key(mac: ByteString, vlan: number): ByteString {
     return vlan === 0 ? mac : `${mac}${String.fromCharCode(vlan >> 8, vlan & 255)}`;
   }
-  private learnFixed(mac: Uint8Array, port: BridgePort): void {
-    const now = this.ns.kernel.now();
-    this.fdb.set(this.key(macKey(mac), 0), { mac: macKey(mac), vlan: 0, port, local: true, fixed: true, updated: now, used: now });
+  private learnFixed(mac: Uint8Array, port: BridgePort | null): void {
+    this.setEntry(macKey(mac), 0, port, true, true);
   }
   setEntry(mac: ByteString, vlan: number, port: BridgePort | null, local: boolean, fixed: boolean): FdbEntry {
     const now = this.ns.kernel.now();
     const e: FdbEntry = { mac, vlan, port, local, fixed, updated: now, used: now };
     this.fdb.set(this.key(mac, vlan), e);
+    this.ns.announcer?.learned(this, e, false);
     return e;
+  }
+  private drop(e: FdbEntry): void {
+    if (this.fdb.delete(this.key(e.mac, e.vlan))) this.ns.announcer?.learned(this, e, true);
   }
   entry(mac: ByteString, vlan: number): FdbEntry | undefined {
     const e = this.fdb.get(this.key(mac, vlan));
     if (e && !e.fixed && this.ns.kernel.now() - e.updated > this.ageing * 1e9) {
-      this.fdb.delete(this.key(mac, vlan));
+      this.drop(e);
       return undefined;
     }
     return e;
   }
   forgetEntry(mac: ByteString, vlan: number): boolean {
-    return this.fdb.delete(this.key(mac, vlan));
+    const e = this.fdb.get(this.key(mac, vlan));
+    if (e) this.drop(e);
+    return e !== undefined;
   }
   private learn(p: Packet, port: BridgePort, vlan: number): void {
     const mac = macKey(p.buf, p.mac + 6);
@@ -227,7 +243,9 @@ export class Bridge extends NetDevice implements Master {
     }
     if (e.fixed || e.local) return;
     e.updated = now;
+    if (e.port === port) return;
     e.port = port;
+    this.ns.announcer?.learned(this, e, false);
   }
 
   // ---- frames
@@ -349,6 +367,21 @@ export class Bridge extends NetDevice implements Master {
     else if (!e) this.flood(p, null, vlan);
   }
 
+  /** Forget everything that was learned from a port. */
+  forgetPort(port: BridgePort): void {
+    for (const e of [...this.fdb.values()]) if (e.port === port && !e.fixed && !e.local) this.drop(e);
+  }
+  /** New ports start in this VLAN, and those that still use the old one move. */
+  setDefaultPvid(id: number): void {
+    if (id === this.defaultPvid) return;
+    if (id > 4094) fail(EINVAL);
+    const old = this.defaultPvid;
+    this.defaultPvid = id;
+    for (const vlans of [this.vlans, ...[...this.ports.values()].map((p) => p.vlans)]) {
+      if (old !== 0 && vlans.get(old)?.pvid) vlans.delete(old);
+      if (id !== 0) this.setVlan(vlans, id, true, true);
+    }
+  }
   setVlan(vlans: Map<number, VlanEntry>, id: number, pvid: boolean, untagged: boolean): void {
     if (id < 1 || id > 4094) fail(EINVAL);
     if (pvid) for (const e of vlans.values()) e.pvid = false;
