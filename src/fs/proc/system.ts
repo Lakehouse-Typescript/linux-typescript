@@ -1,4 +1,5 @@
 /** The files directly in /proc, see proc(5). */
+import { configFile } from './config.ts';
 import { CAP_SYS_ADMIN, CAP_SYSLOG } from '../../kernel/cred.ts';
 import { EPERM, fail } from '../../kernel/errno.ts';
 import type { IoBuf } from '../../kernel/iobuf.ts';
@@ -158,6 +159,7 @@ export function fillRoot(fs: ProcFs, root: VirtualDir): void {
   empty('ioports', 0o400);
   empty('kallsyms');
   root.add('kmsg', new KmsgInode(fs, 0o100400));
+  file('config.gz', configFile);
   file('keys', (t) => kernel.keys.list(t));
   file('key-users', (t) => kernel.keys.listUsers(t));
   file('loadavg', (t) => {

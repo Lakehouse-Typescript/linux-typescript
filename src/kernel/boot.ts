@@ -20,6 +20,7 @@ import { CAPS_ALL, Cred, UserNamespace } from './cred.ts';
 import { Errno } from './errno.ts';
 import { Exec } from './exec.ts';
 import { Futexes } from './futex.ts';
+import { writeCore } from './coredump.ts';
 import { MqFsType } from './ipc/mqueue.ts';
 import { IpcNamespace } from './ipc/namespace.ts';
 import { applyUndo } from './ipc/sem.ts';
@@ -86,6 +87,7 @@ export function createKernel(options: BootOptions): Kernel {
   kernel.processes.onProcessExit.push((p) => kernel.keys.processEnded(p));
   kernel.processes.onExec.push((t) => kernel.keys.executed(t));
   kernel.processes.onLeaveIpc = applyUndo;
+  kernel.processes.writeCore = writeCore;
   installSyscalls(kernel);
   if (options.console) kernel.devices.console = makeConsole(kernel, options.console);
   kernel.log(6, `Memory: ${kernel.phys.free * 4}K/${kernel.phys.total * 4}K available`);

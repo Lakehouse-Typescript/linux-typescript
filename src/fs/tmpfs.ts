@@ -183,10 +183,10 @@ export class MemInode extends Inode {
   /** Settle the difference between what was announced and what is really there. */
   private recount(): void {
     const really = this.pages?.count ?? 0;
+    this.blocks = really * 8;
     if (really === this.charged) return;
     this.sb.usedPages += really - this.charged;
     this.charged = really;
-    this.blocks = really * 8;
   }
   override markDirty(): void {
     this.recount();

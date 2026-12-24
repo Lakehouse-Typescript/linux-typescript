@@ -213,3 +213,47 @@ export function unpackTar(archive: Uint8Array, root: Inode, options: TarOptions 
   return count;
 }
 
+
+/** One file for a new archive. */
+export interface TarFile {
+  name: string;
+  data: Uint8Array;
+  mode?: number;
+}
+/** A plain ustar archive of regular files. */
+export function packTar(files: Iterable<TarFile>): Uint8Array {
+  const parts: Uint8Array[] = [];
+  let length = 0;
+  const add = (b: Uint8Array): void => {
+    parts.push(b);
+    length += b.length;
+  };
+  for (const f of files) {
+    const h = new Uint8Array(BLOCK);
+    const text = (at: number, s: string): void => h.set(new TextEncoder().encode(s), at);
+    const octal = (at: number, size: number, n: number): void => text(at, n.toString(8).padStart(size - 1, '0'));
+    const cut = f.name.length <= 100 ? 0 : f.name.indexOf('/', f.name.length - 101) + 1;
+    text(0, f.name.slice(cut));
+    if (cut > 0) text(345, f.name.slice(0, cut - 1));
+    octal(100, 8, f.mode ?? 0o644);
+    octal(108, 8, 0);
+    octal(116, 8, 0);
+    octal(124, 12, f.data.length);
+    octal(136, 12, 0);
+    text(156, '0');
+    text(257, 'ustar\x0000');
+    text(148, '        ');
+    text(148, `${h.reduce((n, x) => n + x, 0).toString(8).padStart(6, '0')}\0 `);
+    add(h);
+    add(f.data);
+    add(new Uint8Array((BLOCK - (f.data.length % BLOCK)) % BLOCK));
+  }
+  add(new Uint8Array(BLOCK * 2));
+  const out = new Uint8Array(length);
+  let at = 0;
+  for (const p of parts) {
+    out.set(p, at);
+    at += p.length;
+  }
+  return out;
+}
