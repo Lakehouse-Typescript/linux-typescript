@@ -17,7 +17,7 @@ import type { Limit } from './limits.ts';
 import type { Namespaces } from './namespaces.ts';
 import type { Pid } from './pid.ts';
 import type { Timer } from './services.ts';
-import { ALL_SIGNALS, defaultAction, PendingSignals, SI_KERNEL, SIG_DFL, SIGKILL, UNBLOCKABLE } from './signals.ts';
+import { ALL_SIGNALS, PendingSignals, SI_KERNEL, SIG_DFL, SIGKILL, UNBLOCKABLE } from './signals.ts';
 import type { SigAction, SigInfo, SigSet } from './signals.ts';
 import type { Tracing } from './ptrace.ts';
 import type { TaskKeys } from './keys.ts';
@@ -138,6 +138,11 @@ export class Process {
 
   /** All threads are on their way out, or gone. */
   exiting = false;
+  /** Its threads. The first one is counted until somebody waited for the process. */
+  get threads(): Task[] {
+    return this.leader.exited && !this.reaped ? [this.leader, ...this.tasks] : [...this.tasks];
+  }
+
   /** Status as wait(2) encodes it, valid when `exiting`. */
   exitStatus = 0;
   /** All threads are gone, waiting for the parent. */
@@ -542,14 +547,7 @@ export class Task implements TaskContext, HeapItem, Waiter {
   forceSignal(info: SigInfo): void {
     this.kernel.signals.force(this, info);
   }
-  /** A signal is waiting that ends the process. */
-  get doomed(): boolean {
-    if (this.dying) return true;
-    const waiting = (this.pending.set | this.process.pending.set) & ~this.blocked;
-    if (waiting === 0n) return false;
-    return this.handlers.actions.some((a, n) => n > 0 && a.handler === SIG_DFL && waiting & (1n << BigInt(n - 1)) && /terminate|core/.test(defaultAction(n)));
-  }
-  /** SIGKILL is pending. */
+  /** On its way out, whatever it does. */
   get dying(): boolean {
     return this.process.exiting || ((this.pending.set | this.process.pending.set) & (1n << BigInt(SIGKILL - 1))) !== 0n;
   }

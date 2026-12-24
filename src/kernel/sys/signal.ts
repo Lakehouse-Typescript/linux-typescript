@@ -84,7 +84,8 @@ function processOf(t: Task, nr: number): Process | null {
 
 function killThread(t: Task, tgid: number | null, tid: number, signo: number, info: SigInfo | null): number {
   if (tid <= 0 || (tgid !== null && tgid <= 0) || signo < 0 || signo > SIGMAX) fail(EINVAL);
-  const target = t.pidRef.ns.numbers.get(tid)?.task ?? fail(ESRCH);
+  const pid = t.pidRef.ns.numbers.get(tid) ?? fail(ESRCH);
+  const target = pid.task ?? pid.process?.leader ?? fail(ESRCH);
   if (tgid !== null && target.process.pid.in(t.pidRef.ns) !== tgid) fail(ESRCH);
   const { signals } = t.kernel;
   if (!signals.mayKill(t, target.process, signo)) fail(EPERM);

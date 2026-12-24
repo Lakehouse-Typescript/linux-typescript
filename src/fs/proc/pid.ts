@@ -60,15 +60,10 @@ export class Subject {
     return this.task.process;
   }
   get gone(): boolean {
-    if (this.pid.task) return false;
-    return this.single || !this.pid.process || this.pid.process.reaped;
+    return !this.pid.task && (!this.pid.process || this.pid.process.reaped);
   }
   get space(): AddressSpace | null {
-    const t = this.task;
-    if (t.space) return t.space;
-    // The first thread may be gone while others go on.
-    if (!this.single) for (const o of t.process.tasks) if (o.space) return o.space;
-    return null;
+    return this.task.space;
   }
   get files(): FdTable | null {
     const t = this.task;
@@ -254,9 +249,7 @@ class TaskDir extends NumberDir {
   protected numbers(): number[] {
     const { ns } = this.who.fs;
     const { process } = this.who;
-    const list = [...process.tasks].map((t) => t.pidRef.in(ns));
-    if (process.zombie && list.length === 0) list.push(process.pid.in(ns));
-    return list.sort((a, b) => a - b);
+    return process.threads.map((t) => t.pidRef.in(ns)).sort((a, b) => a - b);
   }
   protected make(n: number): Inode | null {
     const { fs, process } = this.who;
@@ -267,7 +260,7 @@ class TaskDir extends NumberDir {
   }
   override alive(): boolean {
     if (!super.alive()) return false;
-    this.nlink = 2 + this.who.process.tasks.size;
+    this.nlink = 2 + this.who.process.threads.length;
     return true;
   }
 }
@@ -278,7 +271,8 @@ class NsDir extends PidDir {
     if (!NS_NAMES.includes(name)) return null;
     const target = () => {
       const t = who.task;
-      if (!t.space) fail(ENOENT);
+      // A process that ended gave up all others.
+      if (!t.space && name !== 'pid' && name !== 'user') fail(ENOENT);
       return namespaceOf(t, name) ?? fail(ENOENT);
     };
     return new PidLink(
@@ -672,7 +666,7 @@ function stat(who: Subject, reader: Task): string {
   return [
     who.pid.in(ns), `(${t.comm})`, stateOf(t)[0], parentPid(who), p.group.in(ns), p.session.in(ns), tty?.dev ?? 0, tty?.foreground?.in(ns) ?? -1,
     0x400000, u.minorFaults + (space && !who.single ? space.minorFaults : 0), c.minorFaults, u.majorFaults + (space && !who.single ? space.majorFaults : 0), c.majorFaults,
-    ticks(u.utime), ticks(u.stime + running), ticks(c.utime), ticks(c.stime), priorityOf(t), t.nice, p.tasks.size, 0,
+    ticks(u.utime), ticks(u.stime + running), ticks(c.utime), ticks(c.stime), priorityOf(t), t.nice, p.threads.length, 0,
     ticks((who.single ? t.startTime : p.startTime) + reader.ns.time.boottime), (space?.totalPages ?? 0) * PAGE_SIZE, space?.rss ?? 0,
     rss === Infinity ? '18446744073709551615' : rss,
     space ? (open ? space.codeStart : 1) : 0, space ? (open ? space.codeEnd : 1) : 0, secret(space?.stackStart ?? 0), 0, 0,
@@ -709,7 +703,7 @@ function status(who: Subject, reader: Task): string {
     out += pages('VmLib', Math.max(0, code - text)) + pages('VmPTE', space.tableBytes / PAGE_SIZE) + pages('VmSwap', space.swapped) + pages('HugetlbPages', 0);
     out += `CoreDumping:\t${p.coreDumping ? 1 : 0}\nTHP_enabled:\t${t.thpDisabled ? 0 : 1}\nuntag_mask:\t0xffffffffffffffff\n`;
   }
-  out += `Threads:\t${p.tasks.size}\nSigQ:\t${p.pending.count + t.pending.count}/${t.limit(RLIMIT_SIGPENDING)}\n`;
+  out += `Threads:\t${p.threads.length}\nSigQ:\t${p.pending.count + t.pending.count}/${t.limit(RLIMIT_SIGPENDING)}\n`;
   out += `SigPnd:\t${set(t.pending.set)}\nShdPnd:\t${set(p.pending.set)}\nSigBlk:\t${set(t.blocked)}\nSigIgn:\t${set(ignored)}\nSigCgt:\t${set(caught)}\n`;
   out += `CapInh:\t${set(cred.inheritable)}\nCapPrm:\t${set(cred.permitted)}\nCapEff:\t${set(cred.effective)}\nCapBnd:\t${set(cred.bounding)}\nCapAmb:\t${set(cred.ambient)}\n`;
   out += `NoNewPrivs:\t${t.noNewPrivs ? 1 : 0}\nSeccomp:\t${t.seccomp?.mode ?? 0}\nSeccomp_filters:\t${t.seccomp?.filters.length ?? 0}\n`;

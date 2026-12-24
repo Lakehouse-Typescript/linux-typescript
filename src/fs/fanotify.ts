@@ -527,14 +527,11 @@ export class FanotifyGroup extends AnonFile {
     // Nobody is held up because the listener is slow to read.
     if (!this.push(e)) return 0;
     while (q.answer === null) {
-      const why = yield* t.sleep(q.answered);
-      if (why !== 'signal' || q.answer !== null) continue;
-      if (t.doomed) {
-        this.withdraw(e);
-        return EINTR;
-      }
       // Handlers have to wait for the answer, only the end of the process does not.
-      yield* t.sleep(q.answered, { uninterruptible: true, deadline: t.kernel.now() + 1e7 });
+      const why = yield* t.sleep(q.answered, { killable: true });
+      if (why !== 'signal' || q.answer !== null) continue;
+      this.withdraw(e);
+      return EINTR;
     }
     return q.answer;
   }

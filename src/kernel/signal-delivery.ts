@@ -94,7 +94,7 @@ export class Signals {
       if (!(outside && (signo === SIGKILL || signo === SIGSTOP)) || p.pid.ns.parent === null) return true;
     }
     if (handler === SIG_IGN) return true;
-    return handler === SIG_DFL && defaultAction(signo) === 'ignore';
+    return handler === SIG_DFL && /ignore|continue/.test(defaultAction(signo));
   }
 
   private insideOf(pid: number, init: Process): boolean {
@@ -146,15 +146,13 @@ export class Signals {
 
   private announce(p: Process, signo: number): void {
     p.signalQueue.wakeAll(POLLIN);
-    if (signo === SIGKILL) {
-      for (const t of p.tasks) this.poke(t, true);
-      return;
-    }
+    if (signo === SIGKILL) return this.endNow(p.leader, signo);
     // One thread that does not block it is enough. The first thread is the usual choice.
     const bit = sigBit(signo);
     const able = [p.leader, ...p.tasks].filter((t) => !t.exited && !(t.blocked & bit));
-    const pick = able.find((t) => t === this.kernel.scheduler.current) ?? able.find((t) => t.state !== 'blocked') ?? able[0];
-    if (pick) this.poke(pick, false);
+    const free = able.filter((t) => this.notices(t));
+    const pick = free.find((t) => t === this.kernel.scheduler.current) ?? free.find((t) => t.state !== 'blocked') ?? free[0] ?? able[0];
+    if (pick) this.tell(pick, signo);
     for (const t of p.tasks) if (t.blocked & bit) t.signalQueue.wakeAll(POLLIN);
   }
 
@@ -166,9 +164,24 @@ export class Signals {
     if (this.tooMany(t, info)) return false;
     if (!t.pending.add(info)) return true;
     t.signalQueue.wakeAll(POLLIN);
-    if (info.signo === SIGKILL) for (const o of t.process.tasks) this.poke(o, true);
-    else if (!(t.blocked & sigBit(info.signo))) this.poke(t, false);
+    if (info.signo === SIGKILL) this.endNow(t, SIGKILL);
+    else if (!(t.blocked & sigBit(info.signo))) this.tell(t, info.signo);
     return true;
+  }
+
+  /** A thread that stopped, or has a signal to look at already, hears about the next one later. */
+  private notices(t: Task): boolean {
+    return t === this.kernel.scheduler.current || (!t.attention && t.state !== 'stopped' && t.state !== 'traced');
+  }
+  private tell(t: Task, signo: number): void {
+    const ends = t.handlers.actions[signo]!.handler === SIG_DFL && defaultAction(signo) === 'terminate';
+    if (ends && !t.tracing && this.notices(t)) this.endNow(t, signo);
+    else this.poke(t, false);
+  }
+  /** Nothing can come between such a signal and the end, not even a wait that signals do not interrupt. */
+  private endNow(t: Task, signo: number): void {
+    this.kernel.processes.exitGroup(t, signo);
+    for (const o of t.process.tasks) this.poke(o, true);
   }
 
   /** For the kernel's own reasons, nothing can prevent it. */
