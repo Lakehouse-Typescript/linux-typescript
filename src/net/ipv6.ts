@@ -4,7 +4,8 @@ import { ANY6, isLinkLocal6, isMulticast6, LOOPBACK6, needsScope, readIp6, solic
 import type { Ip6 } from './addr.ts';
 import { get16, put16, put32 } from './checksum.ts';
 import {
-  AF_INET6, ETH_P_IPV6, IFF_LOOPBACK, IPPROTO_FRAGMENT, IPPROTO_ICMPV6, IPPROTO_NONE, IPPROTO_ROUTING, IPPROTO_TCP, IPPROTO_UDP, IPPROTO_UDPLITE, PACKET_HOST, PACKET_OTHERHOST,
+  AF_INET6, ETH_P_IPV6, IFF_LOOPBACK, IPPROTO_DSTOPTS, IPPROTO_FRAGMENT, IPPROTO_HOPOPTS, IPPROTO_ICMPV6, IPPROTO_NONE, IPPROTO_ROUTING, IPPROTO_TCP, IPPROTO_UDP,
+  IPPROTO_UDPLITE, PACKET_HOST, PACKET_OTHERHOST,
 } from './constants.ts';
 import { countMarks } from './mib.ts';
 import type { NetDevice } from './device.ts';
@@ -13,6 +14,7 @@ import { RTN_LOCAL, RTN_MULTICAST, RTN_UNICAST } from './fib.ts';
 import { Reassembler } from './fragment.ts';
 import { ICMP6_PARAM_PROBLEM, ICMP6_TIME_EXCEEDED, ICMP6_TOO_BIG, ICMP6_UNREACHABLE, Icmp6 } from './icmp6.ts';
 import type { SendOptions } from './ipv4.ts';
+import { Mld } from './mld.ts';
 import type { NetNamespace } from './namespace.ts';
 import { NeighbourTable } from './neighbour.ts';
 import { HOOK_FORWARD, HOOK_IN, HOOK_OUT, HOOK_POST, HOOK_PRE } from './nf/hooks.ts';
@@ -30,6 +32,7 @@ export class Ipv6 {
   readonly ns: NetNamespace;
   readonly icmp: Icmp6;
   readonly discovery: Discovery;
+  readonly mld: Mld;
   readonly neighbours: NeighbourTable;
   readonly fragments: Reassembler;
   private fragmentId: number;
@@ -38,6 +41,7 @@ export class Ipv6 {
     this.ns = ns;
     this.icmp = new Icmp6(ns);
     this.discovery = new Discovery(ns);
+    this.mld = new Mld(ns);
     this.neighbours = new NeighbourTable(ns, AF_INET6, (n) => this.discovery.solicit(n), (p) => this.unreachable(p));
     this.fragments = new Reassembler(ns, true);
     this.fragmentId = ns.kernel.random(4).reduce((a, x) => a * 256 + x, 0);
@@ -50,18 +54,18 @@ export class Ipv6 {
   // ---- groups every host is in, RFC 4291 2.8
 
   joinSolicited(dev: NetDevice, ip: Ip6): void {
-    this.ns.ip4.igmp.join(dev, solicitedNode(ip));
+    this.mld.join(dev, solicitedNode(ip));
   }
   leaveSolicited(dev: NetDevice, ip: Ip6): void {
-    this.ns.ip4.igmp.leave(dev, solicitedNode(ip));
+    this.mld.leave(dev, solicitedNode(ip));
   }
   joinAllNodes(dev: NetDevice): void {
-    this.ns.ip4.igmp.join(dev, ALL_NODES);
-    this.ns.ip4.igmp.join(dev, ALL_NODES_HOST);
+    this.mld.join(dev, ALL_NODES);
+    this.mld.join(dev, ALL_NODES_HOST);
   }
   leaveAllNodes(dev: NetDevice): void {
-    this.ns.ip4.igmp.leave(dev, ALL_NODES);
-    this.ns.ip4.igmp.leave(dev, ALL_NODES_HOST);
+    this.mld.leave(dev, ALL_NODES);
+    this.mld.leave(dev, ALL_NODES_HOST);
   }
   probeDuplicate(dev: NetDevice, ip: Ip6): void {
     this.discovery.probe(dev, ip);
@@ -129,6 +133,7 @@ export class Ipv6 {
     const dst = p.dst as Ip6;
     if (isMulticast6(dst)) {
       mib.ip6.InMcastPkts++;
+      mib.ip6.InMcastOctets += p.length;
       if (dev.groups.has(dst) || dst === ALL_NODES || p.looped || (dst === ALL_ROUTERS && dev.conf6.forwarding)) this.deliver(p, dev, RTN_MULTICAST);
       return;
     }
@@ -203,10 +208,17 @@ export class Ipv6 {
     else if (p.proto === IPPROTO_ICMPV6) this.icmp.receive(p, dev, type);
     else if (p.proto !== IPPROTO_NONE && !taken) {
       mib.ip6.InUnknownProtos++;
-      this.icmp.error(p, ICMP6_PARAM_PROBLEM, 1, 6);
+      this.icmp.error(p, ICMP6_PARAM_PROBLEM, 1, this.protocolField(p) - p.net);
       return;
     }
     mib.ip6.InDelivers++;
+  }
+
+  /** Where the packet names its transport protocol: in the last header before it. */
+  private protocolField(p: Packet): number {
+    let field = p.net + 6;
+    for (let at = p.net + 40; at < p.transport; at += (p.buf[at + 1]! + 1) * 8) field = at;
+    return field;
   }
 
   /** Look at the extension headers that a receiver has to act on. Fragments may complete a packet. */
@@ -220,6 +232,7 @@ export class Ipv6 {
         const whole = this.fragments.add(p, dev, at);
         return whole && whole.transport > whole.net + 40 ? this.reparse(whole, dev) : whole;
       }
+      if ((next === IPPROTO_HOPOPTS || next === IPPROTO_DSTOPTS) && !this.knowsOptions(p, at)) return null;
       if (next === IPPROTO_ROUTING && p.buf[at + 3]! > 0) {
         // Source routing is obsolete, RFC 5095.
         this.icmp.error(p, ICMP6_PARAM_PROBLEM, 0, at + 2 - p.net);
@@ -229,6 +242,31 @@ export class Ipv6 {
       at += (p.buf[at + 1]! + 1) * 8;
     }
     return p;
+  }
+  /** Whether there is nothing in a header with options that has to be understood, RFC 8200 4.2. */
+  private knowsOptions(p: Packet, header: number): boolean {
+    const b = p.buf;
+    const end = header + (b[header + 1]! + 1) * 8;
+    for (let at = header + 2; at < end; ) {
+      const type = b[at]!;
+      if (type === 0) {
+        at++;
+        continue;
+      }
+      const next = at + 2 + (b[at + 1] ?? 256);
+      if (next > end) {
+        this.ns.mib.ip6.InHdrErrors++;
+        return false;
+      }
+      // Padding, the router alert and the jumbo payload. For others the first two bits tell what to do.
+      if (![1, 5, 0xc2].includes(type) && type >> 6 !== 0) {
+        this.ns.mib.ip6.InHdrErrors++;
+        if (type >> 6 === 2 || (type >> 6 === 3 && !isMulticast6(p.dst as Ip6))) this.icmp.error(p, ICMP6_PARAM_PROBLEM, 2, at - p.net);
+        return false;
+      }
+      at = next;
+    }
+    return true;
   }
   private reparse(p: Packet, dev: NetDevice): Packet | null {
     const last = skipExtensions(p.buf, p.net, p.end);
@@ -284,6 +322,7 @@ export class Ipv6 {
 
   private loopBack(p: Packet, path: Path): void {
     this.ns.mib.ip6.OutMcastPkts++;
+    this.ns.mib.ip6.OutMcastOctets += p.length;
     if (p.looped || path.dev === this.ns.lo || !path.dev.groups.has(path.dst)) return;
     const c = p.copy();
     c.off = c.net;
@@ -299,7 +338,7 @@ export class Ipv6 {
   }
 
   private finish(p: Packet, path: Path): number {
-    const { mib, filter } = this.ns;
+    const { filter } = this.ns;
     p.protocol = ETH_P_IPV6;
     p.off = p.net;
     if (p.ttl === 0) return 0;
@@ -308,8 +347,6 @@ export class Ipv6 {
       if (!q) return -EPERM;
       p = q;
     }
-    mib.ip6.OutOctets += p.length;
-    mib.ip6.OutTransmits++;
     if (p.length > path.mtu) {
       if (p.segmentSize > 0) {
         if (p.transport - p.net + 20 + p.segmentSize > path.mtu) {
@@ -322,7 +359,17 @@ export class Ipv6 {
     return 0;
   }
 
+  tooBig(quoted: Packet, mtu: number): void {
+    const { routes } = this.ns;
+    const oif = quoted.dev && needsScope(quoted.dst as Ip6) ? quoted.dev.index : 0;
+    const path = routes.output(query(quoted.dst, { src: quoted.src, oif, protocol: quoted.proto }));
+    if (typeof path !== 'number') routes.lessons.tooBig(path, mtu);
+  }
+
   private emit(p: Packet, path: Path): void {
+    const { mib } = this.ns;
+    mib.ip6.OutOctets += p.length;
+    mib.ip6.OutTransmits++;
     if (path.mac) {
       path.dev.frame(p, ETH_P_IPV6, path.mac);
       path.dev.send(p);

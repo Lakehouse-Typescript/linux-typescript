@@ -1,0 +1,860 @@
+# headers
+  good
+    udp got 4 bytes b'data' from 10.7.0.9 5000 8:020000000a0700010a070001 2:40000000 1:00
+    counted Ip:InReceives +1 Ip:InDelivers +1 Udp:InDatagrams +1 IpExt:InOctets +32 IpExt:InNoECTPkts +1
+  nothing
+    refused 22
+    counted 
+  10 bytes
+    counted Ip:InReceives +1 Ip:InHdrErrors +1 IpExt:InOctets +10
+  19 bytes
+    counted Ip:InReceives +1 Ip:InHdrErrors +1 IpExt:InOctets +19
+  version 5
+    refused 22
+    counted 
+  header of 16 bytes
+    counted Ip:InReceives +1 Ip:InHdrErrors +1 IpExt:InOctets +32
+  header longer than the packet
+    counted Ip:InReceives +1 Ip:InHdrErrors +1 IpExt:InOctets +32 IpExt:InNoECTPkts +1
+  total length of 19
+    counted Ip:InReceives +1 Ip:InHdrErrors +1 IpExt:InOctets +32 IpExt:InNoECTPkts +1
+  total length too long
+    counted Ip:InReceives +1 IpExt:InTruncatedPkts +1 IpExt:InOctets +32 IpExt:InNoECTPkts +1
+  padding
+    udp got 4 bytes b'data' from 10.7.0.9 5000 8:020000000a0700010a070001 2:40000000 1:00
+    counted Ip:InReceives +1 Ip:InDelivers +1 Udp:InDatagrams +1 IpExt:InOctets +39 IpExt:InNoECTPkts +1
+  total length shorter than UDP
+    counted Ip:InReceives +1 Ip:InDelivers +1 Udp:InErrors +1 IpExt:InOctets +32 IpExt:InNoECTPkts +1
+  bad checksum
+    counted Ip:InReceives +1 Ip:InHdrErrors +1 IpExt:InOctets +32 IpExt:InCsumErrors +1 IpExt:InNoECTPkts +1
+  ttl 0
+    udp got 4 bytes b'data' from 10.7.0.9 5000 8:020000000a0700010a070001 2:00000000 1:00
+    counted Ip:InReceives +1 Ip:InDelivers +1 Udp:InDatagrams +1 IpExt:InOctets +32 IpExt:InNoECTPkts +1
+  ttl 1
+    udp got 4 bytes b'data' from 10.7.0.9 5000 8:020000000a0700010a070001 2:01000000 1:00
+    counted Ip:InReceives +1 Ip:InDelivers +1 Udp:InDatagrams +1 IpExt:InOctets +32 IpExt:InNoECTPkts +1
+  tos b9
+    udp got 4 bytes b'data' from 10.7.0.9 5000 8:020000000a0700010a070001 2:40000000 1:b9
+    counted Ip:InReceives +1 Ip:InDelivers +1 Udp:InDatagrams +1 IpExt:InOctets +32 IpExt:InECT1Pkts +1
+  reserved flag
+    udp got 4 bytes b'data' from 10.7.0.9 5000 8:020000000a0700010a070001 2:40000000 1:00
+    counted Ip:InReceives +1 Ip:InDelivers +1 Udp:InDatagrams +1 IpExt:InOctets +32 IpExt:InNoECTPkts +1
+  no body
+    counted Ip:InReceives +1 Ip:InDelivers +1 Udp:InErrors +1 IpExt:InOctets +20 IpExt:InNoECTPkts +1
+  unknown protocol
+    > 10.7.0.1 to 10.7.0.9, ttl 64, protocol 1, length 576, tos c0, type 3 code 2, 00000000, about 548 bytes
+    counted Ip:InReceives +1 Ip:InUnknownProtos +1 Ip:OutRequests +1 Ip:OutTransmits +1 Icmp:OutMsgs +1 Icmp:OutDestUnreachs +1 IcmpMsg:OutType3 +1 IpExt:InOctets +660 IpExt:OutOctets +576 IpExt:InNoECTPkts +1
+  raw protocol
+    raw got 28 bytes 4500001c0007000040fd65c70a0700090a07000131323334 35363738 from 10.7.0.9 0 
+    counted Ip:InReceives +1 Ip:InDelivers +1 IpExt:InOctets +28 IpExt:InNoECTPkts +1
+  unknown protocol, broadcast
+    counted Ip:InReceives +1 Ip:InUnknownProtos +1 IpExt:InBcastPkts +1 IpExt:InOctets +28 IpExt:InBcastOctets +28 IpExt:InNoECTPkts +1
+# addresses
+  from 10.7.0.1
+    counted Ip:InReceives +1 IpExt:InOctets +32 IpExt:InNoECTPkts +1
+  from 0.0.0.0
+    counted Ip:InReceives +1 IpExt:InOctets +32 IpExt:InNoECTPkts +1
+  from 255.255.255.255
+    counted Ip:InReceives +1 IpExt:InOctets +32 IpExt:InNoECTPkts +1
+  from 10.7.0.255
+    udp got 4 bytes b'data' from 10.7.0.255 5000 8:020000000a0700010a070001 2:40000000 1:00
+    counted Ip:InReceives +1 Ip:InDelivers +1 Udp:InDatagrams +1 IpExt:InOctets +32 IpExt:InNoECTPkts +1
+  from 224.0.0.1
+    counted Ip:InReceives +1 IpExt:InOctets +32 IpExt:InNoECTPkts +1
+  from 127.0.0.1
+    counted Ip:InReceives +1 IpExt:InOctets +32 IpExt:InNoECTPkts +1
+  from 240.0.0.1
+    udp got 4 bytes b'data' from 240.0.0.1 5000 8:020000000a0700010a070001 2:40000000 1:00
+    counted Ip:InReceives +1 Ip:InDelivers +1 Udp:InDatagrams +1 IpExt:InOctets +32 IpExt:InNoECTPkts +1
+  from 10.7.0.0
+    udp got 4 bytes b'data' from 10.7.0.0 5000 8:020000000a0700010a070001 2:40000000 1:00
+    counted Ip:InReceives +1 Ip:InDelivers +1 Udp:InDatagrams +1 IpExt:InOctets +32 IpExt:InNoECTPkts +1
+  from 192.168.77.1
+    udp got 4 bytes b'data' from 192.168.77.1 5000 8:020000000a0700010a070001 2:40000000 1:00
+    counted Ip:InReceives +1 Ip:InDelivers +1 Udp:InDatagrams +1 IpExt:InOctets +32 IpExt:InNoECTPkts +1
+  from 10.7.0.77
+    udp got 4 bytes b'data' from 10.7.0.77 5000 8:020000000a0700010a070001 2:40000000 1:00
+    counted Ip:InReceives +1 Ip:InDelivers +1 Udp:InDatagrams +1 IpExt:InOctets +32 IpExt:InNoECTPkts +1
+  to 10.7.0.9
+    counted Ip:InReceives +1 Ip:InAddrErrors +1 IpExt:InOctets +32 IpExt:InNoECTPkts +1
+  to 10.7.0.77
+    counted Ip:InReceives +1 Ip:InAddrErrors +1 IpExt:InOctets +32 IpExt:InNoECTPkts +1
+  to 192.168.77.1
+    counted Ip:InReceives +1 Ip:InAddrErrors +1 IpExt:InOctets +32 IpExt:InNoECTPkts +1
+  to 0.0.0.0
+    counted Ip:InReceives +1 IpExt:InOctets +32 IpExt:InNoECTPkts +1
+  to 255.255.255.255
+    udp got 4 bytes b'data' from 10.7.0.9 5000 8:020000000a070001ffffffff 2:40000000 1:00
+    counted Ip:InReceives +1 Ip:InDelivers +1 Udp:InDatagrams +1 IpExt:InBcastPkts +1 IpExt:InOctets +32 IpExt:InBcastOctets +32 IpExt:InNoECTPkts +1
+  to 10.7.0.255
+    udp got 4 bytes b'data' from 10.7.0.9 5000 8:020000000a0700010a0700ff 2:40000000 1:00
+    counted Ip:InReceives +1 Ip:InDelivers +1 Udp:InDatagrams +1 IpExt:InBcastPkts +1 IpExt:InOctets +32 IpExt:InBcastOctets +32 IpExt:InNoECTPkts +1
+  to 10.7.0.0
+    counted Ip:InReceives +1 Ip:InAddrErrors +1 IpExt:InOctets +32 IpExt:InNoECTPkts +1
+  to 127.0.0.1
+    counted Ip:InReceives +1 IpExt:InOctets +32 IpExt:InNoECTPkts +1
+  to 224.0.0.1
+    udp got 4 bytes b'data' from 10.7.0.9 5000 8:020000000a070001e0000001 2:40000000 1:00
+    counted Ip:InReceives +1 Ip:InDelivers +1 Udp:InDatagrams +1 IpExt:InMcastPkts +1 IpExt:InOctets +32 IpExt:InMcastOctets +32 IpExt:InNoECTPkts +1
+  to 224.0.0.5
+    counted Ip:InReceives +1 IpExt:InOctets +32 IpExt:InNoECTPkts +1
+  to 239.1.2.3
+    counted Ip:InReceives +1 IpExt:InOctets +32 IpExt:InNoECTPkts +1
+  to 240.0.0.1
+    counted Ip:InReceives +1 Ip:InAddrErrors +1 IpExt:InOctets +32 IpExt:InNoECTPkts +1
+  to 255.255.255.255, closed port
+    counted Ip:InReceives +1 Ip:InDelivers +1 Udp:IgnoredMulti +1 IpExt:InBcastPkts +1 IpExt:InOctets +32 IpExt:InBcastOctets +32 IpExt:InNoECTPkts +1
+  to 10.7.0.255, closed port
+    counted Ip:InReceives +1 Ip:InDelivers +1 Udp:IgnoredMulti +1 IpExt:InBcastPkts +1 IpExt:InOctets +32 IpExt:InBcastOctets +32 IpExt:InNoECTPkts +1
+  to 224.0.0.1, closed port
+    counted Ip:InReceives +1 Ip:InDelivers +1 Udp:IgnoredMulti +1 IpExt:InMcastPkts +1 IpExt:InOctets +32 IpExt:InMcastOctets +32 IpExt:InNoECTPkts +1
+    > 10.7.0.1 to 224.0.0.22, ttl 1, protocol 2, length 40, tos c0, frag 4000, options 94040000, 2200e8f90000000104000000ef010203
+    > 10.7.0.1 to 224.0.0.22, ttl 1, protocol 2, length 40, tos c0, frag 4000, options 94040000, 2200e8f90000000104000000ef010203
+    counted Ip:OutRequests +2 Ip:OutTransmits +2 IpExt:OutMcastPkts +2 IpExt:OutOctets +80 IpExt:OutMcastOctets +80
+  to a group we joined
+    udp got 4 bytes b'data' from 10.7.0.9 5000 8:020000000a070001ef010203 2:40000000 1:00
+    counted Ip:InReceives +1 Ip:InDelivers +1 Udp:InDatagrams +1 IpExt:InMcastPkts +1 IpExt:InOctets +32 IpExt:InMcastOctets +32 IpExt:InNoECTPkts +1
+  echo to a group we joined
+    icmp got 32 bytes 450000200007000040017fc20a070009ef01020308003336 0001000261626364 from 10.7.0.9 0 
+    counted Ip:InReceives +1 Ip:InDelivers +1 Icmp:InMsgs +1 Icmp:InErrors +1 Icmp:InEchos +1 IcmpMsg:InType8 +1 IpExt:InMcastPkts +1 IpExt:InOctets +32 IpExt:InMcastOctets +32 IpExt:InNoECTPkts +1
+  echo to a group we joined, allowed
+    > 10.7.0.1 to 10.7.0.9, ttl 64, protocol 1, length 32, type 0 code 0, 00010002, 61626364
+    icmp got 32 bytes 450000200007000040017fc20a070009ef01020308003336 0001000261626364 from 10.7.0.9 0 
+    counted Ip:InReceives +1 Ip:InDelivers +1 Ip:OutRequests +1 Ip:OutTransmits +1 Icmp:InMsgs +1 Icmp:InEchos +1 Icmp:OutMsgs +1 Icmp:OutEchoReps +1 IcmpMsg:InType8 +1 IcmpMsg:OutType0 +1 IpExt:InMcastPkts +1 IpExt:InOctets +32 IpExt:OutOctets +32 IpExt:InMcastOctets +32 IpExt:InNoECTPkts +1
+    > 10.7.0.1 to 224.0.0.22, ttl 1, protocol 2, length 40, tos c0, frag 4000, options 94040000, 2200e9f90000000103000000ef010203
+    > 10.7.0.1 to 224.0.0.22, ttl 1, protocol 2, length 40, tos c0, frag 4000, options 94040000, 2200e9f90000000103000000ef010203
+    counted Ip:OutRequests +2 Ip:OutTransmits +2 IpExt:OutMcastPkts +2 IpExt:OutOctets +80 IpExt:OutMcastOctets +80
+  from 0.0.0.0 to everybody
+    udp got 4 bytes b'data' from 0.0.0.0 5000 8:020000000a070001ffffffff 2:40000000 1:00
+    counted Ip:InReceives +1 Ip:InDelivers +1 Udp:InDatagrams +1 IpExt:InBcastPkts +1 IpExt:InOctets +32 IpExt:InBcastOctets +32 IpExt:InNoECTPkts +1
+# options
+  nothing
+    udp got 4 bytes b'data' from 10.7.0.9 5000 8:020000000a0700010a070001 2:40000000 1:00 6:01010100 7:
+    counted Ip:InReceives +1 Ip:InDelivers +1 Udp:InDatagrams +1 IpExt:InOctets +36 IpExt:InNoECTPkts +1
+  nothing, echo
+    > 10.7.0.1 to 10.7.0.9, ttl 64, protocol 1, length 32, type 0 code 0, 00010002, 61626364
+    icmp got 36 bytes 4600002400070000400100000a0700090a07000101010100 080033360001000261626364 from 10.7.0.9 0 
+    counted Ip:InReceives +1 Ip:InDelivers +1 Ip:OutRequests +1 Ip:OutTransmits +1 Icmp:InMsgs +1 Icmp:InEchos +1 Icmp:OutMsgs +1 Icmp:OutEchoReps +1 IcmpMsg:InType8 +1 IcmpMsg:OutType0 +1 IpExt:InOctets +36 IpExt:OutOctets +32 IpExt:InNoECTPkts +1
+  end
+    udp got 4 bytes b'data' from 10.7.0.9 5000 8:020000000a0700010a070001 2:40000000 1:00 6:00000000 7:
+    counted Ip:InReceives +1 Ip:InDelivers +1 Udp:InDatagrams +1 IpExt:InOctets +36 IpExt:InNoECTPkts +1
+  end, echo
+    > 10.7.0.1 to 10.7.0.9, ttl 64, protocol 1, length 32, type 0 code 0, 00010002, 61626364
+    icmp got 36 bytes 4600002400070000400100000a0700090a07000100000000 080033360001000261626364 from 10.7.0.9 0 
+    counted Ip:InReceives +1 Ip:InDelivers +1 Ip:OutRequests +1 Ip:OutTransmits +1 Icmp:InMsgs +1 Icmp:InEchos +1 Icmp:OutMsgs +1 Icmp:OutEchoReps +1 IcmpMsg:InType8 +1 IcmpMsg:OutType0 +1 IpExt:InOctets +36 IpExt:OutOctets +32 IpExt:InNoECTPkts +1
+  unknown
+    udp got 4 bytes b'data' from 10.7.0.9 5000 8:020000000a0700010a070001 2:40000000 1:00 6:63040102 7:
+    counted Ip:InReceives +1 Ip:InDelivers +1 Udp:InDatagrams +1 IpExt:InOctets +36 IpExt:InNoECTPkts +1
+  unknown, echo
+    > 10.7.0.1 to 10.7.0.9, ttl 64, protocol 1, length 32, type 0 code 0, 00010002, 61626364
+    icmp got 36 bytes 4600002400070000400100000a0700090a07000163040102 080033360001000261626364 from 10.7.0.9 0 
+    counted Ip:InReceives +1 Ip:InDelivers +1 Ip:OutRequests +1 Ip:OutTransmits +1 Icmp:InMsgs +1 Icmp:InEchos +1 Icmp:OutMsgs +1 Icmp:OutEchoReps +1 IcmpMsg:InType8 +1 IcmpMsg:OutType0 +1 IpExt:InOctets +36 IpExt:OutOctets +32 IpExt:InNoECTPkts +1
+  unknown, copied
+    udp got 4 bytes b'data' from 10.7.0.9 5000 8:020000000a0700010a070001 2:40000000 1:00 6:9e040102 7:
+    counted Ip:InReceives +1 Ip:InDelivers +1 Udp:InDatagrams +1 IpExt:InOctets +36 IpExt:InNoECTPkts +1
+  unknown, copied, echo
+    > 10.7.0.1 to 10.7.0.9, ttl 64, protocol 1, length 32, type 0 code 0, 00010002, 61626364
+    icmp got 36 bytes 4600002400070000400100000a0700090a0700019e040102 080033360001000261626364 from 10.7.0.9 0 
+    counted Ip:InReceives +1 Ip:InDelivers +1 Ip:OutRequests +1 Ip:OutTransmits +1 Icmp:InMsgs +1 Icmp:InEchos +1 Icmp:OutMsgs +1 Icmp:OutEchoReps +1 IcmpMsg:InType8 +1 IcmpMsg:OutType0 +1 IpExt:InOctets +36 IpExt:OutOctets +32 IpExt:InNoECTPkts +1
+  length 0
+    > 10.7.0.1 to 10.7.0.9, ttl 64, protocol 1, length 64, tos c0, type 12 code 0, 14000000, about 36 bytes
+    counted Ip:InReceives +1 Ip:InHdrErrors +1 Ip:OutRequests +1 Ip:OutTransmits +1 Icmp:OutMsgs +1 Icmp:OutParmProbs +1 IcmpMsg:OutType12 +1 IpExt:InOctets +36 IpExt:OutOctets +64 IpExt:InNoECTPkts +1
+  length 0, echo
+    > 10.7.0.1 to 10.7.0.9, ttl 64, protocol 1, length 64, tos c0, type 12 code 0, 14000000, about 36 bytes
+    counted Ip:InReceives +1 Ip:InHdrErrors +1 Ip:OutRequests +1 Ip:OutTransmits +1 Icmp:OutMsgs +1 Icmp:OutParmProbs +1 IcmpMsg:OutType12 +1 IpExt:InOctets +36 IpExt:OutOctets +64 IpExt:InNoECTPkts +1
+  length 1
+    > 10.7.0.1 to 10.7.0.9, ttl 64, protocol 1, length 64, tos c0, type 12 code 0, 14000000, about 36 bytes
+    counted Ip:InReceives +1 Ip:InHdrErrors +1 Ip:OutRequests +1 Ip:OutTransmits +1 Icmp:OutMsgs +1 Icmp:OutParmProbs +1 IcmpMsg:OutType12 +1 IpExt:InOctets +36 IpExt:OutOctets +64 IpExt:InNoECTPkts +1
+  length 1, echo
+    > 10.7.0.1 to 10.7.0.9, ttl 64, protocol 1, length 64, tos c0, type 12 code 0, 14000000, about 36 bytes
+    counted Ip:InReceives +1 Ip:InHdrErrors +1 Ip:OutRequests +1 Ip:OutTransmits +1 Icmp:OutMsgs +1 Icmp:OutParmProbs +1 IcmpMsg:OutType12 +1 IpExt:InOctets +36 IpExt:OutOctets +64 IpExt:InNoECTPkts +1
+  too long
+    > 10.7.0.1 to 10.7.0.9, ttl 64, protocol 1, length 64, tos c0, type 12 code 0, 14000000, about 36 bytes
+    counted Ip:InReceives +1 Ip:InHdrErrors +1 Ip:OutRequests +1 Ip:OutTransmits +1 Icmp:OutMsgs +1 Icmp:OutParmProbs +1 IcmpMsg:OutType12 +1 IpExt:InOctets +36 IpExt:OutOctets +64 IpExt:InNoECTPkts +1
+  too long, echo
+    > 10.7.0.1 to 10.7.0.9, ttl 64, protocol 1, length 64, tos c0, type 12 code 0, 14000000, about 36 bytes
+    counted Ip:InReceives +1 Ip:InHdrErrors +1 Ip:OutRequests +1 Ip:OutTransmits +1 Icmp:OutMsgs +1 Icmp:OutParmProbs +1 IcmpMsg:OutType12 +1 IpExt:InOctets +36 IpExt:OutOctets +64 IpExt:InNoECTPkts +1
+  record route
+    udp got 4 bytes b'data' from 10.7.0.9 5000 8:020000000a0700010a070001 2:40000000 1:00 6:070b080a0700010000000000 7:070b080a0700010000000000
+    counted Ip:InReceives +1 Ip:InDelivers +1 Udp:InDatagrams +1 IpExt:InOctets +44 IpExt:InNoECTPkts +1
+  record route, echo
+    > 10.7.0.1 to 10.7.0.9, ttl 64, protocol 1, length 44, options 070b0c0a0700010a07000100, type 0 code 0, 00010002, 61626364
+    icmp got 44 bytes 4800002c00070000400100000a0700090a070001070b080a 0700010000000000080033360001000261626364 from 10.7.0.9 0 
+    counted Ip:InReceives +1 Ip:InDelivers +1 Ip:OutRequests +1 Ip:OutTransmits +1 Icmp:InMsgs +1 Icmp:InEchos +1 Icmp:OutMsgs +1 Icmp:OutEchoReps +1 IcmpMsg:InType8 +1 IcmpMsg:OutType0 +1 IpExt:InOctets +44 IpExt:OutOctets +44 IpExt:InNoECTPkts +1
+  record route, full
+    udp got 4 bytes b'data' from 10.7.0.9 5000 8:020000000a0700010a070001 2:40000000 1:00 6:0707080000000000 7:0707080000000000
+    counted Ip:InReceives +1 Ip:InDelivers +1 Udp:InDatagrams +1 IpExt:InOctets +40 IpExt:InNoECTPkts +1
+  record route, full, echo
+    > 10.7.0.1 to 10.7.0.9, ttl 64, protocol 1, length 40, options 0707080000000000, type 0 code 0, 00010002, 61626364
+    icmp got 40 bytes 4700002800070000400100000a0700090a07000107070800 00000000080033360001000261626364 from 10.7.0.9 0 
+    counted Ip:InReceives +1 Ip:InDelivers +1 Ip:OutRequests +1 Ip:OutTransmits +1 Icmp:InMsgs +1 Icmp:InEchos +1 Icmp:OutMsgs +1 Icmp:OutEchoReps +1 IcmpMsg:InType8 +1 IcmpMsg:OutType0 +1 IpExt:InOctets +40 IpExt:OutOctets +40 IpExt:InNoECTPkts +1
+  record route, pointer 3
+    > 10.7.0.1 to 10.7.0.9, ttl 64, protocol 1, length 68, tos c0, type 12 code 0, 16000000, about 40 bytes
+    counted Ip:InReceives +1 Ip:InHdrErrors +1 Ip:OutRequests +1 Ip:OutTransmits +1 Icmp:OutMsgs +1 Icmp:OutParmProbs +1 IcmpMsg:OutType12 +1 IpExt:InOctets +40 IpExt:OutOctets +68 IpExt:InNoECTPkts +1
+  record route, pointer 3, echo
+    > 10.7.0.1 to 10.7.0.9, ttl 64, protocol 1, length 68, tos c0, type 12 code 0, 16000000, about 40 bytes
+    counted Ip:InReceives +1 Ip:InHdrErrors +1 Ip:OutRequests +1 Ip:OutTransmits +1 Icmp:OutMsgs +1 Icmp:OutParmProbs +1 IcmpMsg:OutType12 +1 IpExt:InOctets +40 IpExt:OutOctets +68 IpExt:InNoECTPkts +1
+  record route, room for half
+    > 10.7.0.1 to 10.7.0.9, ttl 64, protocol 1, length 68, tos c0, type 12 code 0, 16000000, about 40 bytes
+    counted Ip:InReceives +1 Ip:InHdrErrors +1 Ip:OutRequests +1 Ip:OutTransmits +1 Icmp:OutMsgs +1 Icmp:OutParmProbs +1 IcmpMsg:OutType12 +1 IpExt:InOctets +40 IpExt:OutOctets +68 IpExt:InNoECTPkts +1
+  record route, room for half, echo
+    > 10.7.0.1 to 10.7.0.9, ttl 64, protocol 1, length 68, tos c0, type 12 code 0, 16000000, about 40 bytes
+    counted Ip:InReceives +1 Ip:InHdrErrors +1 Ip:OutRequests +1 Ip:OutTransmits +1 Icmp:OutMsgs +1 Icmp:OutParmProbs +1 IcmpMsg:OutType12 +1 IpExt:InOctets +40 IpExt:OutOctets +68 IpExt:InNoECTPkts +1
+  record route, length 2
+    > 10.7.0.1 to 10.7.0.9, ttl 64, protocol 1, length 64, tos c0, type 12 code 0, 15000000, about 36 bytes
+    counted Ip:InReceives +1 Ip:InHdrErrors +1 Ip:OutRequests +1 Ip:OutTransmits +1 Icmp:OutMsgs +1 Icmp:OutParmProbs +1 IcmpMsg:OutType12 +1 IpExt:InOctets +36 IpExt:OutOctets +64 IpExt:InNoECTPkts +1
+  record route, length 2, echo
+    > 10.7.0.1 to 10.7.0.9, ttl 64, protocol 1, length 64, tos c0, type 12 code 0, 15000000, about 36 bytes
+    counted Ip:InReceives +1 Ip:InHdrErrors +1 Ip:OutRequests +1 Ip:OutTransmits +1 Icmp:OutMsgs +1 Icmp:OutParmProbs +1 IcmpMsg:OutType12 +1 IpExt:InOctets +36 IpExt:OutOctets +64 IpExt:InNoECTPkts +1
+  record route twice
+    > 10.7.0.1 to 10.7.0.9, ttl 64, protocol 1, length 84, tos c0, options 0707080a07000100, type 12 code 0, 1b000000, about 48 bytes
+    counted Ip:InReceives +1 Ip:InHdrErrors +1 Ip:OutRequests +1 Ip:OutTransmits +1 Icmp:OutMsgs +1 Icmp:OutParmProbs +1 IcmpMsg:OutType12 +1 IpExt:InOctets +48 IpExt:OutOctets +84 IpExt:InNoECTPkts +1
+  record route twice, echo
+    > 10.7.0.1 to 10.7.0.9, ttl 64, protocol 1, length 84, tos c0, options 0707080a07000100, type 12 code 0, 1b000000, about 48 bytes
+    counted Ip:InReceives +1 Ip:InHdrErrors +1 Ip:OutRequests +1 Ip:OutTransmits +1 Icmp:OutMsgs +1 Icmp:OutParmProbs +1 IcmpMsg:OutType12 +1 IpExt:InOctets +48 IpExt:OutOctets +84 IpExt:InNoECTPkts +1
+  time stamp
+    udp got 4 bytes b'data' from 10.7.0.9 5000 8:020000000a0700010a070001 2:40000000 1:00 6:440c090054494d4500000000 7:440c090054494d4500000000
+    counted Ip:InReceives +1 Ip:InDelivers +1 Udp:InDatagrams +1 IpExt:InOctets +44 IpExt:InNoECTPkts +1
+  time stamp and address
+    udp got 4 bytes b'data' from 10.7.0.9 5000 8:020000000a0700010a070001 2:40000000 1:00 6:440c0d010a07000154494d45 7:440c0d010a07000154494d45
+    counted Ip:InReceives +1 Ip:InDelivers +1 Udp:InDatagrams +1 IpExt:InOctets +44 IpExt:InNoECTPkts +1
+  time stamp of us
+    udp got 4 bytes b'data' from 10.7.0.9 5000 8:020000000a0700010a070001 2:40000000 1:00 6:440c0d030a07000154494d45 7:440c0d030a07000154494d45
+    counted Ip:InReceives +1 Ip:InDelivers +1 Udp:InDatagrams +1 IpExt:InOctets +44 IpExt:InNoECTPkts +1
+  time stamp of others
+    udp got 4 bytes b'data' from 10.7.0.9 5000 8:020000000a0700010a070001 2:40000000 1:00 6:440c05030a07000900000000 7:440c05030a07000900000000
+    counted Ip:InReceives +1 Ip:InDelivers +1 Udp:InDatagrams +1 IpExt:InOctets +44 IpExt:InNoECTPkts +1
+  time stamp, full
+    udp got 4 bytes b'data' from 10.7.0.9 5000 8:020000000a0700010a070001 2:40000000 1:00 6:4408091000000000 7:4408091000000000
+    counted Ip:InReceives +1 Ip:InDelivers +1 Udp:InDatagrams +1 IpExt:InOctets +40 IpExt:InNoECTPkts +1
+  time stamp, overflow
+    > 10.7.0.1 to 10.7.0.9, ttl 64, protocol 1, length 68, tos c0, type 12 code 0, 17000000, about 40 bytes
+    counted Ip:InReceives +1 Ip:InHdrErrors +1 Ip:OutRequests +1 Ip:OutTransmits +1 Icmp:OutMsgs +1 Icmp:OutParmProbs +1 IcmpMsg:OutType12 +1 IpExt:InOctets +40 IpExt:OutOctets +68 IpExt:InNoECTPkts +1
+  time stamp, pointer 4
+    > 10.7.0.1 to 10.7.0.9, ttl 64, protocol 1, length 68, tos c0, type 12 code 0, 16000000, about 40 bytes
+    counted Ip:InReceives +1 Ip:InHdrErrors +1 Ip:OutRequests +1 Ip:OutTransmits +1 Icmp:OutMsgs +1 Icmp:OutParmProbs +1 IcmpMsg:OutType12 +1 IpExt:InOctets +40 IpExt:OutOctets +68 IpExt:InNoECTPkts +1
+  time stamp, flag 2
+    udp got 4 bytes b'data' from 10.7.0.9 5000 8:020000000a0700010a070001 2:40000000 1:00 6:4408050200000000 7:4408050200000000
+    counted Ip:InReceives +1 Ip:InDelivers +1 Udp:InDatagrams +1 IpExt:InOctets +40 IpExt:InNoECTPkts +1
+  time stamp, length 3
+    > 10.7.0.1 to 10.7.0.9, ttl 64, protocol 1, length 64, tos c0, type 12 code 0, 15000000, about 36 bytes
+    counted Ip:InReceives +1 Ip:InHdrErrors +1 Ip:OutRequests +1 Ip:OutTransmits +1 Icmp:OutMsgs +1 Icmp:OutParmProbs +1 IcmpMsg:OutType12 +1 IpExt:InOctets +36 IpExt:OutOctets +64 IpExt:InNoECTPkts +1
+  router alert
+    udp got 4 bytes b'data' from 10.7.0.9 5000 8:020000000a0700010a070001 2:40000000 1:00 6:94040000 7:
+    counted Ip:InReceives +1 Ip:InDelivers +1 Udp:InDatagrams +1 IpExt:InOctets +36 IpExt:InNoECTPkts +1
+  router alert, echo
+    > 10.7.0.1 to 10.7.0.9, ttl 64, protocol 1, length 32, type 0 code 0, 00010002, 61626364
+    icmp got 36 bytes 4600002400070000400100000a0700090a07000194040000 080033360001000261626364 from 10.7.0.9 0 
+    counted Ip:InReceives +1 Ip:InDelivers +1 Ip:OutRequests +1 Ip:OutTransmits +1 Icmp:InMsgs +1 Icmp:InEchos +1 Icmp:OutMsgs +1 Icmp:OutEchoReps +1 IcmpMsg:InType8 +1 IcmpMsg:OutType0 +1 IpExt:InOctets +36 IpExt:OutOctets +32 IpExt:InNoECTPkts +1
+  router alert, length 3
+    > 10.7.0.1 to 10.7.0.9, ttl 64, protocol 1, length 64, tos c0, type 12 code 0, 15000000, about 36 bytes
+    counted Ip:InReceives +1 Ip:InHdrErrors +1 Ip:OutRequests +1 Ip:OutTransmits +1 Icmp:OutMsgs +1 Icmp:OutParmProbs +1 IcmpMsg:OutType12 +1 IpExt:InOctets +36 IpExt:OutOctets +64 IpExt:InNoECTPkts +1
+  router alert, length 3, echo
+    > 10.7.0.1 to 10.7.0.9, ttl 64, protocol 1, length 64, tos c0, type 12 code 0, 15000000, about 36 bytes
+    counted Ip:InReceives +1 Ip:InHdrErrors +1 Ip:OutRequests +1 Ip:OutTransmits +1 Icmp:OutMsgs +1 Icmp:OutParmProbs +1 IcmpMsg:OutType12 +1 IpExt:InOctets +36 IpExt:OutOctets +64 IpExt:InNoECTPkts +1
+  security
+    udp got 4 bytes b'data' from 10.7.0.9 5000 8:020000000a0700010a070001 2:40000000 1:00 6:820b00000000000000000000 7:
+    counted Ip:InReceives +1 Ip:InDelivers +1 Udp:InDatagrams +1 IpExt:InOctets +44 IpExt:InNoECTPkts +1
+  security, echo
+    > 10.7.0.1 to 10.7.0.9, ttl 64, protocol 1, length 32, type 0 code 0, 00010002, 61626364
+    icmp got 44 bytes 4800002c00070000400100000a0700090a070001820b0000 0000000000000000080033360001000261626364 from 10.7.0.9 0 
+    counted Ip:InReceives +1 Ip:InDelivers +1 Ip:OutRequests +1 Ip:OutTransmits +1 Icmp:InMsgs +1 Icmp:InEchos +1 Icmp:OutMsgs +1 Icmp:OutEchoReps +1 IcmpMsg:InType8 +1 IcmpMsg:OutType0 +1 IpExt:InOctets +44 IpExt:OutOctets +32 IpExt:InNoECTPkts +1
+  CIPSO
+    > 10.7.0.1 to 10.7.0.9, ttl 64, protocol 1, length 76, tos c0, options 8606000000010000, type 12 code 0, 15000000, about 40 bytes
+    counted Ip:InReceives +1 Ip:InHdrErrors +1 Ip:OutRequests +1 Ip:OutTransmits +1 Icmp:OutMsgs +1 Icmp:OutParmProbs +1 IcmpMsg:OutType12 +1 IpExt:InOctets +40 IpExt:OutOctets +76 IpExt:InNoECTPkts +1
+  CIPSO, echo
+    > 10.7.0.1 to 10.7.0.9, ttl 64, protocol 1, length 76, tos c0, options 8606000000010000, type 12 code 0, 15000000, about 40 bytes
+    counted Ip:InReceives +1 Ip:InHdrErrors +1 Ip:OutRequests +1 Ip:OutTransmits +1 Icmp:OutMsgs +1 Icmp:OutParmProbs +1 IcmpMsg:OutType12 +1 IpExt:InOctets +40 IpExt:OutOctets +76 IpExt:InNoECTPkts +1
+  stream
+    udp got 4 bytes b'data' from 10.7.0.9 5000 8:020000000a0700010a070001 2:40000000 1:00 6:88040001 7:
+    counted Ip:InReceives +1 Ip:InDelivers +1 Udp:InDatagrams +1 IpExt:InOctets +36 IpExt:InNoECTPkts +1
+  stream, echo
+    > 10.7.0.1 to 10.7.0.9, ttl 64, protocol 1, length 32, type 0 code 0, 00010002, 61626364
+    icmp got 36 bytes 4600002400070000400100000a0700090a07000188040001 080033360001000261626364 from 10.7.0.9 0 
+    counted Ip:InReceives +1 Ip:InDelivers +1 Ip:OutRequests +1 Ip:OutTransmits +1 Icmp:InMsgs +1 Icmp:InEchos +1 Icmp:OutMsgs +1 Icmp:OutEchoReps +1 IcmpMsg:InType8 +1 IcmpMsg:OutType0 +1 IpExt:InOctets +36 IpExt:OutOctets +32 IpExt:InNoECTPkts +1
+  loose route, used up
+    counted Ip:InReceives +1 IpExt:InOctets +40 IpExt:InNoECTPkts +1
+  loose route, used up, echo
+    counted Ip:InReceives +1 IpExt:InOctets +40 IpExt:InNoECTPkts +1
+  loose route
+    counted Ip:InReceives +1 IpExt:InOctets +40 IpExt:InNoECTPkts +1
+  loose route, echo
+    counted Ip:InReceives +1 IpExt:InOctets +40 IpExt:InNoECTPkts +1
+  strict route
+    counted Ip:InReceives +1 IpExt:InOctets +40 IpExt:InNoECTPkts +1
+  strict route, echo
+    counted Ip:InReceives +1 IpExt:InOctets +40 IpExt:InNoECTPkts +1
+  loose route, length 6
+    counted Ip:InReceives +1 IpExt:InOctets +40 IpExt:InNoECTPkts +1
+  loose route, length 6, echo
+    counted Ip:InReceives +1 IpExt:InOctets +40 IpExt:InNoECTPkts +1
+  both routes
+    > 10.7.0.1 to 10.7.0.9, ttl 64, protocol 1, length 76, tos c0, type 12 code 0, 1b000000, about 48 bytes
+    counted Ip:InReceives +1 Ip:InHdrErrors +1 Ip:OutRequests +1 Ip:OutTransmits +1 Icmp:OutMsgs +1 Icmp:OutParmProbs +1 IcmpMsg:OutType12 +1 IpExt:InOctets +48 IpExt:OutOctets +76 IpExt:InNoECTPkts +1
+  both routes, echo
+    > 10.7.0.1 to 10.7.0.9, ttl 64, protocol 1, length 76, tos c0, type 12 code 0, 1b000000, about 48 bytes
+    counted Ip:InReceives +1 Ip:InHdrErrors +1 Ip:OutRequests +1 Ip:OutTransmits +1 Icmp:OutMsgs +1 Icmp:OutParmProbs +1 IcmpMsg:OutType12 +1 IpExt:InOctets +48 IpExt:OutOctets +76 IpExt:InNoECTPkts +1
+  loose route allowed, used up
+    udp got 4 bytes b'data' from 10.7.0.9 5000 8:020000000a0700010a070001 2:40000000 1:00 6:8307080a07000900 7:
+    counted Ip:InReceives +1 Ip:InDelivers +1 Udp:InDatagrams +1 IpExt:InOctets +40 IpExt:InNoECTPkts +1
+  echo, loose route allowed, used up
+    > 10.7.0.1 to 10.7.0.4, ttl 64, protocol 1, length 44, options 830b040a0700030a07000900, type 0 code 0, 00010002, 61626364
+    icmp got 44 bytes 4800002c00070000400100000a0700090a070001830b0c0a 0700030a07000400080033360001000261626364 from 10.7.0.9 0 
+    counted Ip:InReceives +1 Ip:InDelivers +1 Ip:OutRequests +1 Ip:OutTransmits +1 Icmp:InMsgs +1 Icmp:InEchos +1 Icmp:OutMsgs +1 Icmp:OutEchoReps +1 IcmpMsg:InType8 +1 IcmpMsg:OutType0 +1 IpExt:InOctets +44 IpExt:OutOctets +44 IpExt:InNoECTPkts +1
+  loose route allowed
+    counted Ip:InReceives +1 IpExt:InOctets +40 IpExt:InNoECTPkts +1
+# UDP
+  empty
+    udp got 0 bytes b'' from 10.7.0.9 5000 8:020000000a0700010a070001 2:40000000 1:00
+    counted Ip:InReceives +1 Ip:InDelivers +1 Udp:InDatagrams +1 IpExt:InOctets +28 IpExt:InNoECTPkts +1
+  7 bytes
+    counted Ip:InReceives +1 Ip:InDelivers +1 Udp:InErrors +1 IpExt:InOctets +27 IpExt:InNoECTPkts +1
+  length 7
+    counted Ip:InReceives +1 Ip:InDelivers +1 Udp:InErrors +1 IpExt:InOctets +32 IpExt:InNoECTPkts +1
+  length 0
+    counted Ip:InReceives +1 Ip:InDelivers +1 Udp:InErrors +1 IpExt:InOctets +32 IpExt:InNoECTPkts +1
+  length too long
+    counted Ip:InReceives +1 Ip:InDelivers +1 Udp:InErrors +1 IpExt:InOctets +32 IpExt:InNoECTPkts +1
+  length shorter than the packet
+    counted Ip:InReceives +1 Ip:InDelivers +1 Udp:InErrors +1 Udp:InCsumErrors +1 IpExt:InOctets +36 IpExt:InNoECTPkts +1
+  length shorter, no checksum
+    udp got 4 bytes b'data' from 10.7.0.9 5000 8:020000000a0700010a070001 2:40000000 1:00
+    counted Ip:InReceives +1 Ip:InDelivers +1 Udp:InDatagrams +1 IpExt:InOctets +36 IpExt:InNoECTPkts +1
+  bad checksum
+    counted Ip:InReceives +1 Ip:InDelivers +1 Udp:InErrors +1 Udp:InCsumErrors +1 IpExt:InOctets +32 IpExt:InNoECTPkts +1
+  no checksum
+    udp got 4 bytes b'data' from 10.7.0.9 5000 8:020000000a0700010a070001 2:40000000 1:00
+    counted Ip:InReceives +1 Ip:InDelivers +1 Udp:InDatagrams +1 IpExt:InOctets +32 IpExt:InNoECTPkts +1
+  closed port
+    > 10.7.0.1 to 10.7.0.9, ttl 64, protocol 1, length 60, tos c0, type 3 code 3, 00000000, about 32 bytes
+    counted Ip:InReceives +1 Ip:InDelivers +1 Ip:OutRequests +1 Ip:OutTransmits +1 Icmp:OutMsgs +1 Icmp:OutDestUnreachs +1 IcmpMsg:OutType3 +1 Udp:NoPorts +1 IpExt:InOctets +32 IpExt:OutOctets +60 IpExt:InNoECTPkts +1
+  closed port, bad checksum
+    counted Ip:InReceives +1 Ip:InDelivers +1 Udp:InErrors +1 Udp:InCsumErrors +1 IpExt:InOctets +32 IpExt:InNoECTPkts +1
+  closed port, long
+    > 10.7.0.1 to 10.7.0.9, ttl 64, protocol 1, length 576, tos c0, type 3 code 3, 00000000, about 548 bytes
+    counted Ip:InReceives +1 Ip:InDelivers +1 Ip:OutRequests +1 Ip:OutTransmits +1 Icmp:OutMsgs +1 Icmp:OutDestUnreachs +1 IcmpMsg:OutType3 +1 Udp:NoPorts +1 IpExt:InOctets +1228 IpExt:OutOctets +576 IpExt:InNoECTPkts +1
+  port 0
+    > 10.7.0.1 to 10.7.0.9, ttl 64, protocol 1, length 60, tos c0, type 3 code 3, 00000000, about 32 bytes
+    counted Ip:InReceives +1 Ip:InDelivers +1 Ip:OutRequests +1 Ip:OutTransmits +1 Icmp:OutMsgs +1 Icmp:OutDestUnreachs +1 IcmpMsg:OutType3 +1 Udp:NoPorts +1 IpExt:InOctets +32 IpExt:OutOctets +60 IpExt:InNoECTPkts +1
+# ICMP
+  type 0
+    icmp got 32 bytes 4500002000070000400166bf0a0700090a07000100003b36 0001000261626364 from 10.7.0.9 0 
+    counted Ip:InReceives +1 Ip:InDelivers +1 Icmp:InMsgs +1 Icmp:InEchoReps +1 IcmpMsg:InType0 +1 IpExt:InOctets +32 IpExt:InNoECTPkts +1
+  type 1
+    icmp got 32 bytes 4500002000070000400166bf0a0700090a07000101003a36 0001000261626364 from 10.7.0.9 0 
+    counted Ip:InReceives +1 Ip:InDelivers +1 Icmp:InMsgs +1 IcmpMsg:InType1 +1 IpExt:InOctets +32 IpExt:InNoECTPkts +1
+  type 2
+    icmp got 32 bytes 4500002000070000400166bf0a0700090a07000102003936 0001000261626364 from 10.7.0.9 0 
+    counted Ip:InReceives +1 Ip:InDelivers +1 Icmp:InMsgs +1 IcmpMsg:InType2 +1 IpExt:InOctets +32 IpExt:InNoECTPkts +1
+  type 3
+    icmp got 32 bytes 4500002000070000400166bf0a0700090a07000103003836 0001000261626364 from 10.7.0.9 0 
+    counted Ip:InReceives +1 Ip:InDelivers +1 Icmp:InMsgs +1 Icmp:InErrors +1 Icmp:InDestUnreachs +1 IcmpMsg:InType3 +1 IpExt:InOctets +32 IpExt:InNoECTPkts +1
+  type 4
+    icmp got 32 bytes 4500002000070000400166bf0a0700090a07000104003736 0001000261626364 from 10.7.0.9 0 
+    counted Ip:InReceives +1 Ip:InDelivers +1 Icmp:InMsgs +1 Icmp:InErrors +1 Icmp:InSrcQuenchs +1 IcmpMsg:InType4 +1 IpExt:InOctets +32 IpExt:InNoECTPkts +1
+  type 5
+    icmp got 32 bytes 4500002000070000400166bf0a0700090a07000105003636 0001000261626364 from 10.7.0.9 0 
+    counted Ip:InReceives +1 Ip:InDelivers +1 Icmp:InMsgs +1 Icmp:InErrors +1 Icmp:InRedirects +1 IcmpMsg:InType5 +1 IpExt:InOctets +32 IpExt:InNoECTPkts +1
+  type 6
+    icmp got 32 bytes 4500002000070000400166bf0a0700090a07000106003536 0001000261626364 from 10.7.0.9 0 
+    counted Ip:InReceives +1 Ip:InDelivers +1 Icmp:InMsgs +1 IcmpMsg:InType6 +1 IpExt:InOctets +32 IpExt:InNoECTPkts +1
+  type 7
+    icmp got 32 bytes 4500002000070000400166bf0a0700090a07000107003436 0001000261626364 from 10.7.0.9 0 
+    counted Ip:InReceives +1 Ip:InDelivers +1 Icmp:InMsgs +1 IcmpMsg:InType7 +1 IpExt:InOctets +32 IpExt:InNoECTPkts +1
+  type 8
+    > 10.7.0.1 to 10.7.0.9, ttl 64, protocol 1, length 32, type 0 code 0, 00010002, 61626364
+    icmp got 32 bytes 4500002000070000400166bf0a0700090a07000108003336 0001000261626364 from 10.7.0.9 0 
+    counted Ip:InReceives +1 Ip:InDelivers +1 Ip:OutRequests +1 Ip:OutTransmits +1 Icmp:InMsgs +1 Icmp:InEchos +1 Icmp:OutMsgs +1 Icmp:OutEchoReps +1 IcmpMsg:InType8 +1 IcmpMsg:OutType0 +1 IpExt:InOctets +32 IpExt:OutOctets +32 IpExt:InNoECTPkts +1
+  type 9
+    icmp got 32 bytes 4500002000070000400166bf0a0700090a07000109003236 0001000261626364 from 10.7.0.9 0 
+    counted Ip:InReceives +1 Ip:InDelivers +1 Icmp:InMsgs +1 IcmpMsg:InType9 +1 IpExt:InOctets +32 IpExt:InNoECTPkts +1
+  type 10
+    icmp got 32 bytes 4500002000070000400166bf0a0700090a0700010a003136 0001000261626364 from 10.7.0.9 0 
+    counted Ip:InReceives +1 Ip:InDelivers +1 Icmp:InMsgs +1 IcmpMsg:InType10 +1 IpExt:InOctets +32 IpExt:InNoECTPkts +1
+  type 11
+    icmp got 32 bytes 4500002000070000400166bf0a0700090a0700010b003036 0001000261626364 from 10.7.0.9 0 
+    counted Ip:InReceives +1 Ip:InDelivers +1 Icmp:InMsgs +1 Icmp:InErrors +1 Icmp:InTimeExcds +1 IcmpMsg:InType11 +1 IpExt:InOctets +32 IpExt:InNoECTPkts +1
+  type 12
+    icmp got 32 bytes 4500002000070000400166bf0a0700090a0700010c002f36 0001000261626364 from 10.7.0.9 0 
+    counted Ip:InReceives +1 Ip:InDelivers +1 Icmp:InMsgs +1 Icmp:InErrors +1 Icmp:InParmProbs +1 IcmpMsg:InType12 +1 IpExt:InOctets +32 IpExt:InNoECTPkts +1
+  type 13
+    > 10.7.0.1 to 10.7.0.9, ttl 64, protocol 1, length 40, type 14 code 0, 00010002, 6162636454494d4554494d45
+    icmp got 32 bytes 4500002000070000400166bf0a0700090a0700010d002e36 0001000261626364 from 10.7.0.9 0 
+    counted Ip:InReceives +1 Ip:InDelivers +1 Ip:OutRequests +1 Ip:OutTransmits +1 Icmp:InMsgs +1 Icmp:InTimestamps +1 Icmp:OutMsgs +1 Icmp:OutEchoReps +1 IcmpMsg:InType13 +1 IcmpMsg:OutType0 +1 IpExt:InOctets +32 IpExt:OutOctets +40 IpExt:InNoECTPkts +1
+  type 14
+    icmp got 32 bytes 4500002000070000400166bf0a0700090a0700010e002d36 0001000261626364 from 10.7.0.9 0 
+    counted Ip:InReceives +1 Ip:InDelivers +1 Icmp:InMsgs +1 Icmp:InTimestampReps +1 IcmpMsg:InType14 +1 IpExt:InOctets +32 IpExt:InNoECTPkts +1
+  type 15
+    icmp got 32 bytes 4500002000070000400166bf0a0700090a0700010f002c36 0001000261626364 from 10.7.0.9 0 
+    counted Ip:InReceives +1 Ip:InDelivers +1 Icmp:InMsgs +1 IcmpMsg:InType15 +1 IpExt:InOctets +32 IpExt:InNoECTPkts +1
+  type 16
+    icmp got 32 bytes 4500002000070000400166bf0a0700090a07000110002b36 0001000261626364 from 10.7.0.9 0 
+    counted Ip:InReceives +1 Ip:InDelivers +1 Icmp:InMsgs +1 IcmpMsg:InType16 +1 IpExt:InOctets +32 IpExt:InNoECTPkts +1
+  type 17
+    icmp got 32 bytes 4500002000070000400166bf0a0700090a07000111002a36 0001000261626364 from 10.7.0.9 0 
+    counted Ip:InReceives +1 Ip:InDelivers +1 Icmp:InMsgs +1 Icmp:InAddrMasks +1 IcmpMsg:InType17 +1 IpExt:InOctets +32 IpExt:InNoECTPkts +1
+  type 18
+    icmp got 32 bytes 4500002000070000400166bf0a0700090a07000112002936 0001000261626364 from 10.7.0.9 0 
+    counted Ip:InReceives +1 Ip:InDelivers +1 Icmp:InMsgs +1 Icmp:InAddrMaskReps +1 IcmpMsg:InType18 +1 IpExt:InOctets +32 IpExt:InNoECTPkts +1
+  type 19
+    icmp got 32 bytes 4500002000070000400166bf0a0700090a07000113002836 0001000261626364 from 10.7.0.9 0 
+    counted Ip:InReceives +1 Ip:InDelivers +1 Icmp:InMsgs +1 Icmp:InErrors +1 IcmpMsg:InType19 +1 IpExt:InOctets +32 IpExt:InNoECTPkts +1
+  type 250
+    icmp got 32 bytes 4500002000070000400166bf0a0700090a070001fa004135 0001000261626364 from 10.7.0.9 0 
+    counted Ip:InReceives +1 Ip:InDelivers +1 Icmp:InMsgs +1 Icmp:InErrors +1 IcmpMsg:InType250 +1 IpExt:InOctets +32 IpExt:InNoECTPkts +1
+  echo, code 5
+    > 10.7.0.1 to 10.7.0.9, ttl 64, protocol 1, length 32, type 0 code 5, 00010002, 61626364
+    icmp got 32 bytes 4500002000070000400166bf0a0700090a07000108053331 0001000261626364 from 10.7.0.9 0 
+    counted Ip:InReceives +1 Ip:InDelivers +1 Ip:OutRequests +1 Ip:OutTransmits +1 Icmp:InMsgs +1 Icmp:InEchos +1 Icmp:OutMsgs +1 Icmp:OutEchoReps +1 IcmpMsg:InType8 +1 IcmpMsg:OutType0 +1 IpExt:InOctets +32 IpExt:OutOctets +32 IpExt:InNoECTPkts +1
+  echo, bad checksum
+    icmp got 32 bytes 4500002000070000400166bf0a0700090a07000108003236 0001000261626364 from 10.7.0.9 0 
+    counted Ip:InReceives +1 Ip:InDelivers +1 Icmp:InMsgs +1 Icmp:InErrors +1 Icmp:InCsumErrors +1 IpExt:InOctets +32 IpExt:InNoECTPkts +1
+  echo, long
+    > 10.7.0.1 to 10.7.0.9, ttl 64, protocol 1, length 1428, type 0 code 0, 00010002, 7878787878787878787878787878787878787878
+    icmp got 1428 bytes 45000594000700004001614b0a0700090a07000108008e93 0001000278787878787878787878787878787878 from 10.7.0.9 0 
+    counted Ip:InReceives +1 Ip:InDelivers +1 Ip:OutRequests +1 Ip:OutTransmits +1 Icmp:InMsgs +1 Icmp:InEchos +1 Icmp:OutMsgs +1 Icmp:OutEchoReps +1 IcmpMsg:InType8 +1 IcmpMsg:OutType0 +1 IpExt:InOctets +1428 IpExt:OutOctets +1428 IpExt:InNoECTPkts +1
+  echo, tos and ttl
+    > 10.7.0.1 to 10.7.0.9, ttl 64, protocol 1, length 32, tos b9, type 0 code 0, 00010002, 61626364
+    icmp got 32 bytes 45b90020000700000301a3060a0700090a07000108003336 0001000261626364 from 10.7.0.9 0 
+    counted Ip:InReceives +1 Ip:InDelivers +1 Ip:OutRequests +1 Ip:OutTransmits +1 Icmp:InMsgs +1 Icmp:InEchos +1 Icmp:OutMsgs +1 Icmp:OutEchoReps +1 IcmpMsg:InType8 +1 IcmpMsg:OutType0 +1 IpExt:InOctets +32 IpExt:OutOctets +32 IpExt:InECT1Pkts +1
+  echo, nothing else
+    counted Ip:InReceives +1 Ip:InDelivers +1 Icmp:InMsgs +1 Icmp:InErrors +1 IpExt:InOctets +24 IpExt:InNoECTPkts +1
+  echo, 5 bytes
+    counted Ip:InReceives +1 Ip:InDelivers +1 Icmp:InMsgs +1 Icmp:InErrors +1 IpExt:InOctets +25 IpExt:InNoECTPkts +1
+  echo, 7 bytes in all
+    counted Ip:InReceives +1 Ip:InDelivers +1 Icmp:InMsgs +1 Icmp:InErrors +1 IpExt:InOctets +27 IpExt:InNoECTPkts +1
+  echo, DF
+    > 10.7.0.1 to 10.7.0.9, ttl 64, protocol 1, length 32, type 0 code 0, 00010002, 61626364
+    icmp got 32 bytes 4500002000074000400126bf0a0700090a07000108003336 0001000261626364 from 10.7.0.9 0 
+    counted Ip:InReceives +1 Ip:InDelivers +1 Ip:OutRequests +1 Ip:OutTransmits +1 Icmp:InMsgs +1 Icmp:InEchos +1 Icmp:OutMsgs +1 Icmp:OutEchoReps +1 IcmpMsg:InType8 +1 IcmpMsg:OutType0 +1 IpExt:InOctets +32 IpExt:OutOctets +32 IpExt:InNoECTPkts +1
+  echo to 10.7.0.255
+    icmp got 32 bytes 4500002000070000400165c10a0700090a0700ff08003336 0001000261626364 from 10.7.0.9 0 
+    counted Ip:InReceives +1 Ip:InDelivers +1 Icmp:InMsgs +1 Icmp:InErrors +1 Icmp:InEchos +1 IcmpMsg:InType8 +1 IpExt:InBcastPkts +1 IpExt:InOctets +32 IpExt:InBcastOctets +32 IpExt:InNoECTPkts +1
+  echo to 224.0.0.1
+    icmp got 32 bytes 4500002000070000400190c50a070009e000000108003336 0001000261626364 from 10.7.0.9 0 
+    counted Ip:InReceives +1 Ip:InDelivers +1 Icmp:InMsgs +1 Icmp:InErrors +1 Icmp:InEchos +1 IcmpMsg:InType8 +1 IpExt:InMcastPkts +1 IpExt:InOctets +32 IpExt:InMcastOctets +32 IpExt:InNoECTPkts +1
+  echo to 127.0.0.1
+    counted Ip:InReceives +1 IpExt:InOctets +32 IpExt:InNoECTPkts +1
+  echo to 10.7.0.255, allowed
+    > 10.7.0.1 to 10.7.0.9, ttl 64, protocol 1, length 32, type 0 code 0, 00010002, 61626364
+    icmp got 32 bytes 4500002000070000400165c10a0700090a0700ff08003336 0001000261626364 from 10.7.0.9 0 
+    counted Ip:InReceives +1 Ip:InDelivers +1 Ip:OutRequests +1 Ip:OutTransmits +1 Icmp:InMsgs +1 Icmp:InEchos +1 Icmp:OutMsgs +1 Icmp:OutEchoReps +1 IcmpMsg:InType8 +1 IcmpMsg:OutType0 +1 IpExt:InBcastPkts +1 IpExt:InOctets +32 IpExt:OutOctets +32 IpExt:InBcastOctets +32 IpExt:InNoECTPkts +1
+  echo to 224.0.0.1, allowed
+    > 10.7.0.1 to 10.7.0.9, ttl 64, protocol 1, length 32, type 0 code 0, 00010002, 61626364
+    icmp got 32 bytes 4500002000070000400190c50a070009e000000108003336 0001000261626364 from 10.7.0.9 0 
+    counted Ip:InReceives +1 Ip:InDelivers +1 Ip:OutRequests +1 Ip:OutTransmits +1 Icmp:InMsgs +1 Icmp:InEchos +1 Icmp:OutMsgs +1 Icmp:OutEchoReps +1 IcmpMsg:InType8 +1 IcmpMsg:OutType0 +1 IpExt:InMcastPkts +1 IpExt:InOctets +32 IpExt:OutOctets +32 IpExt:InMcastOctets +32 IpExt:InNoECTPkts +1
+  an answer to nothing
+    icmp got 32 bytes 4500002000070000400166bf0a0700090a07000100003b36 0001000261626364 from 10.7.0.9 0 
+    counted Ip:InReceives +1 Ip:InDelivers +1 Icmp:InMsgs +1 Icmp:InEchoReps +1 IcmpMsg:InType0 +1 IpExt:InOctets +32 IpExt:InNoECTPkts +1
+  unreachable about nothing of ours
+    icmp got 60 bytes 4500003c00070000400166a30a0700090a07000103031132 000000004500002000070000401166af0a070001 from 10.7.0.9 0 
+    counted Ip:InReceives +1 Ip:InDelivers +1 Icmp:InMsgs +1 Icmp:InErrors +1 Icmp:InDestUnreachs +1 IcmpMsg:InType3 +1 IpExt:InOctets +60 IpExt:InNoECTPkts +1
+  unreachable, short
+    icmp got 55 bytes 4500003700070000400166a80a0700090a0700010303eac7 000000004500002000070000401166af0a070001 from 10.7.0.9 0 
+    counted Ip:InReceives +1 Ip:InDelivers +1 Icmp:InMsgs +1 Icmp:InErrors +1 Icmp:InDestUnreachs +1 IcmpMsg:InType3 +1 IpExt:InOctets +55 IpExt:InNoECTPkts +1
+  unreachable, very short
+    icmp got 47 bytes 4500002f00070000400166b00a0700090a0700010303fd05 000000004500002000070000401166af0a070001 from 10.7.0.9 0 
+    counted Ip:InReceives +1 Ip:InDelivers +1 Icmp:InMsgs +1 Icmp:InErrors +1 Icmp:InDestUnreachs +1 IcmpMsg:InType3 +1 IpExt:InOctets +47 IpExt:InNoECTPkts +1
+  unreachable from somebody else
+    icmp got 60 bytes 4500003c00070000400166a30a0700090a07000103031132 000000004500002000070000401166af0a070009 from 10.7.0.9 0 
+    counted Ip:InReceives +1 Ip:InDelivers +1 Icmp:InMsgs +1 Icmp:InErrors +1 Icmp:InDestUnreachs +1 IcmpMsg:InType3 +1 IpExt:InOctets +60 IpExt:InNoECTPkts +1
+  exceeded
+    icmp got 60 bytes 4500003c00070000400166a30a0700090a0700010b000935 000000004500002000070000401166af0a070001 from 10.7.0.9 0 
+    counted Ip:InReceives +1 Ip:InDelivers +1 Icmp:InMsgs +1 Icmp:InErrors +1 Icmp:InTimeExcds +1 IcmpMsg:InType11 +1 IpExt:InOctets +60 IpExt:InNoECTPkts +1
+  redirect
+    icmp got 60 bytes 4500003c00070000400166a30a0700090a0700010501052a 0a0700034500002000070000401166af0a070001 from 10.7.0.9 0 
+    counted Ip:InReceives +1 Ip:InDelivers +1 Icmp:InMsgs +1 Icmp:InErrors +1 Icmp:InRedirects +1 IcmpMsg:InType5 +1 IpExt:InOctets +60 IpExt:InNoECTPkts +1
+  time request without a time
+    icmp got 28 bytes 4500001c00070000400166c30a0700090a0700010d00f2fc 00010002 from 10.7.0.9 0 
+    counted Ip:InReceives +1 Ip:InDelivers +1 Icmp:InMsgs +1 Icmp:InErrors +1 Icmp:InTimestamps +1 IcmpMsg:InType13 +1 IpExt:InOctets +28 IpExt:InNoECTPkts +1
+  time request to everybody
+    > 10.7.0.1 to 10.7.0.9, ttl 64, protocol 1, length 40, type 14 code 0, 00010002, 6162636454494d4554494d45
+    icmp got 32 bytes 4500002000070000400165c10a0700090a0700ff0d002e36 0001000261626364 from 10.7.0.9 0 
+    counted Ip:InReceives +1 Ip:InDelivers +1 Ip:OutRequests +1 Ip:OutTransmits +1 Icmp:InMsgs +1 Icmp:InTimestamps +1 Icmp:OutMsgs +1 Icmp:OutEchoReps +1 IcmpMsg:InType13 +1 IcmpMsg:OutType0 +1 IpExt:InBcastPkts +1 IpExt:InOctets +32 IpExt:OutOctets +40 IpExt:InBcastOctets +32 IpExt:InNoECTPkts +1
+  time request to everybody, ignored
+    icmp got 32 bytes 4500002000070000400165c10a0700090a0700ff0d002e36 0001000261626364 from 10.7.0.9 0 
+    counted Ip:InReceives +1 Ip:InDelivers +1 Icmp:InMsgs +1 Icmp:InErrors +1 Icmp:InTimestamps +1 IcmpMsg:InType13 +1 IpExt:InBcastPkts +1 IpExt:InOctets +32 IpExt:InBcastOctets +32 IpExt:InNoECTPkts +1
+  echo, ignored
+    icmp got 32 bytes 4500002000070000400166bf0a0700090a07000108003336 0001000261626364 from 10.7.0.9 0 
+    counted Ip:InReceives +1 Ip:InDelivers +1 Icmp:InMsgs +1 Icmp:InEchos +1 IcmpMsg:InType8 +1 IpExt:InOctets +32 IpExt:InNoECTPkts +1
+# ICMP about packets of ours
+  type 3 code 0
+    icmp got 60 bytes 4500003c00070000400166a30a0700090a070001030009f5 050002404500002000070000401166af0a070001 from 10.7.0.9 0 
+    counted Ip:InReceives +1 Ip:InDelivers +1 Icmp:InMsgs +1 Icmp:InDestUnreachs +1 IcmpMsg:InType3 +1 IpExt:InOctets +60 IpExt:InNoECTPkts +1
+    socket has 0
+  type 3 code 1
+    icmp got 60 bytes 4500003c00070000400166a30a0700090a070001030109f4 050002404500002000070000401166af0a070001 from 10.7.0.9 0 
+    counted Ip:InReceives +1 Ip:InDelivers +1 Icmp:InMsgs +1 Icmp:InDestUnreachs +1 IcmpMsg:InType3 +1 IpExt:InOctets +60 IpExt:InNoECTPkts +1
+    socket has 0
+  type 3 code 2
+    icmp got 60 bytes 4500003c00070000400166a30a0700090a070001030209f3 050002404500002000070000401166af0a070001 from 10.7.0.9 0 
+    counted Ip:InReceives +1 Ip:InDelivers +1 Icmp:InMsgs +1 Icmp:InDestUnreachs +1 IcmpMsg:InType3 +1 IpExt:InOctets +60 IpExt:InNoECTPkts +1
+    socket has 0
+  type 3 code 3
+    icmp got 60 bytes 4500003c00070000400166a30a0700090a070001030309f2 050002404500002000070000401166af0a070001 from 10.7.0.9 0 
+    counted Ip:InReceives +1 Ip:InDelivers +1 Icmp:InMsgs +1 Icmp:InDestUnreachs +1 IcmpMsg:InType3 +1 IpExt:InOctets +60 IpExt:InNoECTPkts +1
+    socket has 0
+  type 3 code 4
+    icmp got 60 bytes 4500003c00070000400166a30a0700090a070001030409f1 050002404500002000070000401166af0a070001 from 10.7.0.9 0 
+    counted Ip:InReceives +1 Ip:InDelivers +1 Icmp:InMsgs +1 Icmp:InDestUnreachs +1 IcmpMsg:InType3 +1 IpExt:InOctets +60 IpExt:InNoECTPkts +1
+    socket has 0
+  type 3 code 5
+    icmp got 60 bytes 4500003c00070000400166a30a0700090a070001030509f0 050002404500002000070000401166af0a070001 from 10.7.0.9 0 
+    counted Ip:InReceives +1 Ip:InDelivers +1 Icmp:InMsgs +1 Icmp:InDestUnreachs +1 IcmpMsg:InType3 +1 IpExt:InOctets +60 IpExt:InNoECTPkts +1
+    socket has 0
+  type 3 code 13
+    icmp got 60 bytes 4500003c00070000400166a30a0700090a070001030d09e8 050002404500002000070000401166af0a070001 from 10.7.0.9 0 
+    counted Ip:InReceives +1 Ip:InDelivers +1 Icmp:InMsgs +1 Icmp:InDestUnreachs +1 IcmpMsg:InType3 +1 IpExt:InOctets +60 IpExt:InNoECTPkts +1
+    socket has 0
+  type 3 code 15
+    icmp got 60 bytes 4500003c00070000400166a30a0700090a070001030f09e6 050002404500002000070000401166af0a070001 from 10.7.0.9 0 
+    counted Ip:InReceives +1 Ip:InDelivers +1 Icmp:InMsgs +1 Icmp:InDestUnreachs +1 IcmpMsg:InType3 +1 IpExt:InOctets +60 IpExt:InNoECTPkts +1
+    socket has 0
+  type 3 code 16
+    icmp got 60 bytes 4500003c00070000400166a30a0700090a070001031009e5 050002404500002000070000401166af0a070001 from 10.7.0.9 0 
+    counted Ip:InReceives +1 Ip:InDelivers +1 Icmp:InMsgs +1 Icmp:InDestUnreachs +1 IcmpMsg:InType3 +1 IpExt:InOctets +60 IpExt:InNoECTPkts +1
+    socket has 0
+  type 4 code 0
+    icmp got 60 bytes 4500003c00070000400166a30a0700090a070001040008f5 050002404500002000070000401166af0a070001 from 10.7.0.9 0 
+    counted Ip:InReceives +1 Ip:InDelivers +1 Icmp:InMsgs +1 Icmp:InSrcQuenchs +1 IcmpMsg:InType4 +1 IpExt:InOctets +60 IpExt:InNoECTPkts +1
+    socket has 0
+  type 5 code 1
+    icmp got 60 bytes 4500003c00070000400166a30a0700090a070001050107f4 050002404500002000070000401166af0a070001 from 10.7.0.9 0 
+    counted Ip:InReceives +1 Ip:InDelivers +1 Icmp:InMsgs +1 Icmp:InRedirects +1 IcmpMsg:InType5 +1 IpExt:InOctets +60 IpExt:InNoECTPkts +1
+    socket has 0
+  type 5 code 4
+    icmp got 60 bytes 4500003c00070000400166a30a0700090a070001050407f1 050002404500002000070000401166af0a070001 from 10.7.0.9 0 
+    counted Ip:InReceives +1 Ip:InDelivers +1 Icmp:InMsgs +1 Icmp:InRedirects +1 IcmpMsg:InType5 +1 IpExt:InOctets +60 IpExt:InNoECTPkts +1
+    socket has 0
+  type 11 code 0
+    icmp got 60 bytes 4500003c00070000400166a30a0700090a0700010b0001f5 050002404500002000070000401166af0a070001 from 10.7.0.9 0 
+    counted Ip:InReceives +1 Ip:InDelivers +1 Icmp:InMsgs +1 Icmp:InTimeExcds +1 IcmpMsg:InType11 +1 IpExt:InOctets +60 IpExt:InNoECTPkts +1
+    socket has 0
+  type 11 code 1
+    icmp got 60 bytes 4500003c00070000400166a30a0700090a0700010b0101f4 050002404500002000070000401166af0a070001 from 10.7.0.9 0 
+    counted Ip:InReceives +1 Ip:InDelivers +1 Icmp:InMsgs +1 Icmp:InTimeExcds +1 IcmpMsg:InType11 +1 IpExt:InOctets +60 IpExt:InNoECTPkts +1
+    socket has 0
+  type 11 code 2
+    icmp got 60 bytes 4500003c00070000400166a30a0700090a0700010b0201f3 050002404500002000070000401166af0a070001 from 10.7.0.9 0 
+    counted Ip:InReceives +1 Ip:InDelivers +1 Icmp:InMsgs +1 Icmp:InTimeExcds +1 IcmpMsg:InType11 +1 IpExt:InOctets +60 IpExt:InNoECTPkts +1
+    socket has 0
+  type 12 code 0
+    icmp got 60 bytes 4500003c00070000400166a30a0700090a0700010c0000f5 050002404500002000070000401166af0a070001 from 10.7.0.9 0 
+    counted Ip:InReceives +1 Ip:InDelivers +1 Icmp:InMsgs +1 Icmp:InParmProbs +1 IcmpMsg:InType12 +1 IpExt:InOctets +60 IpExt:InNoECTPkts +1
+    socket has 0
+  type 12 code 1
+    icmp got 60 bytes 4500003c00070000400166a30a0700090a0700010c0100f4 050002404500002000070000401166af0a070001 from 10.7.0.9 0 
+    counted Ip:InReceives +1 Ip:InDelivers +1 Icmp:InMsgs +1 Icmp:InParmProbs +1 IcmpMsg:InType12 +1 IpExt:InOctets +60 IpExt:InNoECTPkts +1
+    socket has 0
+  type 3 code 0, connected
+    icmp got 60 bytes 4500003c00070000400166a30a0700090a070001030009f5 050002404500002000070000401166af0a070001 from 10.7.0.9 0 
+    counted Ip:InReceives +1 Ip:InDelivers +1 Icmp:InMsgs +1 Icmp:InDestUnreachs +1 IcmpMsg:InType3 +1 IpExt:InOctets +60 IpExt:InNoECTPkts +1
+    socket has 0
+  type 3 code 1, connected
+    icmp got 60 bytes 4500003c00070000400166a30a0700090a070001030109f4 050002404500002000070000401166af0a070001 from 10.7.0.9 0 
+    counted Ip:InReceives +1 Ip:InDelivers +1 Icmp:InMsgs +1 Icmp:InDestUnreachs +1 IcmpMsg:InType3 +1 IpExt:InOctets +60 IpExt:InNoECTPkts +1
+    socket has 0
+  type 3 code 2, connected
+    icmp got 60 bytes 4500003c00070000400166a30a0700090a070001030209f3 050002404500002000070000401166af0a070001 from 10.7.0.9 0 
+    counted Ip:InReceives +1 Ip:InDelivers +1 Icmp:InMsgs +1 Icmp:InDestUnreachs +1 IcmpMsg:InType3 +1 IpExt:InOctets +60 IpExt:InNoECTPkts +1
+    socket has 92
+  type 3 code 3, connected
+    icmp got 60 bytes 4500003c00070000400166a30a0700090a070001030309f2 050002404500002000070000401166af0a070001 from 10.7.0.9 0 
+    counted Ip:InReceives +1 Ip:InDelivers +1 Icmp:InMsgs +1 Icmp:InDestUnreachs +1 IcmpMsg:InType3 +1 IpExt:InOctets +60 IpExt:InNoECTPkts +1
+    socket has 111
+  type 3 code 4, connected
+    icmp got 60 bytes 4500003c00070000400166a30a0700090a070001030409f1 050002404500002000070000401166af0a070001 from 10.7.0.9 0 
+    counted Ip:InReceives +1 Ip:InDelivers +1 Icmp:InMsgs +1 Icmp:InDestUnreachs +1 IcmpMsg:InType3 +1 IpExt:InOctets +60 IpExt:InNoECTPkts +1
+    socket has 90
+  type 3 code 5, connected
+    icmp got 60 bytes 4500003c00070000400166a30a0700090a070001030509f0 050002404500002000070000401166af0a070001 from 10.7.0.9 0 
+    counted Ip:InReceives +1 Ip:InDelivers +1 Icmp:InMsgs +1 Icmp:InDestUnreachs +1 IcmpMsg:InType3 +1 IpExt:InOctets +60 IpExt:InNoECTPkts +1
+    socket has 0
+  type 3 code 13, connected
+    icmp got 60 bytes 4500003c00070000400166a30a0700090a070001030d09e8 050002404500002000070000401166af0a070001 from 10.7.0.9 0 
+    counted Ip:InReceives +1 Ip:InDelivers +1 Icmp:InMsgs +1 Icmp:InDestUnreachs +1 IcmpMsg:InType3 +1 IpExt:InOctets +60 IpExt:InNoECTPkts +1
+    socket has 113
+  type 3 code 15, connected
+    icmp got 60 bytes 4500003c00070000400166a30a0700090a070001030f09e6 050002404500002000070000401166af0a070001 from 10.7.0.9 0 
+    counted Ip:InReceives +1 Ip:InDelivers +1 Icmp:InMsgs +1 Icmp:InDestUnreachs +1 IcmpMsg:InType3 +1 IpExt:InOctets +60 IpExt:InNoECTPkts +1
+    socket has 113
+  type 3 code 16, connected
+    icmp got 60 bytes 4500003c00070000400166a30a0700090a070001031009e5 050002404500002000070000401166af0a070001 from 10.7.0.9 0 
+    counted Ip:InReceives +1 Ip:InDelivers +1 Icmp:InMsgs +1 Icmp:InDestUnreachs +1 IcmpMsg:InType3 +1 IpExt:InOctets +60 IpExt:InNoECTPkts +1
+    socket has 0
+  type 4 code 0, connected
+    icmp got 60 bytes 4500003c00070000400166a30a0700090a070001040008f5 050002404500002000070000401166af0a070001 from 10.7.0.9 0 
+    counted Ip:InReceives +1 Ip:InDelivers +1 Icmp:InMsgs +1 Icmp:InSrcQuenchs +1 IcmpMsg:InType4 +1 IpExt:InOctets +60 IpExt:InNoECTPkts +1
+    socket has 0
+  type 5 code 1, connected
+    icmp got 60 bytes 4500003c00070000400166a30a0700090a070001050107f4 050002404500002000070000401166af0a070001 from 10.7.0.9 0 
+    counted Ip:InReceives +1 Ip:InDelivers +1 Icmp:InMsgs +1 Icmp:InRedirects +1 IcmpMsg:InType5 +1 IpExt:InOctets +60 IpExt:InNoECTPkts +1
+    socket has 0
+  type 5 code 4, connected
+    icmp got 60 bytes 4500003c00070000400166a30a0700090a070001050407f1 050002404500002000070000401166af0a070001 from 10.7.0.9 0 
+    counted Ip:InReceives +1 Ip:InDelivers +1 Icmp:InMsgs +1 Icmp:InRedirects +1 IcmpMsg:InType5 +1 IpExt:InOctets +60 IpExt:InNoECTPkts +1
+    socket has 0
+  type 11 code 0, connected
+    icmp got 60 bytes 4500003c00070000400166a30a0700090a0700010b0001f5 050002404500002000070000401166af0a070001 from 10.7.0.9 0 
+    counted Ip:InReceives +1 Ip:InDelivers +1 Icmp:InMsgs +1 Icmp:InTimeExcds +1 IcmpMsg:InType11 +1 IpExt:InOctets +60 IpExt:InNoECTPkts +1
+    socket has 0
+  type 11 code 1, connected
+    icmp got 60 bytes 4500003c00070000400166a30a0700090a0700010b0101f4 050002404500002000070000401166af0a070001 from 10.7.0.9 0 
+    counted Ip:InReceives +1 Ip:InDelivers +1 Icmp:InMsgs +1 Icmp:InTimeExcds +1 IcmpMsg:InType11 +1 IpExt:InOctets +60 IpExt:InNoECTPkts +1
+    socket has 0
+  type 11 code 2, connected
+    icmp got 60 bytes 4500003c00070000400166a30a0700090a0700010b0201f3 050002404500002000070000401166af0a070001 from 10.7.0.9 0 
+    counted Ip:InReceives +1 Ip:InDelivers +1 Icmp:InMsgs +1 Icmp:InTimeExcds +1 IcmpMsg:InType11 +1 IpExt:InOctets +60 IpExt:InNoECTPkts +1
+    socket has 0
+  type 12 code 0, connected
+    icmp got 60 bytes 4500003c00070000400166a30a0700090a0700010c0000f5 050002404500002000070000401166af0a070001 from 10.7.0.9 0 
+    counted Ip:InReceives +1 Ip:InDelivers +1 Icmp:InMsgs +1 Icmp:InParmProbs +1 IcmpMsg:InType12 +1 IpExt:InOctets +60 IpExt:InNoECTPkts +1
+    socket has 71
+  type 12 code 1, connected
+    icmp got 60 bytes 4500003c00070000400166a30a0700090a0700010c0100f4 050002404500002000070000401166af0a070001 from 10.7.0.9 0 
+    counted Ip:InReceives +1 Ip:InDelivers +1 Icmp:InMsgs +1 Icmp:InParmProbs +1 IcmpMsg:InType12 +1 IpExt:InOctets +60 IpExt:InNoECTPkts +1
+    socket has 71
+  unreachable, TCP listener
+    icmp got 68 bytes 45000044000700004001669b0a0700090a070001030385e9 000000004500002800070000400666b20a070001 from 10.7.0.9 0 
+    counted Ip:InReceives +1 Ip:InDelivers +1 Icmp:InMsgs +1 Icmp:InErrors +1 Icmp:InDestUnreachs +1 IcmpMsg:InType3 +1 IpExt:InOctets +68 IpExt:InNoECTPkts +1
+    socket has 0
+    socket has 0
+    socket has 0
+    socket has 0
+  unreachable, TCP nobody
+    icmp got 68 bytes 45000044000700004001669b0a0700090a070001030385e8 000000004500002800070000400666b20a070001 from 10.7.0.9 0 
+    counted Ip:InReceives +1 Ip:InDelivers +1 Icmp:InMsgs +1 Icmp:InErrors +1 Icmp:InDestUnreachs +1 IcmpMsg:InType3 +1 IpExt:InOctets +68 IpExt:InNoECTPkts +1
+    socket has 0
+    socket has 0
+    socket has 0
+    socket has 0
+  unreachable, UDP other peer
+    icmp got 60 bytes 4500003c00070000400166a30a0700090a07000103031132 000000004500002000070000401166af0a070001 from 10.7.0.9 0 
+    counted Ip:InReceives +1 Ip:InDelivers +1 Icmp:InMsgs +1 Icmp:InErrors +1 Icmp:InDestUnreachs +1 IcmpMsg:InType3 +1 IpExt:InOctets +60 IpExt:InNoECTPkts +1
+    socket has 0
+    socket has 0
+    socket has 0
+    socket has 0
+  unreachable, ICMP
+    icmp got 60 bytes 4500003c00070000400166a30a0700090a0700010303fcfc 000000004500002000070000400166bf0a070001 from 10.7.0.9 0 
+    counted Ip:InReceives +1 Ip:InDelivers +1 Icmp:InMsgs +1 Icmp:InDestUnreachs +1 IcmpMsg:InType3 +1 IpExt:InOctets +60 IpExt:InNoECTPkts +1
+    socket has 0
+    socket has 0
+    socket has 0
+    socket has 0
+  unreachable, raw protocol
+    icmp got 56 bytes 4500003800070000400166a70a0700090a07000103032c28 000000004500001c0007000040fd65c70a070001 from 10.7.0.9 0 
+    counted Ip:InReceives +1 Ip:InDelivers +1 Icmp:InMsgs +1 Icmp:InDestUnreachs +1 IcmpMsg:InType3 +1 IpExt:InOctets +56 IpExt:InNoECTPkts +1
+    socket has 0
+    socket has 0
+    socket has 0
+    socket has 0
+  unreachable, unknown protocol
+    icmp got 56 bytes 4500003800070000400166a70a0700090a07000103032c28 000000004500001c0007000040c865fc0a070001 from 10.7.0.9 0 
+    counted Ip:InReceives +1 Ip:InDelivers +1 Icmp:InMsgs +1 Icmp:InDestUnreachs +1 IcmpMsg:InType3 +1 IpExt:InOctets +56 IpExt:InNoECTPkts +1
+    socket has 0
+    socket has 0
+    socket has 0
+    socket has 0
+  unreachable, IGMP
+    icmp got 56 bytes 4500003800070000400166a70a0700090a07000103032c28 000000004500001c00070000400266c20a070001 from 10.7.0.9 0 
+    counted Ip:InReceives +1 Ip:InDelivers +1 Icmp:InMsgs +1 Icmp:InDestUnreachs +1 IcmpMsg:InType3 +1 IpExt:InOctets +56 IpExt:InNoECTPkts +1
+    socket has 0
+    socket has 0
+    socket has 0
+    socket has 0
+  unreachable, 27 bytes
+    icmp got 55 bytes 4500003700070000400166a80a0700090a0700010303eac7 000000004500002000070000401166af0a070001 from 10.7.0.9 0 
+    counted Ip:InReceives +1 Ip:InDelivers +1 Icmp:InMsgs +1 Icmp:InErrors +1 Icmp:InDestUnreachs +1 IcmpMsg:InType3 +1 IpExt:InOctets +55 IpExt:InNoECTPkts +1
+    socket has 0
+  unreachable, 28 bytes
+    icmp got 56 bytes 4500003800070000400166a70a0700090a0700010303e9f4 000000004500002000070000401166af0a070001 from 10.7.0.9 0 
+    counted Ip:InReceives +1 Ip:InDelivers +1 Icmp:InMsgs +1 Icmp:InDestUnreachs +1 IcmpMsg:InType3 +1 IpExt:InOctets +56 IpExt:InNoECTPkts +1
+    socket has 111
+  unreachable, 32 bytes
+    icmp got 60 bytes 4500003c00070000400166a30a0700090a07000103031132 000000004500002000070000401166af0a070001 from 10.7.0.9 0 
+    counted Ip:InReceives +1 Ip:InDelivers +1 Icmp:InMsgs +1 Icmp:InDestUnreachs +1 IcmpMsg:InType3 +1 IpExt:InOctets +60 IpExt:InNoECTPkts +1
+    socket has 111
+  unreachable, second fragment
+    icmp got 60 bytes 4500003c00070000400166a30a0700090a07000103031132 000000004500002000070002401166ad0a070001 from 10.7.0.9 0 
+    counted Ip:InReceives +1 Ip:InDelivers +1 Icmp:InMsgs +1 Icmp:InDestUnreachs +1 IcmpMsg:InType3 +1 IpExt:InOctets +60 IpExt:InNoECTPkts +1
+    socket has 111
+  unreachable, header of 16 bytes
+    icmp got 60 bytes 4500003c00070000400166a30a0700090a07000103031132 000000004400002000070000401167af0a070001 from 10.7.0.9 0 
+    counted Ip:InReceives +1 Ip:InDelivers +1 Icmp:InMsgs +1 Icmp:InErrors +1 Icmp:InDestUnreachs +1 IcmpMsg:InType3 +1 IpExt:InOctets +60 IpExt:InNoECTPkts +1
+    socket has 0
+  unreachable, sent to everybody
+    icmp got 60 bytes 4500003c00070000400165a50a0700090a0700ff03031132 000000004500002000070000401166af0a070001 from 10.7.0.9 0 
+    counted Ip:InReceives +1 Ip:InDelivers +1 Icmp:InMsgs +1 Icmp:InErrors +1 Icmp:InDestUnreachs +1 IcmpMsg:InType3 +1 IpExt:InBcastPkts +1 IpExt:InOctets +60 IpExt:InBcastOctets +60 IpExt:InNoECTPkts +1
+    socket has 0
+# fragments
+  in order
+    udp got 32 bytes b'0123456789abcdefghij' from 10.7.0.9 5000 8:020000000a0700010a070001 2:40000000 1:00
+    counted Ip:InReceives +3 Ip:InDelivers +1 Ip:ReasmReqds +3 Ip:ReasmOKs +1 Udp:InDatagrams +1 IpExt:InOctets +100 IpExt:InNoECTPkts +3
+  backwards
+    udp got 32 bytes b'0123456789abcdefghij' from 10.7.0.9 5000 8:020000000a0700010a070001 2:40000000 1:00
+    counted Ip:InReceives +3 Ip:InDelivers +1 Ip:ReasmReqds +3 Ip:ReasmOKs +1 Udp:InDatagrams +1 IpExt:InOctets +100 IpExt:InNoECTPkts +3
+  twice
+    udp got 32 bytes b'0123456789abcdefghij' from 10.7.0.9 5000 8:020000000a0700010a070001 2:40000000 1:00
+    counted Ip:InReceives +3 Ip:InDelivers +1 Ip:ReasmReqds +3 Ip:ReasmOKs +1 Udp:InDatagrams +1 IpExt:InOctets +116 IpExt:InNoECTPkts +3
+  overlap
+    counted Ip:InReceives +2 Ip:ReasmReqds +2 Ip:ReasmFails +1 IpExt:InOctets +88 IpExt:InNoECTPkts +2 IpExt:ReasmOverlaps +1
+  overlap from the left
+    counted Ip:InReceives +2 Ip:ReasmReqds +2 Ip:ReasmFails +1 IpExt:InOctets +88 IpExt:InNoECTPkts +2 IpExt:ReasmOverlaps +1
+  last one twice
+    udp got 32 bytes b'0123456789abcdefghij' from 10.7.0.9 5000 8:020000000a0700010a070001 2:40000000 1:00
+    counted Ip:InReceives +3 Ip:InDelivers +1 Ip:ReasmReqds +3 Ip:ReasmOKs +1 Udp:InDatagrams +1 IpExt:InOctets +124 IpExt:InNoECTPkts +3
+  the end moves back
+    counted Ip:InReceives +3 Ip:ReasmReqds +3 Ip:ReasmFails +1 IpExt:InOctets +116 IpExt:InNoECTPkts +3
+  something behind the end
+    counted Ip:InReceives +3 Ip:InDelivers +1 Ip:ReasmReqds +3 Ip:ReasmOKs +1 Udp:InErrors +1 IpExt:InOctets +100 IpExt:InNoECTPkts +3
+  odd length
+    counted Ip:InReceives +2 Ip:ReasmReqds +2 Ip:ReasmFails +1 IpExt:InOctets +79 IpExt:InNoECTPkts +2 IpExt:ReasmOverlaps +1
+  empty
+    udp got 32 bytes b'0123456789abcdefghij' from 10.7.0.9 5000 8:020000000a0700010a070001 2:40000000 1:00
+    counted Ip:InReceives +3 Ip:InDelivers +1 Ip:ReasmReqds +3 Ip:ReasmOKs +1 Ip:ReasmFails +1 Udp:InDatagrams +1 IpExt:InOctets +100 IpExt:InNoECTPkts +3
+  with DF
+    udp got 32 bytes b'0123456789abcdefghij' from 10.7.0.9 5000 8:020000000a0700010a070001 2:40000000 1:00
+    counted Ip:InReceives +2 Ip:InDelivers +1 Ip:ReasmReqds +2 Ip:ReasmOKs +1 Udp:InDatagrams +1 IpExt:InOctets +80 IpExt:InNoECTPkts +2
+  tos 0 and 0
+    udp got 32 bytes b'0123456789abcdefghij' from 10.7.0.9 5000 8:020000000a0700010a070001 2:40000000 1:00
+    counted Ip:InReceives +2 Ip:InDelivers +1 Ip:ReasmReqds +2 Ip:ReasmOKs +1 Udp:InDatagrams +1 IpExt:InOctets +80 IpExt:InNoECTPkts +2
+  tos 0 and 1
+    counted Ip:InReceives +2 Ip:ReasmReqds +2 Ip:ReasmFails +1 IpExt:InOctets +80 IpExt:InNoECTPkts +1 IpExt:InECT1Pkts +1
+  tos 0 and 2
+    counted Ip:InReceives +2 Ip:ReasmReqds +2 Ip:ReasmFails +1 IpExt:InOctets +80 IpExt:InNoECTPkts +1 IpExt:InECT0Pkts +1
+  tos 0 and 3
+    counted Ip:InReceives +2 Ip:ReasmReqds +2 Ip:ReasmFails +1 IpExt:InOctets +80 IpExt:InNoECTPkts +1 IpExt:InCEPkts +1
+  tos 1 and 0
+    counted Ip:InReceives +2 Ip:ReasmReqds +2 Ip:ReasmFails +1 IpExt:InOctets +80 IpExt:InNoECTPkts +1 IpExt:InECT1Pkts +1
+  tos 1 and 1
+    udp got 32 bytes b'0123456789abcdefghij' from 10.7.0.9 5000 8:020000000a0700010a070001 2:40000000 1:01
+    counted Ip:InReceives +2 Ip:InDelivers +1 Ip:ReasmReqds +2 Ip:ReasmOKs +1 Udp:InDatagrams +1 IpExt:InOctets +80 IpExt:InECT1Pkts +2
+  tos 1 and 2
+    udp got 32 bytes b'0123456789abcdefghij' from 10.7.0.9 5000 8:020000000a0700010a070001 2:40000000 1:01
+    counted Ip:InReceives +2 Ip:InDelivers +1 Ip:ReasmReqds +2 Ip:ReasmOKs +1 Udp:InDatagrams +1 IpExt:InOctets +80 IpExt:InECT1Pkts +1 IpExt:InECT0Pkts +1
+  tos 1 and 3
+    udp got 32 bytes b'0123456789abcdefghij' from 10.7.0.9 5000 8:020000000a0700010a070001 2:40000000 1:03
+    counted Ip:InReceives +2 Ip:InDelivers +1 Ip:ReasmReqds +2 Ip:ReasmOKs +1 Udp:InDatagrams +1 IpExt:InOctets +80 IpExt:InECT1Pkts +1 IpExt:InCEPkts +1
+  tos 2 and 0
+    counted Ip:InReceives +2 Ip:ReasmReqds +2 Ip:ReasmFails +1 IpExt:InOctets +80 IpExt:InNoECTPkts +1 IpExt:InECT0Pkts +1
+  tos 2 and 1
+    udp got 32 bytes b'0123456789abcdefghij' from 10.7.0.9 5000 8:020000000a0700010a070001 2:40000000 1:02
+    counted Ip:InReceives +2 Ip:InDelivers +1 Ip:ReasmReqds +2 Ip:ReasmOKs +1 Udp:InDatagrams +1 IpExt:InOctets +80 IpExt:InECT1Pkts +1 IpExt:InECT0Pkts +1
+  tos 2 and 2
+    udp got 32 bytes b'0123456789abcdefghij' from 10.7.0.9 5000 8:020000000a0700010a070001 2:40000000 1:02
+    counted Ip:InReceives +2 Ip:InDelivers +1 Ip:ReasmReqds +2 Ip:ReasmOKs +1 Udp:InDatagrams +1 IpExt:InOctets +80 IpExt:InECT0Pkts +2
+  tos 2 and 3
+    udp got 32 bytes b'0123456789abcdefghij' from 10.7.0.9 5000 8:020000000a0700010a070001 2:40000000 1:03
+    counted Ip:InReceives +2 Ip:InDelivers +1 Ip:ReasmReqds +2 Ip:ReasmOKs +1 Udp:InDatagrams +1 IpExt:InOctets +80 IpExt:InECT0Pkts +1 IpExt:InCEPkts +1
+  tos 3 and 0
+    counted Ip:InReceives +2 Ip:ReasmReqds +2 Ip:ReasmFails +1 IpExt:InOctets +80 IpExt:InNoECTPkts +1 IpExt:InCEPkts +1
+  tos 3 and 1
+    udp got 32 bytes b'0123456789abcdefghij' from 10.7.0.9 5000 8:020000000a0700010a070001 2:40000000 1:03
+    counted Ip:InReceives +2 Ip:InDelivers +1 Ip:ReasmReqds +2 Ip:ReasmOKs +1 Udp:InDatagrams +1 IpExt:InOctets +80 IpExt:InECT1Pkts +1 IpExt:InCEPkts +1
+  tos 3 and 2
+    udp got 32 bytes b'0123456789abcdefghij' from 10.7.0.9 5000 8:020000000a0700010a070001 2:40000000 1:03
+    counted Ip:InReceives +2 Ip:InDelivers +1 Ip:ReasmReqds +2 Ip:ReasmOKs +1 Udp:InDatagrams +1 IpExt:InOctets +80 IpExt:InECT0Pkts +1 IpExt:InCEPkts +1
+  tos 3 and 3
+    udp got 32 bytes b'0123456789abcdefghij' from 10.7.0.9 5000 8:020000000a0700010a070001 2:40000000 1:03
+    counted Ip:InReceives +2 Ip:InDelivers +1 Ip:ReasmReqds +2 Ip:ReasmOKs +1 Udp:InDatagrams +1 IpExt:InOctets +80 IpExt:InCEPkts +2
+  options in the first
+    udp got 32 bytes b'0123456789abcdefghij' from 10.7.0.9 5000 8:020000000a0700010a070001 2:40000000 1:00 6:63040102 7:
+    counted Ip:InReceives +2 Ip:InDelivers +1 Ip:ReasmReqds +2 Ip:ReasmOKs +1 Udp:InDatagrams +1 IpExt:InOctets +84 IpExt:InNoECTPkts +2
+  other source
+    counted Ip:InReceives +2 Ip:ReasmReqds +2 IpExt:InOctets +80 IpExt:InNoECTPkts +2
+  other protocol
+    counted Ip:InReceives +2 Ip:ReasmReqds +2 IpExt:InOctets +80 IpExt:InNoECTPkts +2
+  odd length alone
+    counted Ip:InReceives +1 Ip:ReasmReqds +1 IpExt:InOctets +35 IpExt:InNoECTPkts +1
+  empty alone
+    counted Ip:InReceives +1 Ip:ReasmReqds +1 Ip:ReasmFails +1 IpExt:InOctets +20 IpExt:InNoECTPkts +1
+  beyond 65535
+    counted Ip:InReceives +1 Ip:ReasmReqds +1 IpExt:InOctets +820 IpExt:InNoECTPkts +1
+  echo of 2000 bytes
+    > 10.7.0.1 to 10.7.0.9, ttl 64, protocol 1, length 572, frag 2000, type 0 code 0, 00010002, 000102030405060708090a0b0c0d0e0f10111213
+    > 10.7.0.1 to 10.7.0.9, ttl 64, protocol 1, length 572, frag 2045, 202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f4041424344454647
+    > 10.7.0.1 to 10.7.0.9, ttl 64, protocol 1, length 572, frag 208a, 48494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f
+    > 10.7.0.1 to 10.7.0.9, ttl 64, protocol 1, length 420, frag cf, 707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f9091929394959697
+    icmp got 2076 bytes 4500081c006c000040015e5e0a0700090a0700010800f5fe 00010002000102030405060708090a0b0c0d0e0f from 10.7.0.9 0 
+    counted Ip:InReceives +2 Ip:InDelivers +1 Ip:OutRequests +1 Ip:ReasmReqds +2 Ip:ReasmOKs +1 Ip:FragOKs +1 Ip:FragCreates +4 Ip:OutTransmits +4 Icmp:InMsgs +1 Icmp:InEchos +1 Icmp:OutMsgs +1 Icmp:OutEchoReps +1 IcmpMsg:InType8 +1 IcmpMsg:OutType0 +1 IpExt:InOctets +2096 IpExt:OutOctets +2136 IpExt:InNoECTPkts +2
+  the first one alone
+    counted Ip:InReceives +1 Ip:ReasmReqds +1 IpExt:InOctets +36 IpExt:InNoECTPkts +1
+  the last one alone
+    counted Ip:InReceives +1 Ip:ReasmReqds +1 IpExt:InOctets +44 IpExt:InNoECTPkts +1
+  what is given up after a second
+    > 10.7.0.1 to 10.7.0.9, ttl 64, protocol 1, length 56, tos c0, type 11 code 1, 00000000, about 28 bytes
+    > 10.7.0.1 to 10.7.0.9, ttl 64, protocol 1, length 64, tos c0, type 11 code 1, 00000000, about 36 bytes
+    > 10.7.0.1 to 10.7.0.9, ttl 64, protocol 1, length 64, tos c0, type 11 code 1, 00000000, about 36 bytes
+    > 10.7.0.1 to 10.7.0.9, ttl 64, protocol 1, length 64, tos c0, type 11 code 1, 00000000, about 36 bytes
+    counted Ip:OutRequests +4 Ip:ReasmTimeout +8 Ip:ReasmFails +8 Ip:OutTransmits +4 Icmp:OutMsgs +4 Icmp:OutTimeExcds +4 IcmpMsg:OutType11 +4 IpExt:OutOctets +248
+# routing for others
+  through the same device
+    > 10.7.0.1 to 10.7.0.9, ttl 64, protocol 1, length 60, tos c0, type 5 code 1, 0a07004d, about 32 bytes
+    > 10.7.0.9 to 10.7.0.77, ttl 63, protocol 17, length 32
+    counted Ip:Forwarding -1 Ip:InReceives +1 Ip:ForwDatagrams +1 Ip:OutRequests +1 Ip:OutTransmits +2 Icmp:OutMsgs +1 Icmp:OutRedirects +1 IcmpMsg:OutType5 +1 IpExt:InOctets +32 IpExt:OutOctets +92 IpExt:InNoECTPkts +1
+  back to where it came from
+    > 10.7.0.9 to 10.7.0.9, ttl 63, protocol 17, length 32
+    counted Ip:InReceives +1 Ip:ForwDatagrams +1 Ip:OutTransmits +1 IpExt:InOctets +32 IpExt:OutOctets +32 IpExt:InNoECTPkts +1
+  no route
+    > 10.7.0.1 to 10.7.0.30, ttl 64, protocol 1, length 60, tos c0, type 3 code 0, 00000000, about 32 bytes
+    counted Ip:InReceives +1 Ip:OutRequests +1 Ip:OutTransmits +1 Icmp:OutMsgs +1 Icmp:OutDestUnreachs +1 IcmpMsg:OutType3 +1 IpExt:InNoRoutes +1 IpExt:InOctets +32 IpExt:OutOctets +60 IpExt:InNoECTPkts +1
+  no route
+    > 10.7.0.1 to 10.7.0.30, ttl 64, protocol 1, length 60, tos c0, type 3 code 0, 00000000, about 32 bytes
+    counted Ip:InReceives +1 Ip:OutRequests +1 Ip:OutTransmits +1 Icmp:OutMsgs +1 Icmp:OutDestUnreachs +1 IcmpMsg:OutType3 +1 IpExt:InNoRoutes +1 IpExt:InOctets +32 IpExt:OutOctets +60 IpExt:InNoECTPkts +1
+  no route
+    > 10.7.0.1 to 10.7.0.30, ttl 64, protocol 1, length 60, tos c0, type 3 code 0, 00000000, about 32 bytes
+    counted Ip:InReceives +1 Ip:OutRequests +1 Ip:OutTransmits +1 Icmp:OutMsgs +1 Icmp:OutDestUnreachs +1 IcmpMsg:OutType3 +1 IpExt:InNoRoutes +1 IpExt:InOctets +32 IpExt:OutOctets +60 IpExt:InNoECTPkts +1
+  no route
+    > 10.7.0.1 to 10.7.0.30, ttl 64, protocol 1, length 60, tos c0, type 3 code 0, 00000000, about 32 bytes
+    counted Ip:InReceives +1 Ip:OutRequests +1 Ip:OutTransmits +1 Icmp:OutMsgs +1 Icmp:OutDestUnreachs +1 IcmpMsg:OutType3 +1 IpExt:InNoRoutes +1 IpExt:InOctets +32 IpExt:OutOctets +60 IpExt:InNoECTPkts +1
+  no route
+    > 10.7.0.1 to 10.7.0.30, ttl 64, protocol 1, length 60, tos c0, type 3 code 0, 00000000, about 32 bytes
+    counted Ip:InReceives +1 Ip:OutRequests +1 Ip:OutTransmits +1 Icmp:OutMsgs +1 Icmp:OutDestUnreachs +1 IcmpMsg:OutType3 +1 IpExt:InNoRoutes +1 IpExt:InOctets +32 IpExt:OutOctets +60 IpExt:InNoECTPkts +1
+  no route
+    counted Ip:InReceives +1 IpExt:InNoRoutes +1 IpExt:InOctets +32 IpExt:InNoECTPkts +1
+  ttl 1
+    > 10.7.0.1 to 10.7.0.9, ttl 64, protocol 1, length 60, tos c0, type 11 code 0, 00000000, about 32 bytes
+    counted Ip:InReceives +1 Ip:InHdrErrors +1 Ip:OutRequests +1 Ip:OutTransmits +1 Icmp:OutMsgs +1 Icmp:OutTimeExcds +1 IcmpMsg:OutType11 +1 IpExt:InOctets +32 IpExt:OutOctets +60 IpExt:InNoECTPkts +1
+  ttl 2
+    > 10.7.0.9 to 10.7.0.77, ttl 1, protocol 17, length 32
+    counted Ip:InReceives +1 Ip:ForwDatagrams +1 Ip:OutTransmits +1 IpExt:InOctets +32 IpExt:OutOctets +32 IpExt:InNoECTPkts +1
+  to 224.0.0.5
+    counted Ip:InReceives +1 IpExt:InOctets +32 IpExt:InNoECTPkts +1
+  to 255.255.255.255
+    udp got 4 bytes b'data' from 10.7.0.9 5000 8:020000000a070001ffffffff 2:40000000 1:00
+    counted Ip:InReceives +1 Ip:InDelivers +1 Udp:InDatagrams +1 IpExt:InBcastPkts +1 IpExt:InOctets +32 IpExt:InBcastOctets +32 IpExt:InNoECTPkts +1
+  to 10.7.0.255
+    udp got 4 bytes b'data' from 10.7.0.9 5000 8:020000000a0700010a0700ff 2:40000000 1:00
+    counted Ip:InReceives +1 Ip:InDelivers +1 Udp:InDatagrams +1 IpExt:InBcastPkts +1 IpExt:InOctets +32 IpExt:InBcastOctets +32 IpExt:InNoECTPkts +1
+  to 127.0.0.5
+    counted Ip:InReceives +1 IpExt:InOctets +32 IpExt:InNoECTPkts +1
+  to 0.0.0.0
+    counted Ip:InReceives +1 IpExt:InOctets +32 IpExt:InNoECTPkts +1
+  to 240.0.0.1
+    counted Ip:InReceives +1 IpExt:InNoRoutes +1 IpExt:InOctets +32 IpExt:InNoECTPkts +1
+  from a stranger
+    > 192.168.1.1 to 10.7.0.77, ttl 63, protocol 17, length 32
+    counted Ip:InReceives +1 Ip:ForwDatagrams +1 Ip:OutTransmits +1 IpExt:InOctets +32 IpExt:OutOctets +32 IpExt:InNoECTPkts +1
+  record route
+    > 10.7.0.9 to 10.7.0.77, ttl 63, protocol 17, length 44, options 070b080a0700010000000000
+    counted Ip:InReceives +1 Ip:ForwDatagrams +1 Ip:OutTransmits +1 IpExt:InOctets +44 IpExt:OutOctets +44 IpExt:InNoECTPkts +1
+  unknown option
+    > 10.7.0.9 to 10.7.0.77, ttl 63, protocol 17, length 36, options 63040102
+    counted Ip:InReceives +1 Ip:ForwDatagrams +1 Ip:OutTransmits +1 IpExt:InOctets +36 IpExt:OutOctets +36 IpExt:InNoECTPkts +1
+  loose route
+    > 10.7.0.9 to 10.7.0.77, ttl 63, protocol 17, length 40, options 8307080a07000100
+    counted Ip:InReceives +1 Ip:ForwDatagrams +1 Ip:OutTransmits +1 IpExt:InOctets +40 IpExt:OutOctets +40 IpExt:InNoECTPkts +1
+  loose route to us, then on
+    > 10.7.0.9 to 10.7.0.77, ttl 63, protocol 17, length 44, options 830b080a0700010a07004e00
+    counted Ip:InReceives +1 Ip:ForwDatagrams +1 Ip:OutTransmits +1 IpExt:InOctets +44 IpExt:OutOctets +44 IpExt:InNoECTPkts +1
+  strict route
+    > 10.7.0.9 to 10.7.0.77, ttl 63, protocol 17, length 40, options 8907080a07000100
+    counted Ip:InReceives +1 Ip:ForwDatagrams +1 Ip:OutTransmits +1 IpExt:InOctets +40 IpExt:OutOctets +40 IpExt:InNoECTPkts +1
+  unreachable error for somebody else
+    counted Ip:InReceives +1 Ip:InHdrErrors +1 IpExt:InOctets +60 IpExt:InNoECTPkts +1
+  echo for somebody else, ttl 1
+    > 10.7.0.1 to 10.7.0.9, ttl 64, protocol 1, length 60, tos c0, type 11 code 0, 00000000, about 32 bytes
+    counted Ip:InReceives +1 Ip:InHdrErrors +1 Ip:OutRequests +1 Ip:OutTransmits +1 Icmp:OutMsgs +1 Icmp:OutTimeExcds +1 IcmpMsg:OutType11 +1 IpExt:InOctets +32 IpExt:OutOctets +60 IpExt:InNoECTPkts +1
+  second fragment, ttl 1
+    counted Ip:InReceives +1 Ip:InHdrErrors +1 IpExt:InOctets +44 IpExt:InNoECTPkts +1

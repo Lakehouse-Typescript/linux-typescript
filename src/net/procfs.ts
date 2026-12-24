@@ -1,9 +1,10 @@
 /** The files of /proc/net, see proc_pid_net(5). Compared with the output of a real system. */
-import type { Ip, Ip4 } from './addr.ts';
+import type { Ip, Ip4, Ip6 } from './addr.ts';
 import { loggersOf } from './conf.ts';
 import * as C from './constants.ts';
 import { RTAX_ADVMSS, RTAX_RTT, RTAX_WINDOW, RT_TABLE_LOCAL, RT_TABLE_MAIN, RTN_LOCAL, RTN_PROHIBIT, RTN_UNREACHABLE } from './fib.ts';
 import type { Route, Table } from './fib.ts';
+import type { Groups } from './groups.ts';
 import type { InetSocket } from './inet.ts';
 import type { NetNamespace } from './namespace.ts';
 import { NUD_NOARP, NUD_PERMANENT, NUD_VALID } from './neighbour.ts';
@@ -148,8 +149,20 @@ function igmpFile(ns: NetNamespace): string {
   for (const d of ns.devices.values()) {
     if (!d.up) continue;
     const groups = [...d.groups].filter(([ip]) => typeof ip === 'number').reverse();
-    out += `${d.index}\t${left(d.name, 10)}: ${pad(groups.length + 1, 5)} ${pad('V3', 7)}\n`;
+    out += `${d.index}\t${left(d.name, 10)}: ${pad(groups.length + 1, 5)} ${pad(`V${ns.ip4.igmp.version(d)}`, 7)}\n`;
     for (const [ip, users] of [...groups, [0xe0000001, 1] as const]) out += `\t\t\t\t${hexIp4(ip as Ip4)} ${pad(users, 5)} 0:00000000\t\t0\n`;
+  }
+  return out;
+}
+/** How many members of a group want or do not want a source. */
+function groupFilters(groups: Groups, width: number, address: (ip: Ip) => string): string {
+  let out = `Idx Device ${'MCA'.padStart(width)} ${'SRC'.padStart(width)}    INC    EXC\n`;
+  for (const [dev, group, members] of groups.filters()) {
+    for (const source of new Set(members.flatMap((m) => [...m.sources]))) {
+      const users = members.filter((m) => m.sources.has(source));
+      const include = users.filter((m) => !m.exclude).length;
+      out += `${pad(dev.index, 3)} ${pad(dev.name, 6)} ${address(group)} ${address(source)} ${pad(include, 6)} ${pad(users.length - include, 6)}\n`;
+    }
   }
   return out;
 }
@@ -386,6 +399,8 @@ export function procNetFiles(ns: NetNamespace): Record<string, () => string> {
     if_inet6: () => ifInet6(ns),
     igmp: () => igmpFile(ns),
     igmp6: () => igmp6File(ns),
+    mcfilter: () => groupFilters(ns.ip4.igmp, 10, (ip) => `0x${(ip as Ip4).toString(16).padStart(8, '0')}`),
+    mcfilter6: () => groupFilters(ns.ip6.mld, 32, (ip) => plainIp6(ip as Ip6)),
     ipv6_route: () => route6File(ns),
     netlink: () => ns.netlink?.table() ?? 'sk               Eth Pid        Groups   Rmem     Wmem     Dump  Locks    Drops    Inode\n',
     netstat: () => twoLines('TcpExt', ns.mib.tcpExt) + twoLines('IpExt', ns.mib.ipExt),

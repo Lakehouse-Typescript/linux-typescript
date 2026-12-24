@@ -10,6 +10,7 @@ import { AF_INET, AF_INET6, ETH_P_8021Q, ETH_P_ARP, ETH_P_IP, ETH_P_IPV6, IFF_UP
 import { Loopback, Vlan } from './device.ts';
 import type { Address, NetDevice } from './device.ts';
 import type { Route, Rule } from './fib.ts';
+import type { Groups } from './groups.ts';
 import { Ipv4 } from './ipv4.ts';
 import { Ipv6 } from './ipv6.ts';
 import { Mib } from './mib.ts';
@@ -125,11 +126,17 @@ export class NetNamespace {
       if (!dev.virtual && home && home !== this && home.alive) this.moveDevice(dev, home, null, true);
       else this.removeDevice(dev, true);
     }
+    this.routes.lessons.stop();
     this.ip4.destroy();
     this.ip6.destroy();
     this.filter?.destroy();
     this.stack.namespaces.delete(this);
     for (const ns of this.stack.namespaces) ns.peerIds.delete(this);
+  }
+
+  /** Who keeps the books about multicast groups. */
+  groupsFor(group: Ip): Groups {
+    return typeof group === 'number' ? this.ip4.igmp : this.ip6.mld;
   }
 
   // ---- devices
@@ -176,6 +183,8 @@ export class NetNamespace {
     this.addresses.forget(dev);
     this.ip4.neighbours.flush(dev, 'everything');
     this.ip6.neighbours.flush(dev, 'everything');
+    this.ip4.igmp.forget(dev);
+    this.ip6.mld.forget(dev);
     dev.groups.clear();
     dev.macGroups.clear();
     this.taps.deviceGone(dev);

@@ -16,6 +16,7 @@ import type { IcmpNotice } from './icmp.ts';
 import { getIp6Option, getIpOption, setIp6Option, setIpOption } from './ipopt.ts';
 import type { NetNamespace } from './namespace.ts';
 import type { Packet } from './packet.ts';
+import { answerOptions, pathWith, programOptions } from './options4.ts';
 import { query } from './routing.ts';
 import type { Path } from './routing.ts';
 import { addressFamily, inetAddress, readInet } from './sockaddr.ts';
@@ -66,12 +67,16 @@ export abstract class InetSocket extends Socket {
   unicastDevice = 0;
   readonly memberships: Membership[] = [];
   headerIncluded = false;
+  /** Wants the packets with the router alert option that pass through. */
+  routerAlert = false;
   pmtuMode = C.PMTUDISC_WANT;
   recvErr = false;
   recvPktinfo = false;
   recvTtl = false;
   recvTos = false;
   recvOptions = false;
+  /** Programs that want the options for an answer. */
+  returnOptions = false;
   recvOriginal = false;
   recvFragmentSize = false;
   freeBind = false;
@@ -166,14 +171,21 @@ export abstract class InetSocket extends Socket {
     return isMulticast(dst) || dst === 0xffffffff ? this.multicastDevice || this.unicastDevice : this.unicastDevice;
   }
 
+  /** The way for connect(2), which does not care about source routes. They only matter for what is sent later. */
+  routeToPeer(e: Endpoint): Path {
+    const path = this.route(e.ip, e.port, { ...this.choice(e.ip, e.scope), options: NO_OPTIONS });
+    return this.ipOptions === null ? path : { ...path, generation: 0 };
+  }
   /** Find the way to `dst` and check that we may use it. Fails with the error of the call. */
   route(dst: Ip, port: number, choice: SendChoice): Path {
     let { src } = choice;
     if (src === null && !isAny(this.localIp) && !isMulticast(this.localIp)) src = this.localIp;
     if (src === null && typeof dst === 'number' && isMulticast(dst)) src = this.multicastSource;
     if (src !== null && typeof src !== typeof dst) fail(typeof dst === 'number' ? ENETUNREACH : EINVAL);
-    const path = this.ns.routes.output(
+    const path = pathWith(
+      this.ns.routes,
       query(dst, { src, oif: choice.oif, tos: choice.tos, mark: choice.mark, uid: this.creator.uid, protocol: this.protocol, sport: this.localPort, dport: port }),
+      typeof dst === 'number' ? (choice.options ?? this.ipOptions) : null,
     );
     if (typeof path === 'number') {
       if (path === -ENETUNREACH) {
@@ -183,7 +195,18 @@ export abstract class InetSocket extends Socket {
       fail(-path);
     }
     if (path.type === 3 && !this.broadcast) fail(EACCES);
-    return path;
+    return this.ownView(path);
+  }
+  /** What IP_MTU tells. */
+  pathMtu(): number {
+    const path = this.connectedPath();
+    return Math.min(path.mtu, this.ns.routes.lessons.about(path.dst, path.route)?.mtu || Infinity);
+  }
+  /** Sockets with some modes do not care what routers say about the size of packets. */
+  ownView(path: Path): Path {
+    const mode = typeof path.dst === 'number' ? this.pmtuMode : this.pmtuMode6;
+    if (mode !== C.PMTUDISC_PROBE && mode !== C.PMTUDISC_INTERFACE && mode !== C.PMTUDISC_OMIT) return path;
+    return { ...path, mtu: Math.min(path.dev.mtu, 65535), mayFragment: false };
   }
 
   /** The route of a connected socket. Looked up again when something changed. */
@@ -210,7 +233,7 @@ export abstract class InetSocket extends Socket {
   /** Hop limit for a packet to `path`. */
   hopLimit(path: Path): number {
     if (typeof path.dst === 'number') {
-      if (isMulticast(path.dst)) return this.multicastTtl;
+      if (isMulticast(path.via ?? path.dst)) return this.multicastTtl;
       return this.ttl >= 0 ? this.ttl : this.ns.routes.hopLimit(path);
     }
     if (isMulticast(path.dst)) return this.multicastHops6;
@@ -220,12 +243,7 @@ export abstract class InetSocket extends Socket {
   dontFragment(path: Path): boolean {
     if (typeof path.dst === 'string') return this.dontFragment6 || this.pmtuMode6 === C.PMTUDISC_DO || this.pmtuMode6 === C.PMTUDISC_PROBE;
     if (path.type !== 1 && path.type !== RTN_LOCAL) return this.pmtuMode === C.PMTUDISC_DO || this.pmtuMode === C.PMTUDISC_PROBE;
-    return this.pmtuMode === C.PMTUDISC_DO || this.pmtuMode === C.PMTUDISC_PROBE || this.pmtuMode === C.PMTUDISC_WANT;
-  }
-  /** The biggest packet this socket sends in one piece. */
-  mtu(path: Path): number {
-    const mode = typeof path.dst === 'number' ? this.pmtuMode : this.pmtuMode6;
-    return mode === C.PMTUDISC_PROBE || mode === C.PMTUDISC_INTERFACE || mode === C.PMTUDISC_OMIT ? Math.min(path.dev.mtu, 65535) : path.mtu;
+    return this.pmtuMode === C.PMTUDISC_DO || this.pmtuMode === C.PMTUDISC_PROBE || (this.pmtuMode === C.PMTUDISC_WANT && !path.mayFragment);
   }
 
   /** Apply the control messages of sendmsg. */
@@ -239,7 +257,7 @@ export abstract class InetSocket extends Socket {
           c.mark = r.u32();
         } else if (type === C.SO_PRIORITY || type === C.SO_TIMESTAMPING || type === C.SO_TIMESTAMPING_NEW || type === C.SO_TXTIME) continue;
         else if (type !== C.SCM_RIGHTS && type !== C.SCM_CREDENTIALS) fail(EINVAL);
-      } else if (level === C.SOL_IP && typeof dst === 'number') this.readControl4(type, r, c);
+      } else if (level === C.SOL_IP && typeof dst === 'number') this.readControl4(task, type, r, c);
       else if (level === C.SOL_IPV6) this.readControl6(type, r, c, dst);
       else if (level === C.SOL_UDP && type === C.UDP_SEGMENT && this.protocol === C.IPPROTO_UDP) {
         if (data.length !== 2) fail(EINVAL);
@@ -247,7 +265,7 @@ export abstract class InetSocket extends Socket {
       } else if (level === C.SOL_IP) fail(EINVAL);
     }
   }
-  private readControl4(type: number, r: StructReader, c: SendChoice): void {
+  private readControl4(task: TaskContext, type: number, r: StructReader, c: SendChoice): void {
     const { length } = r.bytes;
     if (type === C.IP_PKTINFO) {
       if (length !== 12) fail(EINVAL);
@@ -267,7 +285,7 @@ export abstract class InetSocket extends Socket {
       const tos = length === 4 ? r.i32() : length === 1 ? r.u8() : fail(EINVAL);
       if (tos < 0 || tos > 255) fail(EINVAL);
       c.tos = tos;
-    } else if (type === C.IP_RETOPTS) c.options = padOptions(r.bytes);
+    } else if (type === C.IP_RETOPTS) c.options = programOptions(r.bytes.subarray(0, 40), netRaw(task, this));
     else if (type !== C.IP_PROTOCOL) fail(EINVAL);
   }
   private readControl6(type: number, r: StructReader, c: SendChoice, dst: Ip): void {
@@ -324,7 +342,12 @@ export abstract class InetSocket extends Socket {
     if (v4) {
       if (this.recvTtl) m.controls.push(control32(C.SOL_IP, C.IP_TTL, p.ttl));
       if (this.recvTos) m.controls.push(control(C.SOL_IP, C.IP_TOS, new Uint8Array([p.tos])));
-      if (this.recvOptions && p.transport - p.net > 20) m.controls.push(control(C.SOL_IP, C.IP_RECVOPTS, p.buf.slice(p.net + 20, p.transport)));
+      const optioned = p.transport - p.net > 20;
+      if (optioned && this.recvOptions) m.controls.push(control(C.SOL_IP, C.IP_RECVOPTS, p.buf.slice(p.net + 20, p.transport)));
+      if (optioned && this.returnOptions) {
+        const options = answerOptions(p);
+        if (options !== undefined) m.controls.push(control(C.SOL_IP, C.IP_RETOPTS, options ?? new Uint8Array(0)));
+      }
       if (this.recvOriginal) m.controls.push(control(C.SOL_IP, C.IP_RECVORIGDSTADDR, inetAddress(C.AF_INET, { ip: p.dst, port: this.destinationPort(p), scope: 0 })));
       if (this.recvFragmentSize && p.fragmentSize) m.controls.push(control32(C.SOL_IP, C.IP_RECVFRAGSIZE, p.fragmentSize));
     }
@@ -360,10 +383,16 @@ export abstract class InetSocket extends Socket {
   }
 
   /** An ICMP error about a packet of this socket. `connected`: it has only one peer, so a plain error number says enough. */
+  /** The error is about a packet of ours, so whatever routing can learn from it is true. */
+  believe(n: IcmpNotice): void {
+    const mode = typeof n.quoted.dst === 'number' ? this.pmtuMode : this.pmtuMode6;
+    if (n.errno !== 90 || (mode !== C.PMTUDISC_INTERFACE && mode !== C.PMTUDISC_OMIT)) n.news?.();
+  }
   icmpError(n: IcmpNotice, payloadAt: number, port: number, connected: boolean): void {
+    this.believe(n);
+    if (n.errno === 0) return;
     let { fatal } = n;
-    const mtuNews = n.errno === 90;
-    if (mtuNews) {
+    if (n.errno === 90) {
       const mode = typeof n.quoted.dst === 'number' ? this.pmtuMode : this.pmtuMode6;
       this.way = null;
       if (mode === C.PMTUDISC_DONT) return;
@@ -401,7 +430,7 @@ export abstract class InetSocket extends Socket {
     return m.exclude !== m.sources.has(src);
   }
   leaveAll(): void {
-    for (const m of this.memberships.splice(0)) if (!m.dev.dead) this.ns.ip4.igmp.leave(m.dev, m.group);
+    for (const m of this.memberships.splice(0)) if (m.dev.ns === this.ns) this.ns.groupsFor(m.group).leave(m.dev, m.group, m);
   }
 
   // ---- options
@@ -428,12 +457,6 @@ export abstract class InetSocket extends Socket {
   }
 }
 
-/** IP options are sent in units of four bytes. */
-export function padOptions(b: Uint8Array): Uint8Array {
-  if (b.length > 40) fail(EINVAL);
-  const out = new Uint8Array((b.length + 3) & ~3);
-  out.set(b);
-  return out;
-}
+const NO_OPTIONS = new Uint8Array(0);
 
 export const isAny6 = (ip: Ip): ip is Ip6 => ip === ANY6;

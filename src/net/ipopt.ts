@@ -8,8 +8,8 @@ import { ANY6, isMulticast, isMulticast4, readIp4, readIp6, writeIp } from './ad
 import type { Ip } from './addr.ts';
 import * as C from './constants.ts';
 import type { NetDevice } from './device.ts';
-import { padOptions } from './inet.ts';
 import type { InetSocket, Membership } from './inet.ts';
+import { programOptions } from './options4.ts';
 import { query } from './routing.ts';
 import { readInet } from './sockaddr.ts';
 import { netAdmin, netRaw } from './sockopt.ts';
@@ -31,44 +31,47 @@ function deviceFor(s: InetSocket, group: Ip, ifindex: number, address: Ip | null
   return typeof path === 'number' ? fail(ENODEV) : path.dev;
 }
 
-function join(s: InetSocket, group: Ip, dev: NetDevice): Membership {
+function join(s: InetSocket, group: Ip, dev: NetDevice, only: Ip | null = null): Membership {
   if (s.membership(group, dev)) fail(EADDRINUSE);
   if (s.memberships.length >= s.ns.sysctl.igmp_max_memberships && typeof group === 'number') fail(ENOBUFS);
-  const m: Membership = { group, dev, exclude: true, sources: new Set() };
+  const m: Membership = { group, dev, exclude: only === null, sources: new Set(only === null ? [] : [only]) };
   s.memberships.push(m);
-  s.ns.ip4.igmp.join(dev, group);
+  s.ns.groupsFor(group).join(dev, group, m);
   return m;
 }
 function leave(s: InetSocket, group: Ip, dev: NetDevice | null): void {
   const i = s.memberships.findIndex((m) => m.group === group && (dev === null || m.dev === dev));
   if (i < 0) fail(EADDRNOTAVAIL);
   const [m] = s.memberships.splice(i, 1);
-  if (!m!.dev.dead) s.ns.ip4.igmp.leave(m!.dev, group);
+  if (m!.dev.ns === s.ns) s.ns.groupsFor(group).leave(m!.dev, group, m);
 }
 
 /** Joining, leaving, blocking and unblocking single sources, RFC 3678. */
 function source(s: InetSocket, group: Ip, dev: NetDevice, src: Ip, what: 'join' | 'leave' | 'block' | 'unblock'): void {
-  let m = s.membership(group, dev);
+  const m = s.membership(group, dev);
   if (what === 'join') {
     if (!m) {
-      m = join(s, group, dev);
-      m.exclude = false;
-    } else if (m.exclude) fail(EINVAL);
+      join(s, group, dev, src);
+      return;
+    }
+    if (m.exclude) fail(EINVAL);
     if (m.sources.has(src)) fail(EADDRNOTAVAIL);
     m.sources.add(src);
-    return;
+    return s.ns.groupsFor(group).changed(dev, group);
   }
   if (!m) return fail(what === 'leave' ? EADDRNOTAVAIL : EINVAL);
   if (what === 'leave') {
     if (m.exclude) fail(EINVAL);
-    if (!m.sources.delete(src)) fail(EADDRNOTAVAIL);
-    if (m.sources.size === 0) leave(s, group, dev);
-    return;
+    if (!m.sources.has(src)) fail(EADDRNOTAVAIL);
+    if (m.sources.size === 1) return leave(s, group, dev);
+    m.sources.delete(src);
+    return s.ns.groupsFor(group).changed(dev, group);
   }
   if (!m.exclude) fail(EINVAL);
   if (what === 'block' ? m.sources.has(src) : !m.sources.has(src)) fail(EADDRNOTAVAIL);
   if (what === 'block') m.sources.add(src);
   else m.sources.delete(src);
+  s.ns.groupsFor(group).changed(dev, group);
 }
 
 /** struct ip_mreq or ip_mreqn. */
@@ -156,22 +159,27 @@ export function setIpOption(task: TaskContext, s: InetSocket, name: number, valu
       s.headerIncluded = on;
       break;
     case C.IP_OPTIONS:
-      if (value.length > 40) fail(EINVAL);
-      s.ipOptions = value.length > 0 ? padOptions(value.bytes()) : null;
+      s.ipOptions = programOptions(value.bytes(), netRaw(task, s));
+      s.deviceBindingChanged();
       break;
     case C.IP_ROUTER_ALERT:
       if (s.type !== C.SOCK_RAW || s.protocol === C.IPPROTO_RAW) fail(EINVAL);
+      if (on === s.routerAlert) fail(on ? EADDRINUSE : ENOBUFS);
+      s.routerAlert = on;
       break;
     case C.IP_RECVOPTS:
       s.recvOptions = on;
       break;
     case C.IP_RETOPTS:
+      s.returnOptions = on;
       break;
     case C.IP_PKTINFO:
       s.recvPktinfo = on;
       break;
     case C.IP_MTU_DISCOVER:
       s.pmtuMode = range(v, 0, 5);
+      // Paths that were looked up in the other mode are stale.
+      s.ns.routes.changed();
       break;
     case C.IP_RECVERR:
       s.recvErr = on;
@@ -302,6 +310,7 @@ function setFilter(s: InetSocket, name: number, value: OptionInput): void {
   const m = s.membership(group, dev) ?? fail(EINVAL);
   m.exclude = !include;
   m.sources = new Set(sources);
+  s.ns.groupsFor(group).changed(dev, group);
 }
 
 export function getIpOption(task: TaskContext, s: InetSocket, name: number, length: number, input: OptionInput): OptionValue {
@@ -316,9 +325,9 @@ function readIpOption(s: InetSocket, name: number, length: number, input: Option
     case C.IP_TTL: return s.ttl < 0 ? s.ns.sysctl.ip_default_ttl : s.ttl;
     case C.IP_HDRINCL: return flag(s.headerIncluded);
     case C.IP_OPTIONS: return s.ipOptions ?? new Uint8Array(0);
-    case C.IP_ROUTER_ALERT: return 0;
+    case C.IP_ROUTER_ALERT: return flag(s.routerAlert);
     case C.IP_RECVOPTS: return flag(s.recvOptions);
-    case C.IP_RETOPTS: return 0;
+    case C.IP_RETOPTS: return flag(s.returnOptions);
     case C.IP_PKTINFO: return flag(s.recvPktinfo);
     case C.IP_MTU_DISCOVER: return s.pmtuMode;
     case C.IP_RECVERR: return flag(s.recvErr);
@@ -351,7 +360,7 @@ function readIpOption(s: InetSocket, name: number, length: number, input: Option
     }
     case C.IP_MTU: {
       if (s.remoteIp === null || typeof s.remoteIp === 'string') return fail(ENOTCONN);
-      return s.connectedPath().mtu;
+      return s.pathMtu();
     }
     case C.IP_PKTOPTIONS: {
       if (s.type !== C.SOCK_STREAM) return fail(ENOPROTOOPT);
@@ -442,6 +451,7 @@ export function setIp6Option(task: TaskContext, s: InetSocket, name: number, val
     case C.IPV6_MTU_DISCOVER:
       need(4);
       s.pmtuMode6 = range(v, 0, 5);
+      s.ns.routes.changed();
       break;
     case C.IPV6_MTU:
       need(4);
@@ -539,7 +549,7 @@ export function getIp6Option(task: TaskContext, s: InetSocket, name: number, len
       return b;
     }
     case C.IPV6_MTU_DISCOVER: return s.pmtuMode6;
-    case C.IPV6_MTU: return s.remoteIp === null ? fail(ENOTCONN) : s.connectedPath().mtu;
+    case C.IPV6_MTU: return s.remoteIp === null ? fail(ENOTCONN) : s.pathMtu();
     case C.IPV6_RECVERR: return flag(s.recvErr6);
     case C.IPV6_RECVPKTINFO:
     case 2: return flag(s.recvPktinfo6);

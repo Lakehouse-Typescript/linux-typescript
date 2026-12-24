@@ -1,0 +1,83 @@
+00000000 99.1.1.1 via 10.7.0.40
+# too big
+no socket: 10.7.0.9
+unconnected: 10.7.0.9 mtu 576 for 10 minutes
+connected: 10.7.0.9 mtu 576 for 10 minutes
+another peer: 10.7.0.9
+from a router: 10.7.0.9 mtu 576 for 10 minutes
+mtu 0: 10.7.0.9 locked 4 mtu 552 for 10 minutes
+mtu 68: 10.7.0.9 locked 4 mtu 552 for 10 minutes
+mtu 551: 10.7.0.9 locked 4 mtu 552 for 10 minutes
+mtu 552: 10.7.0.9 mtu 552 for 10 minutes
+mtu 1500: 10.7.0.9 mtu 1500 for 10 minutes
+mtu 9000: 10.7.0.9
+mode 0: 10.7.0.9 mtu 576 for 10 minutes
+mode 1: 10.7.0.9 mtu 576 for 10 minutes
+mode 2: 10.7.0.9 mtu 576 for 10 minutes
+mode 3: 10.7.0.9 mtu 576 for 10 minutes
+mode 4: 10.7.0.9
+mode 5: 10.7.0.9
+one after the other, 1000: 10.7.0.9 mtu 1000 for 10 minutes
+one after the other, 600: 10.7.0.9 mtu 600 for 10 minutes
+one after the other, 800: 10.7.0.9 mtu 600 for 10 minutes
+one after the other, 0: 10.7.0.9 locked 4 mtu 552 for 10 minutes
+one after the other, 1200: 10.7.0.9 locked 4 mtu 552 for 10 minutes
+ip_no_pmtu_disc 1: 10.7.0.9 locked 4 mtu 552 for 10 minutes
+ip_no_pmtu_disc 2: 10.7.0.9
+ip_no_pmtu_disc 3: 10.7.0.9
+# too big, other protocols
+echo without a socket: 10.7.0.9
+echo with a raw socket: 10.7.0.9 mtu 576 for 10 minutes
+echo not ours: 10.7.0.9
+answer without a socket: 10.7.0.9 mtu 576 for 10 minutes
+answer with a raw socket: 10.7.0.9 mtu 576 for 10 minutes
+answer not ours: 10.7.0.9
+time without a socket: 10.7.0.9
+time with a raw socket: 10.7.0.9 mtu 576 for 10 minutes
+time not ours: 10.7.0.9
+other without a socket: 10.7.0.9
+other with a raw socket: 10.7.0.9 mtu 576 for 10 minutes
+other not ours: 10.7.0.9
+tcp without a socket: 10.7.0.9
+# what is sent then
+learned 1000, mode 0: IP_MTU 1000, Message too long / length 568 / length 996, frag 2000 | length 152, frag 7a
+learned 1000, mode 1: IP_MTU 1000, length 528, frag 4000 / length 568, frag 4000 / length 996, frag 2000 | length 152, frag 7a
+learned 1000, mode 2: IP_MTU 1000, length 528, frag 4000 / length 568, frag 4000 / Message too long
+learned 1000, mode 3: IP_MTU 1000, length 528, frag 4000 / length 568, frag 4000 / length 1128, frag 4000
+learned 1000, mode 4: IP_MTU 1000, length 528 / length 568 / length 1128
+learned 1000, mode 5: IP_MTU 1000, length 528 / length 568 / length 1128
+learned 0, mode 0: IP_MTU 552, Message too long / length 548, frag 2000 | length 40, frag 42 / length 548, frag 2000 | length 548, frag 2042 | length 72, frag 84
+learned 0, mode 1: IP_MTU 552, length 528 / length 548, frag 2000 | length 40, frag 42 / length 548, frag 2000 | length 548, frag 2042 | length 72, frag 84
+learned 0, mode 2: IP_MTU 552, length 528, frag 4000 / Message too long / Message too long
+learned 0, mode 3: IP_MTU 552, length 528, frag 4000 / length 568, frag 4000 / length 1128, frag 4000
+learned 0, mode 4: IP_MTU 552, length 528 / length 568 / length 1128
+learned 0, mode 5: IP_MTU 552, length 528 / length 568 / length 1128
+# redirects
+no socket: 99.1.1.1 via 10.7.0.40
+unconnected: 99.1.1.1 via 10.7.0.41 redirected for 5 minutes
+connected: 99.1.1.1 via 10.7.0.41 redirected for 5 minutes
+not from the gateway: 99.1.1.1 via 10.7.0.40
+to 10.8.0.1: 99.1.1.1 via 10.8.0.1 redirected for 5 minutes
+to 10.7.0.40: 99.1.1.1 via 10.7.0.40
+to 10.7.0.1: 99.1.1.1 via 10.7.0.40
+to 10.7.0.255: 99.1.1.1 via 10.7.0.40
+to 224.0.0.5: 99.1.1.1 via 10.7.0.40
+code 0: 99.1.1.1 via 10.7.0.41 redirected for 5 minutes
+code 2: 99.1.1.1 via 10.7.0.41 redirected for 5 minutes
+code 3: 99.1.1.1 via 10.7.0.41 redirected for 5 minutes
+code 4: 99.1.1.1 via 10.7.0.40
+unknown protocol: 99.1.1.1 via 10.7.0.40
+router: 99.1.1.1 via 10.7.0.40
+router that listens: 99.1.1.1 via 10.7.0.41 redirected for 5 minutes
+off for all: 99.1.1.1 via 10.7.0.41 redirected for 5 minutes
+off for tun0: 99.1.1.1 via 10.7.0.40
+no shared_media for all: 99.1.1.1 via 10.7.0.41 redirected for 5 minutes / 99.1.1.1 via 10.8.0.1 redirected for 5 minutes
+no shared_media for tun0: 99.1.1.1 via 10.7.0.40 / 99.1.1.1 via 10.7.0.40
+no secure_redirects for all: 99.1.1.1 via 10.7.0.40 / 99.1.1.1 via 10.7.0.40
+no secure_redirects for tun0: 99.1.1.1 via 10.7.0.41 redirected for 5 minutes / 99.1.1.1 via 10.7.0.40
+# both together
+99.1.1.1 via 10.7.0.41 redirected for 5 minutes / 99.1.1.2 via 10.7.0.40
+99.1.1.1 via 10.7.0.41 redirected mtu 1000 for 10 minutes / 99.1.1.2 via 10.7.0.40
+   10.7.0.9 locked 4 mtu 552 for 10 minutes
+   99.1.1.1 via 10.7.0.41 redirected mtu 1000 for 10 minutes
+forgotten []

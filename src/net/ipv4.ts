@@ -1,5 +1,5 @@
 /** IPv4: RFC 791, with the host and router requirements of RFC 1122 and RFC 1812. */
-import { EACCES, EHOSTUNREACH, EINVAL, EMSGSIZE, EPERM } from '../kernel/errno.ts';
+import { EACCES, EHOSTUNREACH, EINVAL, EMSGSIZE, ENETUNREACH, EPERM } from '../kernel/errno.ts';
 import {
   BROADCAST4, isLoopback4, isMulticast4, readIp4, writeIp,
 } from './addr.ts';
@@ -13,12 +13,14 @@ import { countMarks } from './mib.ts';
 import type { NetDevice } from './device.ts';
 import { RT_SCOPE_LINK, RTN_BROADCAST, RTN_LOCAL, RTN_MULTICAST, RTN_UNICAST } from './fib.ts';
 import { Reassembler } from './fragment.ts';
-import { ICMP_DEST_UNREACH, ICMP_TIME_EXCEEDED, Icmp4 } from './icmp.ts';
+import { ICMP_DEST_UNREACH, ICMP_PARAMETERPROB, ICMP_TIME_EXCEEDED, Icmp4 } from './icmp.ts';
 import { Igmp } from './igmp.ts';
 import type { NetNamespace } from './namespace.ts';
 import { NeighbourTable } from './neighbour.ts';
 import { HOOK_FORWARD, HOOK_IN, HOOK_OUT, HOOK_POST, HOOK_PRE } from './nf/hooks.ts';
 import { finishAnySum, splitSegments } from './offload.ts';
+import { departing, findOptions, optionsForAnswer, record, stopAt, takeStop, timeOfDay } from './options4.ts';
+import type { Found, Station } from './options4.ts';
 import { Packet } from './packet.ts';
 import { query } from './routing.ts';
 import type { Path } from './routing.ts';
@@ -31,7 +33,7 @@ export interface SendOptions {
   ttl: number;
   tos: number;
   dontFragment: boolean;
-  /** IP options, padded to a multiple of 4. */
+  /** Checked by programOptions. */
   options?: Uint8Array | null;
   id?: number;
   /** Keep multicast from coming back to this machine. */
@@ -73,11 +75,7 @@ export class Ipv4 {
     if (p.kind === PACKET_OTHERHOST) return;
     mib.ip.InReceives++;
     mib.ipExt.InOctets += p.length;
-    if (!this.parse(p, dev)) {
-      mib.ip.InHdrErrors++;
-      return;
-    }
-    countMarks(mib.ipExt, p.tos, p.segmentSize > 0 ? Math.ceil(p.length / p.segmentSize) : 1);
+    if (!this.parse(p, dev)) return;
     const { filter } = this.ns;
     if (filter !== null) {
       const q = filter.pass(HOOK_PRE, AF_INET, p, dev, null);
@@ -89,32 +87,23 @@ export class Ipv4 {
 
   /** Check the header and note what it says. */
   parse(p: Packet, dev: NetDevice): boolean {
-    if (p.end - p.off < 20) p.flatten();
-    const b = p.buf;
-    const at = p.off;
-    if (p.end - at < 20 || b[at]! >> 4 !== 4) return false;
-    const header = (b[at]! & 15) * 4;
-    if (header < 20) return false;
-    if (p.end - at < header) p.flatten();
-    if (p.end - p.off < header) return false;
-    return this.readHeader(p, header, dev);
-  }
-  private readHeader(p: Packet, header: number, dev: NetDevice): boolean {
-    const b = p.buf;
-    const at = p.off;
-    if (!p.unsummed && !(dev.flags & IFF_LOOPBACK) && checksum(b, at, at + header) !== 0) {
-      this.ns.mib.ipExt.InCsumErrors++;
+    if (p.end - p.off < 20 || p.end - p.off < (p.buf[p.off]! & 15) * 4) p.flatten();
+    const { ip, ipExt } = this.ns.mib;
+    if (!this.checkHeader(p, dev)) {
+      ip.InHdrErrors++;
       return false;
     }
+    const b = p.buf;
+    const at = p.off;
     const total = get16(b, at + 2);
-    if (total < header || total > p.length) {
-      this.ns.mib.ipExt.InTruncatedPkts++;
+    if (total > p.length) {
+      ipExt.InTruncatedPkts++;
       return false;
     }
     // Short frames carry padding.
     if (total < p.length) p.trim(total);
     p.net = at;
-    p.transport = at + header;
+    p.transport = at + (b[at]! & 15) * 4;
     p.src = readIp4(b, at + 12);
     p.dst = readIp4(b, at + 16);
     p.proto = b[at + 9]!;
@@ -122,26 +111,49 @@ export class Ipv4 {
     p.tos = b[at + 1]!;
     return true;
   }
+  private checkHeader(p: Packet, dev: NetDevice): boolean {
+    const { ipExt } = this.ns.mib;
+    const b = p.buf;
+    const at = p.off;
+    const header = p.end - at < 20 ? 0 : (b[at]! & 15) * 4;
+    if (header < 20 || b[at]! >> 4 !== 4) return false;
+    countMarks(ipExt, b[at + 1]!, p.segmentSize > 0 ? Math.ceil(p.length / p.segmentSize) : 1);
+    if (p.end - at < header) return false;
+    if (!p.unsummed && !(dev.flags & IFF_LOOPBACK) && checksum(b, at, at + header) !== 0) {
+      ipExt.InCsumErrors++;
+      return false;
+    }
+    return get16(b, at + 2) >= header;
+  }
 
   private route(p: Packet, dev: NetDevice): void {
     const { routes, mib, sysctl } = this.ns;
+    let found: Found | null = null;
+    if (p.transport - p.net > 20) {
+      found = this.arrivedWith(p, dev);
+      if (!found) return;
+    }
     const dst = p.dst as Ip4;
     const src = p.src as Ip4;
     const loop = (dev.flags & IFF_LOOPBACK) !== 0 || p.looped;
     if (!loop) {
       const { conf4 } = dev;
       const localnet = conf4.route_localnet | sysctl.all4.route_localnet;
-      if (((isLoopback4(src) || isLoopback4(dst)) && !localnet) || isMulticast4(src) || src === BROADCAST4 || (routes.isLocal(src) && src !== 0 && !conf4.accept_local)) {
-        mib.ip.InAddrErrors++;
-        return;
-      }
+      if ((isLoopback4(src) || isLoopback4(dst)) && !localnet) return;
+      if (isMulticast4(src) || src === BROADCAST4) return;
+      // Who has no address yet can only talk to everybody.
+      if (src === 0 ? dst !== BROADCAST4 && !isMulticast4(dst) : !conf4.accept_local && routes.isLocal(src)) return;
     }
-    if (dst === BROADCAST4 || dst === 0) return this.deliver(p, dev, RTN_BROADCAST);
+    if (dst === BROADCAST4) return this.deliverToAll(p, dev);
     if (isMulticast4(dst)) {
-      mib.ipExt.InMcastPkts++;
-      if (dev.groups.has(dst) || dst === 0xe0000001 || p.looped) this.deliver(p, dev, RTN_MULTICAST);
+      if (dev.groups.has(dst) || dst === 0xe0000001 || p.looped) {
+        mib.ipExt.InMcastPkts++;
+        mib.ipExt.InMcastOctets += p.length;
+        this.deliver(p, dev, RTN_MULTICAST);
+      }
       return;
     }
+    if (dst === 0) return;
     if (!loop) {
       const strict = Math.max(dev.conf4.rp_filter, sysctl.all4.rp_filter);
       if (strict > 0 && !this.plausible(p, dev, strict)) {
@@ -149,17 +161,83 @@ export class Ipv4 {
         return;
       }
     }
-    if (routes.isLocal(dst)) return this.deliver(p, dev, RTN_LOCAL);
-    if (routes.addressType(dst) === RTN_BROADCAST) {
-      mib.ipExt.InBcastPkts++;
-      return this.deliver(p, dev, RTN_BROADCAST);
+    if (routes.isLocal(dst)) {
+      if (found?.source && !this.followSource(p, dev, found)) return;
+      return this.deliver(p, dev, RTN_LOCAL);
     }
-    if (loop || !dev.conf4.forwarding || p.kind !== PACKET_HOST) {
+    if (routes.addressType(dst) === RTN_BROADCAST) return this.deliverToAll(p, dev);
+    if (p.looped || !dev.conf4.forwarding || p.kind !== PACKET_HOST) {
       if (p.kind === PACKET_HOST && routes.makesLocal(p, dev)) return this.deliver(p, dev, RTN_LOCAL);
       mib.ip.InAddrErrors++;
       return;
     }
-    this.forward(p, dev);
+    this.forward(p, dev, found);
+  }
+  private deliverToAll(p: Packet, dev: NetDevice): void {
+    const { ipExt } = this.ns.mib;
+    ipExt.InBcastPkts++;
+    ipExt.InBcastOctets += p.length;
+    this.deliver(p, dev, RTN_BROADCAST);
+  }
+
+  // ---- options
+
+  /** Look at the options of a packet and sign the records. Null when it must not go on. */
+  private arrivedWith(p: Packet, dev: NetDevice): Found | null {
+    const { mib, sysctl, routes } = this.ns;
+    const h = p.buf.subarray(p.net, p.transport);
+    const found = findOptions(h, 'arriving');
+    const dst = p.dst as Ip4;
+    const address = routes.isLocal(dst) ? dst : (routes.sourceFor(dev, p.src as Ip4, RT_SCOPE_LINK) ?? 0);
+    record(h, found, this.station(address));
+    this.signHeader(p);
+    if (found.bad) {
+      mib.ip.InHdrErrors++;
+      this.icmp.error(p, ICMP_PARAMETERPROB, 0, found.bad, optionsForAnswer(h, found));
+      return null;
+    }
+    if (found.source && !(dev.conf4.accept_source_route && sysctl.all4.accept_source_route)) return null;
+    return found;
+  }
+  private station(address: Ip4): Station {
+    const { routes, kernel } = this.ns;
+    return { address, time: timeOfDay(kernel.realtime()), isMeant: (ip) => routes.addressType(ip) !== RTN_UNICAST };
+  }
+  /** Something in the header changed. */
+  private signHeader(p: Packet): void {
+    put16(p.buf, p.net + 10, 0);
+    put16(p.buf, p.net + 10, checksum(p.buf, p.net, p.transport));
+  }
+
+  /** We are a stop of a source route. Returns true when it ends here. */
+  private followSource(p: Packet, dev: NetDevice, found: Found): boolean {
+    const { routes } = this.ns;
+    const h = p.buf.subarray(p.net, p.transport);
+    // An answer to ourselves that wants to take the long way.
+    const ours = routes.isLocal(p.src);
+    for (let pointer = h[found.source + 2]!; ; pointer += 4) {
+      const stop = stopAt(h, found, pointer);
+      if (stop === undefined) return true;
+      if (stop === null) {
+        this.icmp.error(p, ICMP_PARAMETERPROB, 0, found.source + 2);
+        return false;
+      }
+      if (ours || isLoopback4(stop) || stop === 0) return false;
+      const path = routes.output(query(stop, { iif: dev.index, tos: p.tos, mark: p.mark }));
+      if (typeof path === 'number') return false;
+      if (path.type === RTN_LOCAL) continue;
+      if (path.type !== RTN_UNICAST || !dev.conf4.forwarding) return false;
+      if (found.strict && path.gateway !== null) {
+        this.icmp.error(p, ICMP_DEST_UNREACH, 5, 0);
+        return false;
+      }
+      takeStop(h, found, pointer, path.src as Ip4);
+      writeIp(p.buf, p.net + 16, stop);
+      p.dst = stop;
+      this.signHeader(p);
+      this.forward(p, dev, { ...found, strict: false });
+      return false;
+    }
   }
 
   /** Reverse path filtering, RFC 3704: would we answer through the same interface? */
@@ -170,19 +248,21 @@ export class Ipv4 {
     return strict === 2 || back.hops.some((h) => h.dev === dev);
   }
 
-  private forward(p: Packet, dev: NetDevice): void {
+  private forward(p: Packet, dev: NetDevice, found: Found | null): void {
     const { routes, mib, filter } = this.ns;
+    if (found?.alert && this.ns.raw.active && this.ns.raw.alert(p, dev)) return;
     const path = routes.output(query(p.dst, { src: null, iif: dev.index, tos: p.tos, mark: p.mark, protocol: p.proto }));
     if (typeof path === 'number') {
-      mib.ip.OutNoRoutes++;
-      mib.ipExt.InNoRoutes++;
-      const code = path === -EACCES ? 13 : path === -EHOSTUNREACH ? 1 : 0;
       // A blackhole does not even say no.
-      if (path !== -EINVAL) this.icmp.error(p, ICMP_DEST_UNREACH, code, 0);
+      if (path === -EINVAL) return;
+      if (path === -ENETUNREACH) mib.ipExt.InNoRoutes++;
+      this.icmp.noRoute(p, path === -EACCES ? 13 : path === -EHOSTUNREACH ? 1 : 0);
       return;
     }
     if (path.type === RTN_LOCAL) return this.deliver(p, dev, RTN_LOCAL);
     if (path.type !== RTN_UNICAST) return;
+    // We are no stop of the source route, so nobody may send this through us.
+    if (found?.strict) return this.icmp.error(p, ICMP_PARAMETERPROB, 0, 16);
     // A link-scope source must not leave its link, but that is up to the administrator. TTL is not.
     if (p.ttl <= 1) {
       mib.ip.InHdrErrors++;
@@ -195,9 +275,7 @@ export class Ipv4 {
       this.icmp.error(p, ICMP_DEST_UNREACH, 4, path.mtu);
       return;
     }
-    if (path.dev === dev && dev.conf4.send_redirects && path.gateway !== null && this.sameLink(p.src as Ip4, path.gateway as Ip4, dev)) {
-      this.icmp.redirect(p, path.gateway as Ip4);
-    }
+    if (path.dev === dev && !found?.source && this.knowsBetter(p.src as Ip4, path, dev)) this.icmp.redirect(p, path.hop as Ip4);
     p.buf[p.net + 8] = p.ttl = p.ttl - 1;
     adjust(p.buf, p.net + 10, -0x100);
     mib.ip.ForwDatagrams++;
@@ -207,6 +285,13 @@ export class Ipv4 {
       p = q;
     }
     this.finish(p, path);
+  }
+  /** Whether `src` could talk to the next hop without us. */
+  private knowsBetter(src: Ip4, path: Path, dev: NetDevice): boolean {
+    const { all4 } = this.ns.sysctl;
+    if (!dev.conf4.send_redirects && !all4.send_redirects) return false;
+    if (!this.onLink(src, dev)) return false;
+    return path.gateway === null || dev.conf4.shared_media !== 0 || all4.shared_media !== 0 || this.sameLink(src, path.gateway as Ip4, dev);
   }
   private sameLink(a: Ip4, b: Ip4, dev: NetDevice): boolean {
     return dev.addresses4.some((x) => this.ns.routes.sourceFor(dev, a, RT_SCOPE_LINK) === x.ip && this.ns.routes.sourceFor(dev, b, RT_SCOPE_LINK) === x.ip);
@@ -261,7 +346,24 @@ export class Ipv4 {
 
   /** Put an IP header in front of a transport packet and send it. Returns 0 or a negative error number. */
   send(p: Packet, path: Path, o: SendOptions): number {
-    const extra = o.options ? o.options.length : 0;
+    if (o.options) return this.sendWithOptions(p, path, o, o.options);
+    this.writeHeader(p, path, o, 0);
+    put16(p.buf, p.off + 10, checksum(p.buf, p.off, p.transport));
+    return this.output(p, path);
+  }
+  private sendWithOptions(p: Packet, path: Path, o: SendOptions, options: Uint8Array): number {
+    this.writeHeader(p, path, o, options.length);
+    p.buf.set(departing(options, path.dst as Ip4, this.station(path.src as Ip4)), p.net + 20);
+    if (path.via !== undefined) {
+      // Checksums are about the real destination, not about the first stop.
+      if (p.unsummed) finishAnySum(p);
+      writeIp(p.buf, p.net + 16, path.via);
+      p.dst = path.via;
+    }
+    this.signHeader(p);
+    return this.output(p, path);
+  }
+  private writeHeader(p: Packet, path: Path, o: SendOptions, extra: number): void {
     p.transport = p.off;
     p.push(20 + extra);
     p.net = p.off;
@@ -277,15 +379,12 @@ export class Ipv4 {
     put16(b, at + 10, 0);
     writeIp(b, at + 12, path.src);
     writeIp(b, at + 16, path.dst);
-    if (extra > 0) b.set(o.options!, at + 20);
-    put16(b, at + 10, checksum(b, at, at + 20 + extra));
     p.src = path.src;
     p.dst = path.dst;
     p.proto = o.protocol;
     p.ttl = o.ttl;
     p.tos = o.tos;
     if (o.noLoop) p.looped = true;
-    return this.output(p, path);
   }
 
   /** Send a complete packet that comes from a device on top of this network (ipvlan). */
@@ -322,8 +421,12 @@ export class Ipv4 {
     const { mib } = this.ns;
     if (path.type === RTN_MULTICAST) {
       mib.ipExt.OutMcastPkts++;
+      mib.ipExt.OutMcastOctets += p.length;
       if (p.looped || !path.dev.groups.has(path.dst)) return;
-    } else mib.ipExt.OutBcastPkts++;
+    } else {
+      mib.ipExt.OutBcastPkts++;
+      mib.ipExt.OutBcastOctets += p.length;
+    }
     if (path.dev === this.ns.lo) return;
     const c = p.copy();
     c.off = c.net;
@@ -338,7 +441,7 @@ export class Ipv4 {
   }
 
   private finish(p: Packet, path: Path): number {
-    const { mib, filter } = this.ns;
+    const { filter } = this.ns;
     p.protocol = ETH_P_IP;
     p.off = p.net;
     // Multicast with TTL 0 stays on this machine.
@@ -348,8 +451,6 @@ export class Ipv4 {
       if (!q) return -EPERM;
       p = q;
     }
-    mib.ipExt.OutOctets += p.length;
-    mib.ip.OutTransmits++;
     if (p.length > path.mtu) {
       if (p.segmentSize > 0) {
         if (p.transport - p.net + 20 + p.segmentSize > path.mtu || !(path.dev.offloads || p.length - (p.transport - p.net) > p.segmentSize)) {
@@ -358,13 +459,19 @@ export class Ipv4 {
         }
       } else return this.fragment(p, path);
     }
-    this.neighbours.output(p, path.dev, path.hop);
+    this.emit(p, path);
     return 0;
+  }
+  private emit(p: Packet, path: Path): void {
+    const { mib } = this.ns;
+    mib.ipExt.OutOctets += p.length;
+    mib.ip.OutTransmits++;
+    this.neighbours.output(p, path.dev, path.hop);
   }
 
   private fragment(p: Packet, path: Path): number {
     if (p.length <= path.mtu) {
-      this.neighbours.output(p, path.dev, path.hop);
+      this.emit(p, path);
       return 0;
     }
     const { mib } = this.ns;
@@ -395,7 +502,7 @@ export class Ipv4 {
       f.priority = p.priority;
       f.protocol = ETH_P_IP;
       mib.ip.FragCreates++;
-      this.neighbours.output(f, path.dev, path.hop);
+      this.emit(f, path);
     }
     mib.ip.FragOKs++;
     return 0;
@@ -408,12 +515,35 @@ export class Ipv4 {
     this.icmp.error(p, ICMP_DEST_UNREACH, 1, 0);
   }
 
-  acceptRedirect(gateway: Ip4, target: Ip4, from: Ip4, dev: NetDevice): void {
+  /** The way that a packet of ours took. */
+  private wayOf(quoted: Packet): Path | number {
+    return this.ns.routes.output(query(quoted.dst, { src: quoted.src, protocol: quoted.proto }));
+  }
+  tooBig(quoted: Packet, mtu: number): void {
+    const path = this.wayOf(quoted);
+    if (typeof path !== 'number') this.ns.routes.lessons.tooBig(path, mtu);
+  }
+  acceptRedirect(gateway: Ip4, quoted: Packet, from: Ip4, dev: NetDevice): void {
+    const { routes, sysctl } = this.ns;
+    const { all4 } = sysctl;
     // Redirects are only believed when they come from the gateway in use, RFC 1122 3.2.2.2.
-    const path = this.ns.routes.output(query(target));
-    if (typeof path === 'number' || path.gateway !== from || path.dev !== dev) return;
-    if (dev.conf4.forwarding || !(dev.conf4.accept_redirects || this.ns.sysctl.all4.accept_redirects)) return;
-    this.ns.routes.redirect(target, gateway);
+    const path = this.wayOf(quoted);
+    if (typeof path === 'number' || path.gateway !== from || path.dev !== dev || gateway === from) return;
+    const wanted = dev.conf4.forwarding ? dev.conf4.accept_redirects && all4.accept_redirects : dev.conf4.accept_redirects || all4.accept_redirects;
+    if (!wanted || routes.addressType(gateway) !== RTN_UNICAST) return;
+    if (!dev.conf4.shared_media && !all4.shared_media) {
+      if (!this.onLink(gateway, dev)) return;
+      if ((dev.conf4.secure_redirects || all4.secure_redirects) && !this.isGateway(gateway, dev)) return;
+    }
+    routes.lessons.redirect(path, gateway);
+  }
+  private onLink(ip: Ip4, dev: NetDevice): boolean {
+    const r = this.ns.routes.lookup(query(ip));
+    return typeof r !== 'number' && r.hops.some((h) => h.dev === dev && h.gateway === null);
+  }
+  private isGateway(ip: Ip4, dev: NetDevice): boolean {
+    for (const r of this.ns.routes.fib4.all()) if (r.hops.some((h) => h.dev === dev && h.gateway === ip)) return true;
+    return false;
   }
 }
 

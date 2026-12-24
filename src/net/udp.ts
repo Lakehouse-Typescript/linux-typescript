@@ -99,7 +99,7 @@ export class UdpSocket extends InetSocket {
     this.setPath(null);
     let path: Path;
     try {
-      path = this.route(e.ip, e.port, this.choice(e.ip, e.scope));
+      path = this.routeToPeer(e);
     } catch (error) {
       [this.localIp, this.remoteIp, this.remotePort, this.scope] = before;
       throw error;
@@ -213,12 +213,11 @@ export class UdpSocket extends InetSocket {
   private datagram(data: Uint8Array, path: Path, port: number, choice: SendChoice): number {
     const v4 = typeof path.dst === 'number';
     const total = data.length + HEADER + (v4 ? 20 + ((choice.options ?? this.ipOptions)?.length ?? 0) : 40);
-    const mtu = this.mtu(path);
     let dontFragment = this.dontFragment(path);
-    if (total > mtu) {
+    if (total > path.mtu) {
       const mode = v4 ? this.pmtuMode : this.pmtuMode6;
       if (mode === C.PMTUDISC_DO || mode === C.PMTUDISC_PROBE || mode === C.PMTUDISC_INTERFACE || (!v4 && this.dontFragment6)) {
-        this.localError(EMSGSIZE, path, port, mtu, data);
+        this.localError(EMSGSIZE, path, port, path.mtu, data);
         return -EMSGSIZE;
       }
       dontFragment = false;
@@ -522,14 +521,16 @@ export class UdpTable {
   }
 
   /** An ICMP error came back for a datagram of ours. */
-  error(n: IcmpNotice): void {
+  /** False when no socket has to do with it. */
+  error(n: IcmpNotice): boolean {
     const q = n.quoted;
-    if (q.end - q.transport < HEADER) return;
+    if (q.end - q.transport < HEADER) return false;
     const sport = get16(q.buf, q.transport);
     const dport = get16(q.buf, q.transport + 2);
     const s = this.find(q.dst, dport, q.src, sport, n.dev);
-    if (!s) return;
+    if (!s) return false;
     s.icmpError(n, q.transport + HEADER, dport, s.remoteIp !== null);
+    return true;
   }
 
   deviceGone(dev: NetDevice): void {

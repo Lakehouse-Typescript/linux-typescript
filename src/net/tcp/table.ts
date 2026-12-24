@@ -10,6 +10,7 @@ import type { NetNamespace } from '../namespace.ts';
 import { CT_RELATED } from '../nf/flow.ts';
 import { checkSum, Packet } from '../packet.ts';
 import { reservedPorts } from '../ports.ts';
+import { answerOptions, pathWith } from '../options4.ts';
 import { query } from '../routing.ts';
 import { overlap, spread } from '../udp.ts';
 import type { Conn } from './conn.ts';
@@ -297,7 +298,10 @@ export class TcpTable {
   resetFor(p: Packet, h: Header, always = false): void {
     const { ns } = this;
     if (h.flags & RST || !(always || ns.routes.isLocal(p.dst) || this.listeners.has(0))) return;
-    const path = ns.routes.output(query(p.src, { src: p.dst, protocol: C.IPPROTO_TCP, sport: h.dport, dport: h.sport, oif: typeof p.src === 'string' && p.src.startsWith('\xfe') ? p.dev!.index : 0 }));
+    const options = answerOptions(p);
+    if (options === undefined) return;
+    const oif = typeof p.src === 'string' && p.src.startsWith('\xfe') ? p.dev!.index : 0;
+    const path = pathWith(ns.routes, query(p.src, { src: p.dst, protocol: C.IPPROTO_TCP, sport: h.dport, dport: h.sport, oif }), options);
     if (typeof path === 'number') return;
     const r = Packet.make(20);
     const b = r.buf;
@@ -324,22 +328,30 @@ export class TcpTable {
     ns.mib.tcp.OutSegs++;
     const o = { protocol: C.IPPROTO_TCP, ttl: ns.routes.hopLimit(path), tos: 0, dontFragment: true };
     if (typeof path.dst === 'string') ns.ip6.send(r, path, o);
-    else ns.ip4.send(r, path, { ...o, id: 0 });
+    else ns.ip4.send(r, path, { ...o, id: 0, options });
   }
 
   /** A router or the other host could not deliver a segment of ours. */
-  error(n: IcmpNotice): void {
+  /** False when no connection has to do with it. */
+  error(n: IcmpNotice): boolean {
+    const q = n.quoted;
+    if (q.end - q.transport < 8) return false;
+    const c = this.find(q.src, get16(q.buf, q.transport), q.dst, get16(q.buf, q.transport + 2));
+    if (!c) return false;
+    if (c.state !== CLOSE && c.state !== TIME_WAIT) this.trouble(c, n);
+    return true;
+  }
+  private trouble(c: Conn, n: IcmpNotice): void {
     const q = n.quoted;
     const { mib } = this.ns;
-    if (q.end - q.transport < 8) return;
-    const c = this.find(q.src, get16(q.buf, q.transport), q.dst, get16(q.buf, q.transport + 2));
-    if (!c || c.state === CLOSE || c.state === TIME_WAIT) return;
     // Whoever wants to disturb us has to guess the sequence number, RFC 5927.
     const seq = near(c.out.una, get32(q.buf, q.transport + 4));
     if (seq < c.out.una || seq > c.next) {
       mib.tcpExt.OutOfWindowIcmps++;
       return;
     }
+    c.sock.believe(n);
+    if (n.errno === 0) return;
     if (n.errno === EMSGSIZE) {
       c.ack.packetTooBig();
       return;

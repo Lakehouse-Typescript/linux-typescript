@@ -40,7 +40,7 @@ async function compare(script: string, args: string[], record: string | null): P
 
 const skip = remoteHelper() === null;
 suite('as on Linux', { skip, concurrency: 2 }, () => {
-  for (const script of ['tcp_states', 'tcp_ports', 'udp_sockets', 'unix_sockets', 'descriptors', 'netlink_dumps', 'netfilter', 'icmp_errors', 'tcp_segments']) {
+  for (const script of ['tcp_states', 'tcp_ports', 'udp_sockets', 'unix_sockets', 'descriptors', 'netlink_dumps', 'netfilter', 'icmp_errors', 'ip_packets', 'router_news', 'tcp_segments']) {
     test(script, () => compare(script, [], script));
   }
   test('random calls', () => compare('random_calls', ['1', '60', '40'], 'random_calls'));

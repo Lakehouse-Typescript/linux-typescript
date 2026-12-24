@@ -279,6 +279,7 @@ export class Addresses {
       this.allHosts.add(dev);
       dev.joinMac(multicastMac(ALL_HOSTS));
     }
+    this.ns.ip4.igmp.linkReady(dev);
     if (!this.enabled6(dev)) return;
     if (!this.allNodes.has(dev)) {
       this.allNodes.add(dev);
@@ -294,6 +295,7 @@ export class Addresses {
       this.route6(dev, a);
       this.joinSolicited(dev, a);
     }
+    this.ns.ip6.mld.linkReady(dev);
     if (dev.running) this.linkReady(dev);
   }
 
@@ -361,6 +363,8 @@ export class Addresses {
       }
     }
     this.ns.routes.changed();
+    this.ns.ip4.igmp.linkReady(dev);
+    this.ns.ip6.mld.linkReady(dev);
     if (dev.running) this.linkReady(dev);
   }
 }

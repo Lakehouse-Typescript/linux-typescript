@@ -16,6 +16,7 @@ import { RTN_BROADCAST, RTN_LOCAL, RTN_UNICAST } from '../fib.ts';
 import { InetSocket } from '../inet.ts';
 import type { NetNamespace } from '../namespace.ts';
 import type { Packet } from '../packet.ts';
+import { answerOptions, pathWith } from '../options4.ts';
 import { query } from '../routing.ts';
 import type { Path } from '../routing.ts';
 import { addressFamily, readInet } from '../sockaddr.ts';
@@ -214,8 +215,10 @@ export class TcpSocket extends InetSocket {
     this.wasConnected = true;
     const src = isAny(this.localIp) ? null : this.localIp;
     if (src !== null && typeof src !== typeof ip) fail(ENETUNREACH);
-    const path = this.ns.routes.output(
+    const path = pathWith(
+      this.ns.routes,
       query(ip, { src, oif: choice.oif, tos: choice.tos, mark: choice.mark, uid: this.creator.uid, protocol: C.IPPROTO_TCP, sport: this.localPort, dport: e.port }),
+      typeof ip === 'number' ? this.ipOptions : null,
     );
     if (typeof path === 'number') {
       if (path === -ENETUNREACH) this.ns.mib.ip.OutNoRoutes++;
@@ -230,7 +233,7 @@ export class TcpSocket extends InetSocket {
     this.pendingError = 0;
     this.errors.length = 0;
     this.progress = CONNECTING;
-    this.conn = new Conn(this, path.src, this.localPort, path.dst, e.port, path, choice.oif);
+    this.conn = new Conn(this, path.src, this.localPort, path.dst, e.port, this.ownView(path), choice.oif);
     this.ns.tcp.add(this.conn);
     this.conn.connect();
   }
@@ -330,17 +333,20 @@ export class TcpSocket extends InetSocket {
       oldest!.finish();
     }
     const oif = this.boundDevice || (typeof p.src === 'string' && p.src.startsWith('\xfe') ? p.dev!.index : 0);
-    const path = ns.routes.output(query(p.src, { src: p.dst, oif, tos: this.tos, mark: this.mark, protocol: C.IPPROTO_TCP, sport: h.dport, dport: h.sport }));
+    const options = answerOptions(p);
+    const q = query(p.src, { src: p.dst, oif, tos: this.tos, mark: this.mark, protocol: C.IPPROTO_TCP, sport: h.dport, dport: h.sport });
+    const path = options === undefined ? -ENETUNREACH : pathWith(ns.routes, q, options);
     if (typeof path === 'number') {
       tcpExt.ListenDrops++;
       return;
     }
-    this.answer(p, h, path, oif);
+    this.answer(p, h, path, oif, options!);
   }
-  private answer(p: Packet, h: Header, path: Path, oif: number): void {
+  private answer(p: Packet, h: Header, path: Path, oif: number, options: Uint8Array | null): void {
     const { ns } = this;
     const c = new Conn(this, p.dst, h.dport, p.src, h.sport, path, oif);
     c.listener = this;
+    c.ipOptions = options;
     c.state = SYN_RECV;
     c.next = c.iss + 1;
     const { sysctl } = ns;
@@ -407,6 +413,7 @@ export class TcpSocket extends InetSocket {
   adopt(task: TaskContext | null, c: Conn): TcpSocket {
     const s = new TcpSocket(task, this.ns, this.family);
     Object.assign(s, c.options);
+    s.ipOptions = c.ipOptions;
     s.idle = { ...s.idle };
     if (s.quickAck === false) c.interactive = true;
     s.localIp = c.localIp;
@@ -824,6 +831,6 @@ const INHERITED: readonly string[] = [
   'pmtuMode', 'recvErr', 'recvPktinfo', 'recvTtl', 'recvTos', 'freeBind', 'transparent', 'minTtl', 'multicastTtl', 'multicastLoop', 'v6only',
   'hops6', 'tclass', 'multicastHops6', 'multicastLoop6', 'pmtuMode6', 'recvErr6', 'recvPktinfo6', 'recvHops6', 'recvTclass6', 'minHops6',
   'noDelay', 'cork', 'maxSegment', 'keepIdle', 'keepInterval', 'keepCount', 'synRetries', 'finWait2', 'windowClamp', 'congestion',
-  'noCheck', 'reportOverflow', 'peekOffset', 'noFcs', 'recvOptions', 'bindWithoutPort', 'multicastAll', 'quickAck', 'saveSyn',
-  'thinLinear', 'userTimeout', 'unsentLowWater', 'reportQueue', 'txDelay', 'portRange', 'ipOptions',
+  'noCheck', 'reportOverflow', 'peekOffset', 'noFcs', 'recvOptions', 'returnOptions', 'bindWithoutPort', 'multicastAll', 'quickAck', 'saveSyn',
+  'thinLinear', 'userTimeout', 'unsentLowWater', 'reportQueue', 'txDelay', 'portRange',
 ];

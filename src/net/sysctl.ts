@@ -89,7 +89,7 @@ function numbers(text: string, most: number, min = -2147483648, max = 2147483647
   });
 }
 
-function scalar<T extends object>(path: string, object: T, key: Scalars<T>, changed?: (v: number) => void): NetSysctl {
+function scalar<T extends object>(path: string, object: T, key: Scalars<T>, changed?: (v: number, before: number) => void): NetSysctl {
   const o = object as Record<string, number>;
   return {
     path,
@@ -97,8 +97,9 @@ function scalar<T extends object>(path: string, object: T, key: Scalars<T>, chan
     set: (text) => {
       const [v] = numbers(text, 1, ...(RANGES[key] ?? []));
       if (v === undefined) return;
+      const before = o[key]!;
       o[key] = v;
-      changed?.(v);
+      changed?.(v, before);
     },
   };
 }
@@ -118,9 +119,11 @@ function list(path: string, object: number[], order = false): NetSysctl {
 export function netSysctls(ns: NetNamespace): NetSysctl[] {
   const s = ns.sysctl;
   const out: NetSysctl[] = [];
-  const forward4 = (v: number): void => {
-    // This one setting speaks for all devices.
-    s.all4.forwarding = s.default4.forwarding = v;
+  const forward4 = (v: number, before: number): void => {
+    if (v === before) return;
+    // This one setting speaks for all devices, and it turns a host into a router with other habits, RFC 1812.
+    s.default4.forwarding = v;
+    if ((v === 0) !== (before === 0)) s.all4.accept_redirects = v === 0 ? 1 : 0;
     for (const d of ns.devices.values()) d.conf4.forwarding = v;
     ns.routes.changed();
   };
@@ -157,12 +160,12 @@ export function netSysctls(ns: NetNamespace): NetSysctl[] {
     scalar('net/ipv4/ip_forward', s.all4, 'forwarding', forward4),
     scalar('net/ipv4/route/mtu_expires', s, 'mtu_expires'),
     scalar('net/ipv4/route/min_pmtu', s, 'min_pmtu'),
-    { path: 'net/ipv4/route/flush', get: () => '', set: () => ns.routes.changed() },
+    { path: 'net/ipv4/route/flush', get: () => '', set: () => ns.routes.lessons.forgetAll() },
     scalar('net/ipv6/bindv6only', s, 'bindv6only'),
     scalar('net/ipv6/ip6frag_time', s, 'ip6frag_time'),
     scalar('net/ipv6/icmp/ratelimit', s, 'icmp6_ratelimit'),
     scalar('net/ipv6/icmp/echo_ignore_all', s, 'icmp6_echo_ignore_all'),
-    { path: 'net/ipv6/route/flush', get: () => '', set: () => ns.routes.changed() },
+    { path: 'net/ipv6/route/flush', get: () => '', set: () => ns.routes.lessons.forgetAll() },
     list('net/ipv4/ip_local_port_range', s.ip_local_port_range, true),
     list('net/ipv4/ping_group_range', s.ping_group_range),
     list('net/ipv4/tcp_rmem', s.tcp_rmem),
@@ -193,7 +196,7 @@ export function netSysctls(ns: NetNamespace): NetSysctl[] {
     out.push({ path: `net/${path}`, get: () => others.get(path) ?? value, set: (text) => void others.set(path, text.trim()) });
   }
 
-  const conf4 = (name: string, c: DeviceConf4, forwarding?: (v: number) => void): void => {
+  const conf4 = (name: string, c: DeviceConf4, forwarding?: (v: number, before: number) => void): void => {
     for (const k of Object.keys(c) as Scalars<DeviceConf4>[]) {
       out.push(scalar(`net/ipv4/conf/${name}/${k}`, c, k, k === 'forwarding' && forwarding ? forwarding : () => ns.routes.changed()));
     }

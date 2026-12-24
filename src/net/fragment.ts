@@ -3,6 +3,7 @@ import type { Timer } from '../kernel/services.ts';
 import { get16, get32, put16, checksum } from './checksum.ts';
 import type { NetDevice } from './device.ts';
 import { ICMP_TIME_EXCEEDED } from './icmp.ts';
+import { ICMP6_PARAM_PROBLEM } from './icmp6.ts';
 import type { NetNamespace } from './namespace.ts';
 import { HEADROOM, Packet } from './packet.ts';
 
@@ -20,6 +21,8 @@ interface Pending {
   /** The headers that go in front of the result. */
   header: Uint8Array | null;
   timer: Timer;
+  /** Which congestion marks (the low two bits of the traffic class) the fragments had, one bit for each. */
+  marks: number;
   /** Biggest fragment, for path MTU on forwarding. */
   biggest: number;
   dev: NetDevice;
@@ -69,10 +72,17 @@ export class Reassembler {
       key = `${p.src}/${p.dst}/${p.proto}/${get16(b, p.net + 4)}`;
       dataAt = p.transport;
     }
+    // Only the last fragment may have an odd length. Of others IPv4 takes what is good.
+    if (!this.v6 && more) p.end -= (p.end - dataAt) & 7;
     const data = b.subarray(dataAt, p.end);
     const end = offset + data.length;
-    if ((more && (data.length & 7) !== 0) || end > 65535 || data.length === 0) {
+    if (data.length === 0) {
       mib.ReasmFails++;
+      return null;
+    }
+    const uneven = more && (data.length & 7) !== 0;
+    if (uneven || end > 65535) {
+      if (this.v6) this.ns.ip6.icmp.error(p, ICMP6_PARAM_PROBLEM, 0, uneven ? 4 : at + 2 - p.net);
       return null;
     }
     let q = this.pending.get(key);
@@ -83,7 +93,7 @@ export class Reassembler {
       }
       const seconds = this.v6 ? this.ns.sysctl.ip6frag_time : this.ns.sysctl.ipfrag_time;
       const timer = this.ns.kernel.addTimer(this.ns.kernel.now() + seconds * 1e9, () => this.expire(key));
-      q = { pieces: [], total: -1, have: 0, first: null, header: null, timer, biggest: 0, dev };
+      q = { pieces: [], total: -1, have: 0, first: null, header: null, timer, marks: 0, biggest: 0, dev };
       this.pending.set(key, q);
     }
     if ((!more && q.total >= 0 && q.total !== end) || (q.total >= 0 && end > q.total) || (!more && q.pieces.some((x) => x.end > end))) {
@@ -104,6 +114,7 @@ export class Reassembler {
     }
     q.pieces.splice(i, 0, { start: offset, end, data });
     q.have += data.length;
+    q.marks |= 1 << (p.tos & 3);
     this.memory += data.length;
     q.biggest = Math.max(q.biggest, p.end - p.net);
     if (offset === 0) {
@@ -112,6 +123,11 @@ export class Reassembler {
       if (this.v6) this.unlinkFragmentHeader(q.header, b[at]!);
     }
     if (q.total < 0 || q.have < q.total) return null;
+    // The fragments of a packet either all take part in congestion marking or none does, RFC 3168 5.3.
+    if (q.marks & 1 && q.marks !== 1) {
+      this.discard(key, q);
+      return null;
+    }
     this.remove(key, q);
     mib.ReasmOKs++;
     return this.join(q, q.first!, q.header!);
@@ -129,6 +145,8 @@ export class Reassembler {
   }
 
   private join(q: Pending, first: Packet, header: Uint8Array): Packet {
+    const marked = (q.marks & 8) !== 0;
+    if (marked) header[1]! |= this.v6 ? 0x30 : 3;
     const buf = new Uint8Array(HEADROOM + header.length + q.total);
     buf.set(header, HEADROOM);
     for (const x of q.pieces) buf.set(x.data, HEADROOM + header.length + x.start);
@@ -151,7 +169,7 @@ export class Reassembler {
     p.dst = first.dst;
     p.proto = first.proto;
     p.ttl = first.ttl;
-    p.tos = first.tos;
+    p.tos = marked ? first.tos | 3 : first.tos;
     p.looped = first.looped;
     p.mayFragment = true;
     p.fragmentSize = q.biggest;

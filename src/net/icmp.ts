@@ -12,6 +12,7 @@ import { count } from './mib.ts';
 import type { NetNamespace } from './namespace.ts';
 import { Packet } from './packet.ts';
 import { CT_RELATED } from './nf/flow.ts';
+import { answerOptions, pathWith, timeOfDay } from './options4.ts';
 import { query } from './routing.ts';
 
 export const ICMP_ECHOREPLY = 0;
@@ -38,9 +39,21 @@ export interface IcmpNotice {
   /** Who sent the error. */
   from: Ip;
   dev: NetDevice;
+  /** What routing learns from it, once somebody knows that the quoted packet is real. */
+  news: (() => void) | null;
   /** The packet of ours that the error quotes. */
   quoted: Packet;
 }
+
+/** What we as a router told another host, so that it does not hear the same thing for every packet. */
+interface Told {
+  redirects: number;
+  last: number;
+  /** Nanoseconds of silence that it can still spend on errors. */
+  credit: number;
+}
+const REDIRECT_PAUSE = 20e6;
+const REDIRECT_SILENCE = 20.48e9;
 
 /** Time exceeded because fragments are missing. Nobody hears about that. */
 const REASSEMBLY = 1;
@@ -75,6 +88,7 @@ export class Icmp4 {
   private readonly ns: NetNamespace;
   private readonly perHost = new Map<Ip, RateLimit>();
   private readonly global = new RateLimit(50);
+  private readonly told = new Map<Ip, Told>();
 
   constructor(ns: NetNamespace) {
     this.ns = ns;
@@ -96,53 +110,62 @@ export class Icmp4 {
     const toAll = route === RTN_BROADCAST || route === RTN_MULTICAST;
     switch (type) {
       case ICMP_ECHO:
-        if (sysctl.icmp_echo_ignore_all || (toAll && sysctl.icmp_echo_ignore_broadcasts)) return;
-        this.reply(p, ICMP_ECHOREPLY, b.slice(at + 4, p.end), dev);
-        break;
+        if (sysctl.icmp_echo_ignore_all) return;
+        if (toAll && sysctl.icmp_echo_ignore_broadcasts) break;
+        this.reply(p, ICMP_ECHOREPLY, b[at + 1]!, b.slice(at + 4, p.end), dev);
+        return;
       case ICMP_TIMESTAMP: {
-        if (p.end - at < 20 || (toAll && sysctl.icmp_echo_ignore_broadcasts)) return;
-        const body = b.slice(at + 4, at + 20);
-        const midnight = Number((this.ns.kernel.realtime() / 1000000n) % 86400000n);
+        if (p.end - at < 12 || (toAll && sysctl.icmp_echo_ignore_broadcasts)) break;
+        const body = new Uint8Array(16);
+        body.set(b.subarray(at + 4, Math.min(at + 20, p.end)));
+        const midnight = timeOfDay(this.ns.kernel.realtime());
         for (const field of [8, 12]) writeIp(body, field, midnight);
-        this.reply(p, ICMP_TIMESTAMPREPLY, body, dev);
-        break;
+        this.reply(p, ICMP_TIMESTAMPREPLY, 0, body, dev);
+        return;
       }
       case ICMP_ECHOREPLY:
         this.ns.raw.pingReply(p, dev);
-        break;
+        return;
       case ICMP_DEST_UNREACH:
       case ICMP_TIME_EXCEEDED:
       case ICMP_PARAMETERPROB:
       case ICMP_SOURCE_QUENCH:
-        this.notice(p, dev, type, b[at + 1]!);
-        break;
       case ICMP_REDIRECT:
-        if (p.end - at >= 28) this.ns.ip4.acceptRedirect(readIp4(b, at + 4), readIp4(b, at + 24), p.src as Ip4, dev);
+        if (!toAll && this.notice(p, dev, type, b[at + 1]!)) return;
         break;
+      default:
+        // The others are obsolete, except those that nobody knows.
+        if (type <= 18) return;
     }
+    mib.icmp.InErrors++;
   }
 
-  private reply(p: Packet, type: number, body: Uint8Array, dev: NetDevice): void {
+  private reply(p: Packet, type: number, code: number, body: Uint8Array, dev: NetDevice): void {
     const { routes, ip4, mib } = this.ns;
+    const options = answerOptions(p);
+    if (options === undefined) return;
     const own = routes.isLocal(p.dst) ? p.dst : null;
-    const path = routes.output(query(p.src, { src: own, oif: own === null ? dev.index : 0, tos: p.tos, mark: this.ns.sysctl.fwmark_reflect ? p.mark : 0, protocol: IPPROTO_ICMP }));
+    const q = query(p.src, { src: own, oif: own === null ? dev.index : 0, tos: p.tos, mark: this.ns.sysctl.fwmark_reflect ? p.mark : 0, protocol: IPPROTO_ICMP });
+    const path = pathWith(routes, q, options);
     if (typeof path === 'number') return;
     const r = Packet.make(4 + body.length);
     r.buf[r.off] = type;
+    r.buf[r.off + 1] = code;
     r.buf.set(body, r.off + 4);
     put16(r.buf, r.off + 2, checksum(r.buf, r.off, r.end));
     mib.icmp.OutMsgs++;
-    count(mib.icmpOut, type);
-    ip4.send(r, path, { protocol: IPPROTO_ICMP, ttl: routes.hopLimit(path), tos: p.tos, dontFragment: false });
+    // Every answer counts as an answer to an echo, that is how Linux does it.
+    count(mib.icmpOut, ICMP_ECHOREPLY);
+    ip4.send(r, path, { protocol: IPPROTO_ICMP, ttl: routes.hopLimit(path), tos: p.tos, dontFragment: false, options });
   }
 
-  /** An error about something we sent. Find out who has to hear it. */
-  private notice(p: Packet, dev: NetDevice, type: number, code: number): void {
+  /** An error about something we sent. Find out who has to hear it. False when it makes no sense to anybody. */
+  private notice(p: Packet, dev: NetDevice, type: number, code: number): boolean {
     const b = p.buf;
     const at = p.transport + 8;
-    if (p.end - at < 20) return;
+    if (p.end - at < 20) return false;
     const header = (b[at]! & 15) * 4;
-    if (b[at]! >> 4 !== 4 || p.end - at < header + 8) return;
+    if (b[at]! >> 4 !== 4 || header < 20 || p.end - at < header + 8) return false;
     const quoted = new Packet(b, at + header, p.end);
     quoted.net = at;
     quoted.transport = at + header;
@@ -153,28 +176,35 @@ export class Icmp4 {
     let errno = EHOSTUNREACH;
     let fatal = false;
     let info = 0;
+    let news: IcmpNotice['news'] = null;
     if (type === ICMP_DEST_UNREACH) {
       const meaning = UNREACHABLE[code];
-      if (!meaning) return;
+      if (!meaning) return true;
       [errno, fatal] = meaning;
       if (code === 4) {
         info = get16(b, p.transport + 6);
-        if (this.ns.sysctl.ip_no_pmtu_disc === 0) this.ns.routes.learnMtu(quoted.dst, info);
+        const mode = this.ns.sysctl.ip_no_pmtu_disc;
+        // 1: only believe that there is a limit. 3: only believe protocols whose numbers cannot be guessed.
+        if (mode < 2 || (mode === 3 && quoted.proto === IPPROTO_TCP)) news = () => this.ns.ip4.tooBig(quoted, mode === 1 ? 0 : info);
       }
     } else if (type === ICMP_PARAMETERPROB) {
       errno = EPROTO;
       fatal = true;
       info = b[p.transport + 4]!;
-    } else if (type === ICMP_SOURCE_QUENCH || code === REASSEMBLY) return;
-    const n: IcmpNotice = { origin: SO_EE_ORIGIN_ICMP, type, code, errno, fatal, info, from: p.src, dev, quoted };
+    } else if (type === ICMP_REDIRECT) {
+      errno = 0;
+      if (code < 4) news = () => this.ns.ip4.acceptRedirect(readIp4(b, p.transport + 4), quoted, p.src as Ip4, dev);
+    } else if (type === ICMP_SOURCE_QUENCH || code === REASSEMBLY) errno = 0;
+    const n: IcmpNotice = { origin: SO_EE_ORIGIN_ICMP, type, code, errno, fatal, info, from: p.src, dev, news, quoted };
     this.ns.raw.error(n);
-    if (quoted.proto === IPPROTO_UDP) this.ns.udp.error(n);
-    else if (quoted.proto === IPPROTO_TCP) this.ns.tcp.error(n);
-    else if (quoted.proto === IPPROTO_ICMP) this.ns.raw.pingError(n);
+    if (quoted.proto === IPPROTO_UDP) return this.ns.udp.error(n);
+    if (quoted.proto === IPPROTO_TCP) return this.ns.tcp.error(n);
+    if (quoted.proto === IPPROTO_ICMP) this.ns.raw.pingError(n);
+    return true;
   }
 
   /** Tell the sender of `p` that something went wrong with it. `p.net` is its IP header. */
-  error(p: Packet, type: number, code: number, info: number): void {
+  error(p: Packet, type: number, code: number, info: number, options = answerOptions(p)): void {
     const { routes, mib, ip4 } = this.ns;
     const b = p.buf;
     const src = p.src as Ip4;
@@ -187,8 +217,9 @@ export class Icmp4 {
       const inner = p.transport < p.end ? b[p.transport]! : p.tail?.[0];
       if (inner === undefined || ![0, 8, 13, 14, 15, 16, 17, 18].includes(inner)) return;
     }
+    if (options === undefined) return;
     const own = routes.isLocal(dst) ? dst : null;
-    const path = routes.output(query(src, { src: own, tos: p.tos, protocol: IPPROTO_ICMP, mark: this.ns.sysctl.fwmark_reflect ? p.mark : 0 }));
+    const path = pathWith(routes, query(src, { src: own, tos: p.tos, protocol: IPPROTO_ICMP, mark: this.ns.sysctl.fwmark_reflect ? p.mark : 0 }), options);
     if (typeof path === 'number') return;
     if (routes.addressType(dst) === RTN_BROADCAST) return;
     if (path.type !== RTN_LOCAL && !(type === ICMP_DEST_UNREACH && code === 4) && !this.mayTell(src, type)) return;
@@ -209,7 +240,7 @@ export class Icmp4 {
     r.flow = p.flow;
     r.flowReply = !p.flowReply;
     r.flowState = p.flow === null ? 0 : CT_RELATED;
-    ip4.send(r, path, { protocol: IPPROTO_ICMP, ttl: routes.hopLimit(path), tos: (p.tos & 0x1e) | 0xc0, dontFragment: false });
+    ip4.send(r, path, { protocol: IPPROTO_ICMP, ttl: routes.hopLimit(path), tos: (p.tos & 0x1e) | 0xc0, dontFragment: false, options });
   }
 
   private mayTell(to: Ip4, type: number): boolean {
@@ -230,7 +261,33 @@ export class Icmp4 {
     return false;
   }
 
-  redirect(p: Packet, gateway: Ip4): void {
-    this.error(p, ICMP_REDIRECT, 1, gateway);
+  private host(ip: Ip): Told {
+    let told = this.told.get(ip);
+    if (told) return told;
+    if (this.told.size > 1024) this.told.clear();
+    this.told.set(ip, (told = { redirects: 0, last: -Infinity, credit: 0 }));
+    return told;
+  }
+  /** We are a router and know no way. A sender hears that once a second, after a burst of five. */
+  noRoute(p: Packet, code: number): void {
+    const now = this.ns.kernel.now();
+    const told = this.host(p.src);
+    told.credit = Math.min(5e9, told.credit + now - told.last);
+    told.last = now;
+    if (told.credit < 1e9) return;
+    told.credit -= 1e9;
+    this.error(p, ICMP_DEST_UNREACH, code, 0);
+  }
+  /** There is a shorter way. Who does not listen hears it less and less often, and then no more until it was quiet for a while. */
+  redirect(p: Packet, hop: Ip4): void {
+    const now = this.ns.kernel.now();
+    const told = this.host(p.src);
+    if (now - told.last > REDIRECT_SILENCE) told.redirects = 0;
+    if (told.redirects < 9) {
+      if (told.redirects > 0 && now - told.last < REDIRECT_PAUSE * 2 ** told.redirects) return;
+      told.redirects++;
+      this.error(p, ICMP_REDIRECT, 1, hop);
+    }
+    told.last = now;
   }
 }

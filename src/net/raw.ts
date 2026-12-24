@@ -50,7 +50,7 @@ abstract class MessageSocket extends InetSocket {
     }
     const e = this.checkFamily(readInet(address, this.family));
     if (!this.bound) this.localIp = this.family === C.AF_INET6 ? ANY6 : 0;
-    const path = this.route(e.ip, e.port, this.choice(e.ip, e.scope));
+    const path = this.routeToPeer(e);
     if (isAny(this.localIp)) this.localIp = path.src;
     this.remoteIp = path.dst;
     this.remotePort = e.port;
@@ -86,7 +86,8 @@ abstract class MessageSocket extends InetSocket {
     const v4 = typeof path.dst === 'number';
     const ttl = choice.ttl >= 0 ? choice.ttl : this.hopLimit(path);
     let dontFragment = this.dontFragment(path);
-    if (p.length + (v4 ? 20 : 40) > this.mtu(path)) {
+    const options = v4 ? (choice.options ?? this.ipOptions) : null;
+    if (p.length + (v4 ? 20 + (options?.length ?? 0) : 40) > path.mtu) {
       const mode = v4 ? this.pmtuMode : this.pmtuMode6;
       if (mode === C.PMTUDISC_DO || mode === C.PMTUDISC_PROBE) {
         this.localError(EMSGSIZE, path, 0, path.mtu, new Uint8Array(0));
@@ -98,7 +99,7 @@ abstract class MessageSocket extends InetSocket {
     p.mark = choice.mark;
     p.priority = this.priority;
     const o = { protocol, ttl, tos: choice.tos, dontFragment };
-    if (v4) return this.ns.ip4.send(p, path, { ...o, options: choice.options ?? this.ipOptions, noLoop: !this.multicastLoop });
+    if (v4) return this.ns.ip4.send(p, path, { ...o, options, noLoop: !this.multicastLoop });
     return this.ns.ip6.send(p, path, { ...o, noLoop: !this.multicastLoop6 });
   }
 
@@ -107,7 +108,7 @@ abstract class MessageSocket extends InetSocket {
     if (m.flags & C.MSG_OOB) return -EOPNOTSUPP;
     return this.inbox.receive(task, m);
   }
-  protected keep(p: Packet, data: Uint8Array): void {
+  keep(p: Packet, data: Uint8Array): void {
     if (this.filter) {
       const keep = this.filter.run({ data, length: data.length, protocol: p.protocol, kind: p.kind, ifindex: p.dev?.index, mark: p.mark });
       if (keep === 0) return;
@@ -235,6 +236,7 @@ export class RawSocket extends MessageSocket {
     p.flatten();
     const type = p.buf[p.transport] ?? 0;
     if (this.family === C.AF_INET) {
+      if (this.protocol === C.IPPROTO_ICMP && p.end - p.transport < 8) return true;
       if (this.protocol === C.IPPROTO_ICMP && type < 32 && this.icmpFilter & (1 << type)) return true;
       this.keep(p, p.buf.subarray(p.net, p.end));
     } else {
@@ -374,13 +376,25 @@ export class RawSockets {
     return taken;
   }
 
+  /** A packet for somebody else asks every router to look at it. Returns true when a program does. */
+  alert(p: Packet, dev: NetDevice): boolean {
+    let taken = false;
+    for (const s of [...this.sockets]) {
+      if (!s.routerAlert || s.protocol !== p.proto || (s.boundDevice !== 0 && s.boundDevice !== dev.index)) continue;
+      p.flatten();
+      s.keep(p, p.buf.subarray(p.net, p.end));
+      taken = true;
+    }
+    return taken;
+  }
+
   /** An error about a packet of a raw socket. They only hear of it when connected or when they asked. */
   error(n: IcmpNotice): void {
     if (!this.active) return;
     const q = n.quoted;
     for (const s of [...this.sockets]) {
       if (s.protocol !== q.proto || typeof q.dst !== (s.family === C.AF_INET ? 'number' : 'string')) continue;
-      if (!isAny(s.localIp) && s.localIp !== q.src) continue;
+      if (isAny(s.localIp) ? !this.ns.routes.isLocal(q.src) : s.localIp !== q.src) continue;
       if (s.remoteIp !== null && s.remoteIp !== q.dst) continue;
       s.icmpError(n, s.headerIncluded ? q.net : q.transport, 0, s.remoteIp !== null);
     }
@@ -424,7 +438,12 @@ export class RawSockets {
   }
   pingError(n: IcmpNotice): void {
     const q = n.quoted;
-    if (this.ids.size === 0 || q.end - q.transport < 8) return;
+    if (q.end - q.transport < 8) return;
+    // The kernel itself answers, so there is no socket that could vouch for an answer.
+    if ([0, 129].includes(q.buf[q.transport]!)) {
+      if (this.ns.routes.isLocal(q.src)) n.news?.();
+      return;
+    }
     const id = get16(q.buf, q.transport + 4) + (typeof q.dst === 'number' ? 0 : 65536);
     for (const s of (this.ids.get(id) ?? []).slice()) s.icmpError(n, q.transport, 0, s.remoteIp !== null);
   }

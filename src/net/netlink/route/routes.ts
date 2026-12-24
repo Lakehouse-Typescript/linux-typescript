@@ -7,10 +7,11 @@ import type { Ip } from '../../addr.ts';
 import { AF_INET, AF_INET6, AF_UNSPEC } from '../../constants.ts';
 import type { NetDevice } from '../../device.ts';
 import {
-  makeRoute, RT_SCOPE_HOST, RT_SCOPE_LINK, RT_SCOPE_NOWHERE, RT_SCOPE_UNIVERSE, RT_TABLE_MAIN, RTN_BROADCAST, RTN_LOCAL, RTN_MULTICAST, RTN_UNICAST,
+  makeRoute, RT_SCOPE_HOST, RT_SCOPE_LINK, RT_SCOPE_NOWHERE, RT_SCOPE_UNIVERSE, RT_TABLE_MAIN, RTAX_LOCK, RTAX_MTU, RTN_BROADCAST, RTN_LOCAL, RTN_MULTICAST, RTN_UNICAST,
   RTN_UNSPEC, RTNH_F_DEAD, RTNH_F_LINKDOWN, RTNH_F_ONLINK, sameHops,
 } from '../../fib.ts';
 import type { Fib, Hop, Route } from '../../fib.ts';
+import type { Lesson } from '../../learned.ts';
 import type { NetNamespace } from '../../namespace.ts';
 import { routesInOrder } from '../../procfs.ts';
 import { query } from '../../routing.ts';
@@ -38,6 +39,7 @@ const RTM_F_PREFIX = 0x800;
 const RTM_F_LOOKUP_TABLE = 0x1000;
 const RTM_F_FIB_MATCH = 0x2000;
 // What the flags of `ip route get` say about the destination.
+const RTCF_REDIRECTED = 0x40000;
 const RTCF_LOCAL = 0x80000000;
 const RTCF_BROADCAST = 0x10000000;
 const RTCF_MULTICAST = 0x20000000;
@@ -54,17 +56,33 @@ const REFUSAL_ERRORS: Record<number, number> = { 6: EINVAL, 7: EHOSTUNREACH, 8: 
 
 // ---- messages
 
-function writeMetrics(w: Writer, r: Route | null, mtu = 0): void {
-  if (!r?.metrics && !r?.congestion && mtu === 0) return;
+function writeMetrics(w: Writer, r: Route | null, lesson: Lesson | null = null): void {
+  if (!r?.metrics && !r?.congestion && !lesson?.mtu) return;
   w.nest(RTA.METRICS, () => {
     const metrics = new Map(r?.metrics ?? []);
-    if (mtu !== 0) metrics.set(2, mtu);
+    if (lesson?.mtu) metrics.set(RTAX_MTU, lesson.mtu);
+    if (lesson?.locked) metrics.set(RTAX_LOCK, (metrics.get(RTAX_LOCK) ?? 0) | (1 << RTAX_MTU));
     for (const [type, v] of [...metrics].sort((a, b) => a[0] - b[0])) w.u32(type, v);
     if (r?.congestion) w.text(RTAX_CC_ALGO, r.congestion);
   });
 }
 function writeCacheInfo(w: Writer, uses: number, expires: number, error: number): void {
   w.nest(RTA.CACHEINFO, () => w.w(uses).w(0).w(expires).w(error).w(0).w(0).w(0).w(0));
+}
+
+const lifeLeft = (ns: NetNamespace, l: Lesson): number => ticks(l.until - ns.kernel.now());
+
+/** What a router told us about the way to one destination looks like a route of its own. */
+function lessonMessage(ns: NetNamespace, l: Lesson, r: Route): Reply {
+  const w = new Writer();
+  const v4 = typeof l.dst === 'number';
+  w.b(v4 ? AF_INET : AF_INET6).b(ipBits(l.dst)).b(0).b(0).b(r.table < 256 ? r.table : RT_TABLE_COMPAT).b(0).b(0).b(RTN_UNICAST);
+  w.w(RTM_F_CLONED + (l.gateway === null ? 0 : RTCF_REDIRECTED)).u32(RTA.TABLE, r.table).ip(RTA.DST, l.dst).u32(RTA.OIF, l.dev.index);
+  const gateway = l.gateway ?? r.hops.find((h) => h.dev === l.dev)?.gateway ?? null;
+  if (gateway !== null) w.ip(RTA.GATEWAY, gateway);
+  writeMetrics(w, r, l);
+  writeCacheInfo(w, 0, lifeLeft(ns, l), 0);
+  return { type: RTM_NEWROUTE, body: w.finish() };
 }
 
 export function routeMessage(ns: NetNamespace, r: Route, gone = false, flags = 0): Reply {
@@ -342,7 +360,8 @@ export const delRoute: Handler = {
 
 export const getRoute: Handler = {
   header: 12,
-  filtered: (q) => q.r.sock.strict && (q.attributes.has(RTA.TABLE) || q.attributes.has(RTA.OIF) || q.head.getUint8(4) !== 0 || q.head.getUint8(5) !== 0 || q.head.getUint8(7) !== 0 || q.head.getUint32(8, true) !== 0),
+  // Without a wish for one of the two, routes are shown but not what routers told us.
+  filtered: (q) => q.r.sock.strict,
   *dump(q) {
     const { strict } = q.r.sock;
     const a = q.attributes;
@@ -357,8 +376,11 @@ export const getRoute: Handler = {
       type = q.head.getUint8(7);
       if (oif !== 0 && !q.ns.devices.has(oif)) refuse(ENODEV);
     }
-    // There is no route cache to show, and no prefix that a router announced.
-    if (q.complete && q.head.getUint32(8, true) & (RTM_F_CLONED | RTM_F_PREFIX)) return;
+    const flags = q.complete ? q.head.getUint32(8, true) : 0;
+    // No router announces prefixes to us.
+    if (flags & RTM_F_PREFIX) return;
+    const wants = { routes: !strict || !(flags & RTM_F_CLONED), lessons: !strict || (flags & RTM_F_CLONED) !== 0 };
+    const lessons = wants.lessons ? [...q.ns.routes.lessons.all()] : [];
     for (const family of [AF_INET, AF_INET6]) {
       if (q.family !== AF_UNSPEC && q.family !== family) continue;
       const fib = q.ns.routes.fib(family);
@@ -373,7 +395,8 @@ export const getRoute: Handler = {
           if (protocol !== 0 && r.protocol !== protocol) continue;
           if (type !== 0 && r.type !== type) continue;
           if (oif !== 0 && !r.hops.some((h) => h.dev?.index === oif)) continue;
-          yield routeMessage(q.ns, r);
+          if (wants.routes) yield routeMessage(q.ns, r);
+          for (const l of lessons) if (l.route === r) yield lessonMessage(q.ns, l, r);
         }
       }
     }
@@ -425,6 +448,8 @@ function answer(q: Query, p: Path, src: Ip | null, iif: NetDevice | null, uid: n
   if (p.type === RTN_BROADCAST) flags += RTCF_LOCAL + RTCF_BROADCAST;
   if (p.type === RTN_MULTICAST) flags += RTCF_MULTICAST + (p.dst === 0xe0000001 || p.dev.groups.has(p.dst) ? RTCF_LOCAL : 0);
   const r = p.route;
+  const lesson = q.ns.routes.lessons.about(p.dst, r);
+  if (lesson && lesson.gateway !== null) flags += RTCF_REDIRECTED;
   // Linux does not say which table it was while the rules are the original ones.
   const real = !v4 || (wants & RTM_F_LOOKUP_TABLE && !q.ns.routes.fib(AF_INET).plain);
   const table = (real && r?.table) || RT_TABLE_MAIN;
@@ -436,14 +461,13 @@ function answer(q: Query, p: Path, src: Ip | null, iif: NetDevice | null, uid: n
   w.u32(RTA.OIF, p.dev.index);
   if (src === null && !iif) w.ip(RTA.PREFSRC, p.src);
   if (p.gateway !== null) w.ip(RTA.GATEWAY, p.gateway);
-  const learned = q.ns.routes.learnedMtu(p.dst);
-  writeMetrics(w, r, learned?.mtu ?? 0);
+  writeMetrics(w, r, lesson);
   const mark = q.attributes.get(RTA.MARK)?.u32;
   if (mark) w.u32(RTA.MARK, mark);
   if (!v4 && r) w.u32(RTA.PRIORITY, r.priority);
   if (v4 && !iif) w.u32(RTA.UID, uid);
   if (iif) w.u32(RTA.IIF, iif.index);
-  writeCacheInfo(w, p.type === RTN_LOCAL ? 1 : 2, learned ? ticks(learned.until - q.ns.kernel.now()) : 0, 0);
+  writeCacheInfo(w, p.type === RTN_LOCAL ? 1 : 2, lesson ? lifeLeft(q.ns, lesson) : 0, 0);
   if (!v4) w.u8(RTA.PREF, r?.pref ?? 0);
   return { type: RTM_NEWROUTE, body: w.finish() };
 }

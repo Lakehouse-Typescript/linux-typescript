@@ -9,6 +9,7 @@ import { RTN_LOCAL } from './fib.ts';
 import { RateLimit } from './icmp.ts';
 import type { IcmpNotice } from './icmp.ts';
 import { count } from './mib.ts';
+import { MLD_QUERY, MLD_REPORT } from './mld.ts';
 import type { NetNamespace } from './namespace.ts';
 import { skipExtensions } from './offload.ts';
 import { checkSum, Packet } from './packet.ts';
@@ -50,7 +51,10 @@ export class Icmp6 {
     if (type === ICMP6_ECHO_REQUEST) {
       if (!this.ns.sysctl.icmp6_echo_ignore_all) this.reply(p, dev, route);
     } else if (type === ICMP6_ECHO_REPLY) raw.pingReply(p, dev);
-    else if (type >= 1 && type <= 4) this.notice(p, dev, type, b[at + 1]!);
+    else if (type >= 1 && type <= 4) {
+      if (!this.notice(p, dev, type, b[at + 1]!)) mib.icmp6.InErrors++;
+    }
+    else if (type === MLD_QUERY || type === MLD_REPORT) this.ns.ip6.mld.receive(p, dev);
     else if (type >= 133 && type <= 137) this.ns.ip6.discovery.receive(p, dev, type);
   }
 
@@ -73,12 +77,13 @@ export class Icmp6 {
     this.transmit(r, route === RTN_LOCAL ? (p.dst as Ip6) : null, p.src as Ip6, dev === this.ns.lo ? null : dev, -1);
   }
 
-  private notice(p: Packet, dev: NetDevice, type: number, code: number): void {
+  /** An error about something we sent. False when it makes no sense to anybody. */
+  private notice(p: Packet, dev: NetDevice, type: number, code: number): boolean {
     const b = p.buf;
     const at = p.transport + 8;
-    if (p.end - at < 40 || b[at]! >> 4 !== 6) return;
+    if (p.end - at < 40 || b[at]! >> 4 !== 6) return false;
     const last = skipExtensions(b, at, p.end);
-    if (last.protocol < 0 || p.end - last.at < 4) return;
+    if (last.protocol < 0 || p.end - last.at < 4) return false;
     const quoted = new Packet(b, last.at, p.end);
     quoted.net = at;
     quoted.transport = last.at;
@@ -89,21 +94,23 @@ export class Icmp6 {
     let errno = EHOSTUNREACH;
     let fatal = false;
     let info = 0;
+    let news: IcmpNotice['news'] = null;
     if (type === ICMP6_UNREACHABLE) [errno, fatal] = UNREACHABLE[code] ?? [EPROTO, false];
     else if (type === ICMP6_TOO_BIG) {
       errno = EMSGSIZE;
       info = get32(b, p.transport + 4);
-      this.ns.routes.learnMtu(quoted.dst, info);
+      news = () => this.ns.ip6.tooBig(quoted, info);
     } else if (type === ICMP6_PARAM_PROBLEM) {
       errno = EPROTO;
       fatal = code === 1;
       info = get32(b, p.transport + 4);
     }
-    const n: IcmpNotice = { origin: SO_EE_ORIGIN_ICMP6, type, code, errno, fatal, info, from: p.src, dev, quoted };
+    const n: IcmpNotice = { origin: SO_EE_ORIGIN_ICMP6, type, code, errno, fatal, info, from: p.src, dev, news, quoted };
     this.ns.raw.error(n);
-    if (quoted.proto === IPPROTO_UDP) this.ns.udp.error(n);
-    else if (quoted.proto === IPPROTO_TCP) this.ns.tcp.error(n);
-    else if (quoted.proto === IPPROTO_ICMPV6) this.ns.raw.pingError(n);
+    if (quoted.proto === IPPROTO_UDP) return this.ns.udp.error(n);
+    if (quoted.proto === IPPROTO_TCP) return this.ns.tcp.error(n);
+    if (quoted.proto === IPPROTO_ICMPV6) this.ns.raw.pingError(n);
+    return true;
   }
 
   /** The rules of RFC 4443 2.4 (e) decide who is told about an error. */

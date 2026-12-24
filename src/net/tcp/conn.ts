@@ -7,6 +7,7 @@ import type { Ip } from '../addr.ts';
 import type { SendOptions } from '../ipv4.ts';
 import { IPPROTO_TCP } from '../constants.ts';
 import type { NetNamespace } from '../namespace.ts';
+import { pathWith } from '../options4.ts';
 import { query } from '../routing.ts';
 import type { Path } from '../routing.ts';
 import { LazyTimer } from '../timer.ts';
@@ -159,6 +160,8 @@ export class Conn {
   /** A gateway decides later whether to take the connection. */
   held = false;
   readonly ipOut: SendOptions;
+  /** IP options for a connection that came with some, until it has a socket of its own. */
+  ipOptions: Uint8Array | null = null;
 
   constructor(sock: TcpSocket, localIp: Ip, localPort: number, remoteIp: Ip, remotePort: number, path: Path, oif: number) {
     const { ns } = sock;
@@ -216,26 +219,33 @@ export class Conn {
     o.ttl = sock.hopLimit(this.path);
     o.tos = this.v6 ? sock.tclass : sock.tos;
     o.dontFragment = sock.dontFragment(this.path);
-    o.options = this.v6 ? null : sock.ipOptions;
+    const options = this.v6 ? null : this.listener === null ? sock.ipOptions : this.ipOptions;
+    if (options !== o.options) {
+      o.options = options;
+      // A source route may lead somewhere else.
+      this.path = { ...this.path, generation: 0 };
+    }
     this.fitMss();
   }
   /** The route may have changed since the last packet. */
   currentPath(): Path | null {
     if (this.path.generation === this.ns.routes.generation) return this.path;
     const { sock } = this;
-    const found = this.ns.routes.output(
+    const found = pathWith(
+      this.ns.routes,
       query(this.remoteIp, {
         src: this.localIp, oif: this.oif, tos: this.ipOut.tos, mark: sock.mark, uid: sock.creator.uid, protocol: IPPROTO_TCP,
         sport: this.localPort, dport: this.remotePort,
       }),
+      this.ipOut.options ?? null,
     );
     if (typeof found === 'number') {
       this.softError = -found;
       return null;
     }
-    this.path = found;
+    this.path = sock.ownView(found);
     this.optionsChanged();
-    return found;
+    return this.path;
   }
   get ipHeader(): number {
     return this.v6 ? 40 : 20 + (this.ipOut.options?.length ?? 0);

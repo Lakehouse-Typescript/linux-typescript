@@ -9,10 +9,11 @@ import { AF_INET, AF_INET6 } from './constants.ts';
 import { IFA_F_DEPRECATED, IFA_F_OPTIMISTIC, IFA_F_SECONDARY, IFA_F_TENTATIVE } from './device.ts';
 import type { NetDevice } from './device.ts';
 import {
-  Fib, RT_SCOPE_HOST, RT_SCOPE_LINK, RT_SCOPE_UNIVERSE, RT_TABLE_LOCAL, RT_TABLE_MAIN, RTAX_ADVMSS, RTAX_HOPLIMIT, RTAX_MTU, RTN_BROADCAST, RTN_LOCAL,
+  Fib, RT_SCOPE_HOST, RT_SCOPE_LINK, RT_SCOPE_UNIVERSE, RT_TABLE_LOCAL, RT_TABLE_MAIN, RTAX_ADVMSS, RTAX_HOPLIMIT, RTAX_LOCK, RTAX_MTU, RTN_BROADCAST, RTN_LOCAL,
   RTN_MULTICAST, RTN_UNICAST, RTNH_F_DEAD, RTNH_F_LINKDOWN,
 } from './fib.ts';
 import type { Hop, Route, RouteQuery } from './fib.ts';
+import { Lessons, PATH_MTU_MIN6 } from './learned.ts';
 import type { NetNamespace } from './namespace.ts';
 import type { Packet } from './packet.ts';
 
@@ -29,8 +30,12 @@ export interface Path {
   type: number;
   route: Route | null;
   mtu: number;
+  /** Routers may fragment, although we usually do not want that. */
+  mayFragment?: boolean;
   /** Where packets for this machine itself are delivered to. */
   localDev: NetDevice | null;
+  /** First stop of a source route. The packet goes there, although it is meant for `dst`. */
+  via?: Ip;
   /** Hardware address to send to, when the caller knows it. */
   mac?: Uint8Array | null;
 }
@@ -39,21 +44,18 @@ export function query(dst: Ip, fields: Partial<RouteQuery> = {}): RouteQuery {
   return { dst, src: null, oif: 0, iif: 0, tos: 0, mark: 0, uid: 0, protocol: 0, sport: 0, dport: 0, minScope: 0, ...fields };
 }
 
-export const PATH_MTU_MIN6 = 1280;
-
 export class Routes {
   readonly ns: NetNamespace;
   readonly fib4: Fib;
   readonly fib6: Fib;
   generation = 1;
-  private readonly learned = new Map<Ip, { mtu: number; until: number }>();
-  /** Better gateways that a router told us about. */
-  private readonly redirects = new Map<Ip, Ip>();
+  readonly lessons: Lessons;
   private localCache = new Map<Ip, NetDevice | null>();
   private readonly devName = (index: number): string => this.ns.devices.get(index)?.name ?? '';
 
   constructor(ns: NetNamespace) {
     this.ns = ns;
+    this.lessons = new Lessons(ns);
     const now = (): number => ns.kernel.now();
     this.fib4 = new Fib(AF_INET, now);
     this.fib6 = new Fib(AF_INET6, now);
@@ -136,11 +138,8 @@ export class Routes {
     if (!hop?.dev) return -ENETUNREACH;
     const src = q.src || r.prefsrc || this.sourceFor(hop.dev, typeof hop.gateway === 'number' ? hop.gateway : dst, r.scope) || 0;
     const path = this.direct(dst, src, hop.dev, special ? (dst === BROADCAST4 ? RTN_BROADCAST : RTN_MULTICAST) : RTN_UNICAST, special ? null : r);
-    if (hop.gateway !== null && !special) {
-      path.gateway = (this.redirects.size > 0 && this.redirects.get(dst)) || hop.gateway;
-      path.hop = path.gateway;
-    }
-    return path;
+    if (hop.gateway !== null && !special) path.hop = path.gateway = hop.gateway;
+    return this.apply(path);
   }
 
   private output6(q: RouteQuery, to: Ip6): Path | number {
@@ -172,10 +171,19 @@ export class Routes {
     const source = src ?? (r.prefsrc as Ip6 | null) ?? this.source6(hop.dev, dst);
     if (source === null) return -EADDRNOTAVAIL;
     const path = this.direct(dst, source, hop.dev, multicast ? RTN_MULTICAST : RTN_UNICAST, r);
-    if (hop.gateway !== null && !multicast) {
-      path.gateway = hop.gateway;
-      path.hop = hop.gateway;
+    if (hop.gateway !== null && !multicast) path.hop = path.gateway = hop.gateway;
+    return this.apply(path);
+  }
+  /** What routers told us goes beyond what the routes say. */
+  private apply(path: Path): Path {
+    if ((path.route?.metrics?.get(RTAX_LOCK) ?? 0) & (1 << RTAX_MTU)) path.mayFragment = true;
+    const lesson = this.lessons.about(path.dst, path.route);
+    if (!lesson) return path;
+    if (lesson.mtu > 0) {
+      path.mtu = Math.min(path.mtu, lesson.mtu);
+      path.mayFragment ||= lesson.locked;
     }
+    if (lesson.gateway !== null) path.hop = path.gateway = lesson.gateway;
     return path;
   }
 
@@ -211,33 +219,12 @@ export class Routes {
     const metric = route?.metrics?.get(RTAX_MTU);
     if (metric) mtu = Math.min(mtu, metric);
     if (typeof dst === 'string') mtu = Math.max(PATH_MTU_MIN6, mtu);
-    const known = this.learned.get(dst);
-    if (known) {
-      if (known.until <= this.ns.kernel.now()) this.learned.delete(dst);
-      else mtu = Math.min(mtu, known.mtu);
-    }
     return Math.min(mtu, typeof dst === 'number' ? 65535 : 65536);
-  }
-  /** A router told us that packets of this size are too big, RFC 1191 and RFC 8201. */
-  learnMtu(dst: Ip, mtu: number): void {
-    const floor = typeof dst === 'number' ? this.ns.sysctl.min_pmtu : PATH_MTU_MIN6;
-    const known = this.learned.get(dst);
-    // It never grows before it is forgotten.
-    if (known && known.mtu <= mtu && known.until > this.ns.kernel.now()) return;
-    this.learned.set(dst, { mtu: Math.max(mtu, floor), until: this.ns.kernel.now() + this.ns.sysctl.mtu_expires * 1e9 });
-    this.generation++;
-  }
-  redirect(dst: Ip, gateway: Ip): void {
-    this.redirects.set(dst, gateway);
-    this.generation++;
-  }
-  learnedMtu(dst: Ip): { mtu: number; until: number } | undefined {
-    return this.learned.get(dst);
   }
   hopLimit(path: Path): number {
     const metric = path.route?.metrics?.get(RTAX_HOPLIMIT);
     if (metric) return metric;
-    if (typeof path.dst === 'number') return this.ns.sysctl.ip_default_ttl;
+    if (typeof path.dst === 'number') return isMulticast(path.via ?? path.dst) ? 1 : this.ns.sysctl.ip_default_ttl;
     return path.dev.conf6.hop_limit;
   }
   advertisedMss(path: Path, headers: number): number {
