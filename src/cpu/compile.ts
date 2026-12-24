@@ -15,7 +15,7 @@ import { csrFunction, jumpIndex, tlbIndex } from './interp.ts';
 import type { Insn } from './decode.ts';
 import { CSR_FRM, OP_INFO, type OpName, RM_DYNAMIC, RM_NEAREST } from './ops.ts';
 import { ENTRY_BITS, EXIT_SYNC, JUMP_GEN } from './private.ts';
-import { type Block, exitsOf, mayChangeMode, mayLeave, type Region, type RegSet, usesOf } from './region.ts';
+import { type Block, exitsOf, isTableJump, mayChangeMode, mayLeave, type Region, type RegSet, usesOf } from './region.ts';
 import { findPointers, type Group, type Pointers } from './pointers.ts';
 import { type Jumps, structure } from './structure.ts';
 import { call, callIndirect, F32, type F32x, F64, f64, type F64x, Fn, type Func, I32, i32, type I32x, I64, i64, type I64x, type Label, type Local, type ModuleBuilder, type ValType } from './wasm.ts';
@@ -90,6 +90,8 @@ class RegionCompiler implements Context {
   private readonly leaveAt: Local<typeof I32>;
   private readonly leaveReason: Local<typeof I32>;
   private leaveLabel!: Label;
+  /** Where a jump through a register wants to go. */
+  private readonly target: Local<typeof I64>;
   private readonly pointers: Pointers;
   /** Host address that the base register of a group points to, 0 if it is not known. */
   private readonly hosts = new Map<Group, Local<typeof I32>>();
@@ -112,6 +114,7 @@ class RegionCompiler implements Context {
     this.fuel = f.local(I32);
     this.leaveAt = f.local(I32);
     this.leaveReason = f.local(I32);
+    this.target = f.local(I64);
     this.pointers = findPointers(region);
     for (const group of this.pointers.lasting.values()) this.hosts.set(group, f.local(I32));
   }
@@ -124,7 +127,7 @@ class RegionCompiler implements Context {
       this.leaveLabel = leave;
       structure(f, { size: blocks.length, successors: (n) => blocks[n]!.successors }, region.entries, {
         enter: (jumps) => this.enter(jumps),
-        node: (n, isHead, jumps) => this.block(blocks[n]!, isHead, jumps),
+        node: (n, isHead, jumps) => (n === region.table ? this.table(blocks[n]!, isHead, jumps) : this.block(blocks[n]!, isHead, jumps)),
       });
     });
     f.storeI32(zero, this.fuel, STATE_FUEL);
@@ -177,6 +180,30 @@ class RegionCompiler implements Context {
     this.spill(dirty);
     this.f.storeI32(zero, this.fuel, STATE_FUEL);
     this.f.ret(pc);
+  }
+
+  /** Finds the block for a target that is only known now, or leaves if it is not in this region. */
+  private table(block: Block, isHead: boolean, jumps: Jumps): void {
+    const { f } = this;
+    // As the loops are laid out now, a block that it leads to is always chosen as the head.
+    if (isHead) f.unlikely(i32.leS(this.fuel, zero), () => this.exit(block.dirtyIn, this.target));
+    const starts = block.successors.map((n) => this.region.blocks[n]!.start);
+    const first = starts[0]!;
+    const span = starts[starts.length - 1]! - first;
+    f.scoped(() => {
+      const offset = f.keep(i64.sub(i64.sub(this.target, this.base), n64(first)));
+      const labels = starts.map(() => f.openBlock()).reverse();
+      const outside = f.openBlock();
+      f.brIf(outside, i64.gtU(offset, n64(span)));
+      const at = new Map(starts.map((start, i) => [(start - first) / 2, labels[i]!]));
+      f.brTable(Array.from({ length: span / 2 + 1 }, (_, i) => at.get(i) ?? outside), outside, i32.shrU(i32.wrap(offset), n32(1)));
+      f.close();
+      this.exit(block.dirtyIn, this.target);
+      for (const n of block.successors) {
+        f.close();
+        jumps.to(n);
+      }
+    });
   }
 
   private block(block: Block, isHead: boolean, jumps: Jumps): void {
@@ -303,6 +330,12 @@ class RegionCompiler implements Context {
             this.call(block, i64.add(this.base, n64(target)), jumps);
           }
         } else {
+          const { table } = this.region;
+          if (table !== undefined && isTableJump(insn)) {
+            f.set(this.target, jalrTarget(this));
+            jumps.to(table);
+            return true;
+          }
           const target = f.keep(jalrTarget(this));
           if (insn.rd !== 0) link();
           this.call(block, target, jumps);

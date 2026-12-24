@@ -10,6 +10,8 @@ import { CSR_FCSR, CSR_FFLAGS, CSR_FRM, Op, OP_INFO, type OpName } from './ops.t
 import { REGION_MAX_PAGES } from './private.ts';
 
 const MAX_INSNS = 2000;
+/** Largest table for jumps through a register, in bytes of code that it covers. */
+const MAX_TABLE = 16384;
 
 /** A set of registers: x0..x31 and f0..f31 as bits. */
 export interface RegSet {
@@ -17,6 +19,10 @@ export interface RegSet {
   f: number;
 }
 
+/**
+ * A run of instructions, or the one place where all jumps through a register
+ * look for their target in the region. That one has no instructions.
+ */
 export interface Block {
   /** Distance from the start of the region's first page. */
   readonly start: number;
@@ -40,6 +46,8 @@ export interface Region {
   readonly blocks: Block[];
   /** Block that starts at an offset. */
   readonly blockAt: Map<number, number>;
+  /** The block that jumps through registers go to, if there is one. */
+  readonly table: number | undefined;
   /** Blocks the dispatcher may enter. */
   readonly entries: number[];
   readonly pages: { delta: number; code: CodeFrame }[];
@@ -71,6 +79,11 @@ export function isCall(insn: Insn): boolean {
   return OP_INFO[insn.op]!.kind === 'jump' && (insn.rd === 1 || insn.rd === 5);
 }
 
+/** A jump through a register that is neither a call nor a return: mostly a switch statement. */
+export function isTableJump(insn: Insn): boolean {
+  return OP_INFO[insn.op]!.name === 'jalr' && insn.rd === 0 && insn.rs1 !== 1 && insn.rs1 !== 5;
+}
+
 function endsBlock(insn: Insn): boolean {
   const { kind } = OP_INFO[insn.op]!;
   return kind === 'branch' || kind === 'jump' || kind === 'system' || (kind === 'csr' && mayChangeMode(insn));
@@ -91,8 +104,13 @@ export class RegionFinder {
     this.everything = everything;
   }
 
-  /** `isEntry` says which physical addresses are known to be jumped to. */
-  find(pc: number, isEntry: (phys: number) => boolean, precise: boolean): Region | undefined {
+  /**
+   * Code that `pc` leads to. `others` are more hot addresses. Those that lead
+   * back into the same code belong to it, like the cases of a switch
+   * statement. `known` says which addresses are entries of compiled code, and
+   * names the other entries of that code, which become part of this region.
+   */
+  find(pc: number, others: readonly number[], known: (phys: number, va: number) => readonly number[] | undefined, precise: boolean): Region | undefined {
     const { u16 } = this.mem;
     const pages = new Map<number, CodeFrame | null>();
     const pageOf = (va: number): CodeFrame | undefined => {
@@ -118,40 +136,74 @@ export class RegionFinder {
       return next && decode(low | (u16[(next.frame * PAGE_SIZE) >> 1]! << 16));
     };
 
-    const insns = new Map<number, Insn>();
-    const leaders = new Set([pc]);
-    const landings = new Set([pc]);
-    let count = 0;
-    // `leaders` grows while it is walked.
-    for (const leader of leaders) {
-      let at = leader;
-      while (!insns.has(at) && count < MAX_INSNS) {
-        const insn = fetch(at);
-        if (!insn) break;
-        insns.set(at, insn);
-        count++;
-        const { name, kind } = OP_INFO[insn.op]!;
-        const next = at + insn.length;
-        if (kind === 'branch') {
-          leaders.add(at + insn.imm);
-          leaders.add(next);
-        } else if (name === 'jal' && insn.rd === 0) leaders.add(at + insn.imm);
-        else if (isCall(insn) || name === 'ecall') {
-          // The program comes back here after the call.
-          leaders.add(next);
-          landings.add(next);
-        } else if (kind === 'csr' && mayChangeMode(insn)) leaders.add(next);
-        if (endsBlock(insn)) break;
-        at = next;
+    let insns = new Map<number, Insn>();
+    const leaders = new Set<number>();
+    const landings = new Set<number>();
+    const returns = new Set<number>();
+    /** Follows the code from an address. Tells whether it met any that was found before. */
+    const explore = (root: number): boolean => {
+      let met = false;
+      const queue = [root];
+      landings.add(root);
+      const lead = (at: number): void => {
+        if (leaders.has(at)) return;
+        leaders.add(at);
+        queue.push(at);
+      };
+      leaders.add(root);
+      for (let start = queue.pop(); start !== undefined; start = queue.pop()) {
+        let at = start;
+        while (insns.size < MAX_INSNS) {
+          if (insns.has(at)) {
+            met ||= at !== start || start !== root;
+            break;
+          }
+          const insn = fetch(at);
+          if (!insn) break;
+          insns.set(at, insn);
+          const { name, kind } = OP_INFO[insn.op]!;
+          const next = at + insn.length;
+          if (kind === 'branch') {
+            lead(next);
+            lead(at + insn.imm);
+          } else if (name === 'jal' && insn.rd === 0) lead(at + insn.imm);
+          else if (isCall(insn) || name === 'ecall') {
+            // The program comes back here after the call.
+            lead(next);
+            landings.add(next);
+            returns.add(next);
+          } else if (kind === 'csr' && mayChangeMode(insn)) lead(next);
+          if (endsBlock(insn)) break;
+          at = next;
+        }
+      }
+      return met;
+    };
+    explore(pc);
+    if (!insns.has(pc)) return undefined;
+    // Larger regions keep more registers around, which every call pays for.
+    // So this is only done where a jump can profit from it.
+    const isMerged = [...insns.values()].some(isTableJump);
+    for (const other of isMerged ? others : []) {
+      if (insns.has(other) || insns.size > MAX_INSNS / 2) continue;
+      // Tried on a copy, since it may lead somewhere else.
+      const before = { insns, leaders: [...leaders], landings: [...landings], returns: [...returns] };
+      insns = new Map(insns);
+      if (explore(other)) continue;
+      insns = before.insns;
+      for (const [set, old] of [[leaders, before.leaders], [landings, before.landings], [returns, before.returns]] as const) {
+        set.clear();
+        for (const at of old) set.add(at);
       }
     }
-    if (!insns.has(pc)) return undefined;
+    // Grows while it is walked, when compiled code is taken over.
     for (const at of insns.keys()) {
       const code = pageOf(at);
-      if (code && isEntry(code.frame * PAGE_SIZE + (at % PAGE_SIZE))) {
-        leaders.add(at);
-        landings.add(at);
-      }
+      const siblings = code && known(code.frame * PAGE_SIZE + (at % PAGE_SIZE), at);
+      if (!siblings) continue;
+      leaders.add(at);
+      landings.add(at);
+      if (isMerged && insns.size < MAX_INSNS / 2) for (const other of siblings) if (!insns.has(other)) explore(other);
     }
 
     // Pages in the order of their addresses. The first one is the base.
@@ -176,15 +228,28 @@ export class RegionFinder {
       blockAt.set(block.start, blocks.length);
       blocks.push(block);
     }
+    // Where jumps through registers may go: to any landing that is not just the return from a call.
+    let table: number | undefined;
+    const targets = [...landings].filter((at) => !returns.has(at) && insns.has(at)).map((at) => at - base).sort((a, b) => a - b);
+    if (targets.length && blocks.some(({ insns: list }) => isTableJump(list[list.length - 1]!))) {
+      table = blocks.length;
+      const successors = targets.filter((at) => at - targets[0]! < MAX_TABLE).map((at) => blockAt.get(at)!);
+      blocks.push({ start: -1, insns: [], at: [], end: -1, successors, returns: false, dirtyIn: { x: 0, f: 0 }, dirtyOut: { x: 0, f: 0 }, liveIn: { x: 0, f: 0 } });
+    }
     let usesFloat = false;
     let hasLoop = false;
     blocks.forEach((block, i) => {
+      if (i === table) {
+        hasLoop = true;
+        return;
+      }
       for (const insn of block.insns) {
         const { kind } = OP_INFO[insn.op]!;
         if (kind === 'farith' || (kind === 'csr' && mayChangeMode(insn))) usesFloat = true;
       }
       const last = block.insns[block.insns.length - 1]!;
       block.returns = isCall(last) && blockAt.has(block.end);
+      if (isTableJump(last) && table !== undefined) block.successors.push(table);
       for (const to of block.returns ? [block.end] : exitsOf(block)) {
         const target = blockAt.get(to);
         if (target === undefined || block.successors.includes(target)) continue;
@@ -193,7 +258,7 @@ export class RegionFinder {
       }
     });
     const entries = [...landings].map((at) => blockAt.get(at - base)).filter((b) => b !== undefined);
-    const region: Region = { blocks, blockAt, entries, base, usesFloat, hasLoop, pages: used.map(([page, code]) => ({ delta: page - first, code })) };
+    const region: Region = { blocks, blockAt, table, entries, base, usesFloat, hasLoop, pages: used.map(([page, code]) => ({ delta: page - first, code })) };
     analyse(region, precise);
     return region;
   }
@@ -201,6 +266,7 @@ export class RegionFinder {
 
 /** Offsets that a block goes on to directly, in the order taken, not taken. */
 export function exitsOf(block: Block): number[] {
+  if (!block.insns.length) return [];
   const last = block.insns.length - 1;
   const insn = block.insns[last]!;
   const { name, kind } = OP_INFO[insn.op]!;
@@ -276,8 +342,8 @@ function analyse({ blocks, hasLoop }: Region, precise: boolean): void {
       written.x |= defs.x;
       written.f |= defs.f;
     }
-    const last = block.insns[block.insns.length - 1]!;
-    const leaves = exitsOf(block).length !== block.successors.length || block.successors.length === 0 || (OP_INFO[last.op]!.kind === 'csr' && mayChangeMode(last));
+    const last = block.insns[block.insns.length - 1];
+    const leaves = !last || exitsOf(block).length !== block.successors.length || block.successors.length === 0 || (OP_INFO[last.op]!.kind === 'csr' && mayChangeMode(last));
     if (leaves) {
       need.x |= block.dirtyIn.x & ~defined[i]!.x;
       need.f |= block.dirtyIn.f & ~defined[i]!.f;

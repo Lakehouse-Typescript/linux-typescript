@@ -6,6 +6,7 @@ import {
 } from '../../src/cpu/layout.ts';
 import { HOT_LIMIT } from '../../src/cpu/private.ts';
 import type { CpuOptions } from '../../src/cpu/types.ts';
+import { asm } from './support/asm.ts';
 import { Machine, R, W, X } from './support/machine.ts';
 import { BUDGET, DATA, DATA_PAGES, POINTERS, type Program, type ProgramOptions, randomProgram, variant } from './support/program.ts';
 import { Random } from './support/random.ts';
@@ -327,6 +328,42 @@ test('a time slice ends between two instructions with everything in place', () =
       events++;
       const low = compiled.view.getUint16(compiled.phys(compiled.pc), true);
       for (const m of machines) m.pc += (low & 3) === 3 ? 4 : 2;
+    }
+  }
+});
+
+test('programs that never end on their own give up the processor', () => {
+  const r = new Random(5 + Number(process.env['CPU_FROM'] ?? 0));
+  const STATES = 8;
+  const [COUNT, MIX, NEXT, BASE] = [10, 11, 12, 13];
+  for (let n = 0; n < 40 * FUZZ; n++) {
+    const machines = [new Machine({ compileEagerly: true }), new Machine({ interpretOnly: true })];
+    // Every state is 64 bytes long and chooses the next one, mostly through a register.
+    const words = Array.from({ length: STATES }, (_, state) => {
+      const to = (at: number): number => (r.range(0, STATES) - state) * 64 - at * 4;
+      const code = [asm.addi(COUNT, COUNT, 1), asm.addi(MIX, MIX, r.range(1, 2000)), asm.srli(NEXT, MIX, r.range(1, 5)), asm.xor(MIX, MIX, NEXT)];
+      for (let k = r.range(0, 3); k > 0; k--) {
+        code.push(asm.andi(NEXT, MIX, 1 << r.range(0, 8)));
+        code.push(r.chance(0.5) ? asm.bne(NEXT, 0, to(code.length)) : asm.beq(NEXT, 0, to(code.length)));
+      }
+      code.push(asm.andi(NEXT, MIX, (STATES - 1) * 64), asm.add(NEXT, NEXT, BASE), asm.jalr(0, NEXT, 0));
+      return [...code, ...Array.from({ length: 16 - code.length }, () => asm.illegal())];
+    }).flat();
+    for (const m of machines) {
+      m.map(CODE_AT[0]!, R | X);
+      m.code(CODE_AT[0]!, words);
+      m.pc = CODE_AT[0]!;
+      m.setX(BASE, CODE_AT[0]!);
+    }
+    const [compiled, stepped] = machines as [Machine, Machine];
+    for (let slice = 0; slice < 60; slice++) {
+      const before = compiled.view.getFloat64(STATE_INSTRET, true);
+      assert.equal(compiled.cpu.run(100), EXIT_FUEL);
+      const count = compiled.view.getFloat64(STATE_INSTRET, true) - before;
+      assert.ok(count >= 100 && count < 100 + STATES * 16, `program ${n} ran ${count} instructions`);
+      for (let left = count; left > 0; left--) assert.equal(stepped.cpu.step(), EXIT_STEP);
+      assert.equal(compiled.pc, stepped.pc, `program ${n}, slice ${slice}`);
+      for (const reg of [COUNT, MIX, NEXT]) assert.equal(compiled.x(reg), stepped.x(reg), `x${reg} in program ${n}, slice ${slice}`);
     }
   }
 });

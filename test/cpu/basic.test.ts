@@ -433,3 +433,27 @@ both('code that is unmapped or replaced does not run any more', (options) => {
   assert.equal(run(), EXIT_FAULT);
   assert.equal(m.pc, other);
 });
+
+both('a loop that only consists of jumps through a register', (options) => {
+  const m = new Machine(options);
+  m.map(CODE, R | X);
+  m.code(CODE, [asm.addi(A0, A0, 1), asm.jalr(0, A1, 0)]);
+  m.pc = CODE;
+  m.setX(A1, CODE);
+  for (let round = 0; round < 5; round++) {
+    const before = m.view.getFloat64(STATE_INSTRET, true);
+    assert.equal(m.cpu.run(1000), EXIT_FUEL);
+    const count = m.view.getFloat64(STATE_INSTRET, true);
+    assert.ok(count >= before + 1000 && count < before + 1010, `${count - before} instructions`);
+    assert.equal(m.x(A0), BigInt(Math.ceil(count / 2)));
+  }
+  // The same place 4 GB further on is not the same place.
+  const far = CODE + 2 ** 32;
+  m.setX(A1, far);
+  assert.equal(m.cpu.run(1000), EXIT_FAULT);
+  assert.equal(m.pc, far);
+  m.map(far, R | X);
+  m.code(far, [asm.addi(A0, 0, 7), asm.ecall()]);
+  assert.equal(m.cpu.run(1000), EXIT_ECALL);
+  assert.equal(m.x(A0), 7n);
+});

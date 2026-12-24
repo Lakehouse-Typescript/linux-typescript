@@ -225,7 +225,18 @@ export function randomProgram(r: Random, options: ProgramOptions): Program {
     for (let n = r.range(0, 9); n > 0; n--) something();
     if (r.chance(0.25)) innerLoop(LOOP, r.range(1, 40));
     const pick = r.range(0, 100);
-    if (pick < 60) {
+    if (pick < 7) {
+      check();
+      // A switch statement. The offsets are words between the instructions.
+      const targets = Array.from({ length: r.pick([2, 4, 8]) }, () => target(i));
+      put(asm.andi(SCRATCH, value(), targets.length - 1), asm.slli(SCRATCH, SCRATCH, 2));
+      const auipc = add(4, () => asm.auipc(PLACE, 0));
+      put(asm.add(SCRATCH, SCRATCH, PLACE));
+      add(4, () => asm.lw(SCRATCH, SCRATCH, table.at - auipc.at));
+      put(asm.add(PLACE, PLACE, SCRATCH), asm.jalr(0, PLACE, 0));
+      const table = label();
+      for (const to of targets) add(4, () => to.at - auipc.at);
+    } else if (pick < 60) {
       check();
       const to = target(i);
       const name = r.pick(BRANCHES);

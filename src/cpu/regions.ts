@@ -16,6 +16,8 @@ import { ModuleBuilder } from './wasm.ts';
 const BATCH = 8;
 /** Compiled code that is kept, in bytes of WebAssembly. The oldest goes first. */
 const MAX_BYTES = 48 << 20;
+/** After this many times, a region is left as it is when more code turns up that leads into it. */
+const MAX_GROWTH = 5;
 /** Hot addresses that may wait. */
 const MAX_PENDING = 64;
 /** No counter gets this far. */
@@ -33,6 +35,10 @@ interface Compiled {
   readonly bytes: number;
   /** Rows of the entry map that belong to this region. */
   readonly keys: Set<number>;
+  /** Offsets of its entries from its first page. */
+  readonly offsets: number[];
+  /** How often it was made anew because more code was found that belongs to it. */
+  readonly growth: number;
 }
 interface Entry {
   readonly region: Compiled;
@@ -134,13 +140,16 @@ export class Regions {
   private find(pc: number, mode: number): Entry | undefined {
     const entry = this.entries.get(this.keyOf(pc, mode));
     if (!entry) return undefined;
-    const base = Math.floor(pc / PAGE_SIZE) - entry.page;
+    return this.isMapped(entry.region, (Math.floor(pc / PAGE_SIZE) - entry.page) * PAGE_SIZE) ? entry : undefined;
+  }
+
+  private isMapped(region: Compiled, base: number): boolean {
     // Another process may have compiled code that this one is about to touch for the first time.
     const mapped = ({ delta, frame }: { delta: number; frame: number }): boolean => {
-      const va = (base + delta) * PAGE_SIZE;
+      const va = base + delta * PAGE_SIZE;
       return (this.walk(va) || this.translate(va)) === frame * PAGE_SIZE;
     };
-    return entry.region.pages.every(mapped) ? entry : undefined;
+    return region.pages.every(mapped);
   }
 
   private compile(batch: readonly number[], mode: number): void {
@@ -149,17 +158,30 @@ export class Regions {
     const lib = importCore(m);
     const wanted = new Set(batch.map((pc) => this.keyOf(pc, mode)));
     const done = new Set<number>();
-    const isEntry = (phys: number): boolean => wanted.has(phys + mode) || this.entries.has(phys + mode);
-    const made: { region: Region; index: number; before: number }[] = [];
+    const made: { region: Region; index: number; growth: number }[] = [];
     const funcs = [];
     for (const pc of batch) {
       const key = this.keyOf(pc, mode);
       if (key < 0 || done.has(key)) continue;
-      const region = this.finder.find(pc, isEntry, precise);
+      let growth = 0;
+      const met = new Set<Compiled>();
+      const known = (phys: number, va: number): number[] | undefined => {
+        const entry = this.entries.get(phys + mode);
+        if (!entry) return wanted.has(phys + mode) ? [] : undefined;
+        const { region } = entry;
+        if (met.has(region) || region.growth >= MAX_GROWTH) return [];
+        met.add(region);
+        const base = (Math.floor(va / PAGE_SIZE) - entry.page) * PAGE_SIZE;
+        if (!this.isMapped(region, base)) return [];
+        growth = Math.max(growth, region.growth + 1);
+        return region.offsets.map((offset) => base + offset);
+      };
+      const others = batch.filter((other) => other !== pc && !done.has(this.keyOf(other, mode)));
+      const region = this.finder.find(pc, others, known, precise);
       if (!region) continue;
       if (this.freeDescriptors.length <= made.length) this.evict(MAX_REGIONS >> 3);
       const func = compileRegion(m, lib, region, { precise, fusedMadd: this.fusedMadd });
-      made.push({ region, index: this.takeIndex(), before: 0 });
+      made.push({ region, index: this.takeIndex(), growth });
       funcs.push(func);
       for (const entry of region.entries) done.add(this.physOf(region, region.blocks[entry]!.start) + mode);
     }
@@ -169,7 +191,7 @@ export class Regions {
     // The element segments put the functions into the table.
     new WebAssembly.Instance(new WebAssembly.Module(bytes), this.imports);
     const share = Math.ceil(bytes.length / made.length);
-    for (const { region, index } of made) this.add(region, index, share, mode);
+    for (const { region, index, growth } of made) this.add(region, index, share, mode, growth);
     this.stats.compiledRegions += made.length;
     this.stats.compiledBytes = this.liveBytes;
     while (this.liveBytes > MAX_BYTES) this.evict(Math.ceil(this.compiled.size / 8));
@@ -186,7 +208,7 @@ export class Regions {
     return index;
   }
 
-  private add(region: Region, index: number, bytes: number, mode: number): void {
+  private add(region: Region, index: number, bytes: number, mode: number, growth: number): void {
     const { i32 } = this.mem;
     const descriptor = this.freeDescriptors.pop()!;
     const pages = region.pages.map(({ delta, code }) => ({ delta, frame: code.frame }));
@@ -195,7 +217,7 @@ export class Regions {
       i32[(descriptor >> 2) + 1 + i * 2] = delta;
       i32[(descriptor >> 2) + 2 + i * 2] = frame * PAGE_SIZE;
     });
-    const compiled: Compiled = { index, pages, descriptor, bytes, keys: new Set() };
+    const compiled: Compiled = { index, pages, descriptor, bytes, keys: new Set(), offsets: region.entries.map((block) => region.blocks[block]!.start), growth };
     this.compiled.add(compiled);
     this.liveBytes += bytes;
     for (const { frame } of pages) {
