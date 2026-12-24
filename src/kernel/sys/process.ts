@@ -129,10 +129,11 @@ const exec = new Exec();
 function execve(t: Task, path: number, argv: number, envp: number): Maybe<number> {
   return exec.run(t, { path: pathArg(t, path), argv: readStrings(t, argv), envp: readStrings(t, envp) });
 }
+const AT_EXECVE_CHECK = 0x10000;
 function execveat(t: Task, dirfd: number, addr: number, argv: number, envp: number, flags: number): Maybe<number> {
-  checkFlags(flags, AT_EMPTY_PATH | AT_SYMLINK_NOFOLLOW);
+  checkFlags(flags, AT_EMPTY_PATH | AT_SYMLINK_NOFOLLOW | AT_EXECVE_CHECK);
   const path = pathArg(t, addr);
-  const args = { argv: readStrings(t, argv), envp: readStrings(t, envp) };
+  const args = { argv: readStrings(t, argv), envp: readStrings(t, envp), checkOnly: (flags & AT_EXECVE_CHECK) !== 0 };
   if (path === '' && flags & AT_EMPTY_PATH) {
     const file = t.files.get(dirfd, true);
     if (isDir(file.inode.mode)) fail(EACCES);
@@ -360,7 +361,7 @@ function setsid(t: Task): number {
 // prctl
 // ---------------------------------------------------------------------------
 
-export const SECURE_ALL = 0xff;
+export const SECURE_ALL = 0xfff;
 const KEEP_CAPS = 0x10;
 
 /** Change credentials and forget what other processes may no longer look into. */
@@ -394,8 +395,8 @@ function capAmbient(t: Task, what: number, cap: number, rest: number): number {
 
 function setSecurebits(t: Task, bits: number): number {
   const old = t.cred.securebits;
-  const locks = 0xaa;
-  if (bits & ~SECURE_ALL) fail(EINVAL);
+  const locks = 0xaaa;
+  if (bits & ~SECURE_ALL) fail(EPERM);
   if (((old & locks) >>> 1) & (old ^ bits) || old & locks & ~bits) fail(EPERM);
   if (!t.cred.capable(CAP_SETPCAP, t.cred.userns)) fail(EPERM);
   setCred(t, { securebits: bits });

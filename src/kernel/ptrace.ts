@@ -55,6 +55,7 @@ export function mayInspect(t: Task, target: Task, realIds = false): boolean {
   if (t.process === target.process) return true;
   const a = t.cred;
   const b = target.cred;
+  if (a.domain && !a.domain.contains(b.domain)) return false;
   if (t.cred.capable(CAP_SYS_PTRACE, b.userns)) return true;
   const uid = realIds ? a.uid : a.fsuid;
   const gid = realIds ? a.gid : a.fsgid;

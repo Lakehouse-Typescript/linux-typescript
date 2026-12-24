@@ -2,8 +2,10 @@
 import { socketSyscalls } from '../../net/syscalls.ts';
 import { aioCalls } from '../aio.ts';
 import { keyCalls } from '../keys.ts';
+import { landlockCalls } from '../landlock.ts';
 import { mqCalls } from '../ipc/mqueue.ts';
 import type { Kernel } from '../kernel.ts';
+import { securityCalls } from '../security.ts';
 import { NR } from '../nr.ts';
 import type { SyscallName } from '../nr.ts';
 import type { Table } from './common.ts';
@@ -24,7 +26,7 @@ import { timeCalls } from './time.ts';
 
 export function installSyscalls(kernel: Kernel): void {
   const tables: Table[] = [
-    rwCalls, fdCalls, fanotifyCalls, pathCalls, memoryCalls, processCalls, idCalls, signalCalls, timeCalls, schedCalls, systemCalls, futexCalls, mountCalls, ipcCalls, mqCalls, aioCalls, keyCalls,
+    rwCalls, fdCalls, fanotifyCalls, pathCalls, memoryCalls, processCalls, idCalls, signalCalls, timeCalls, schedCalls, systemCalls, futexCalls, mountCalls, ipcCalls, mqCalls, aioCalls, keyCalls, landlockCalls, securityCalls,
     socketSyscalls as Table,
   ];
   for (const table of tables) {

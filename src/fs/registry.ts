@@ -85,6 +85,7 @@ export class FileSystems implements Keeper {
     this.anonInode = new HiddenInode(this.anonFs, 0o600, kernel.realtime());
     this.anonInode.pin();
     this.shmFs = new MemFs(new TmpFsType(kernel), kernel, { mode: 0o1777 });
+    this.shmFs.internal = true;
     this.shmFs.dev = this.newDev();
     this.shmFs.keeper = this;
     this.register(new TmpFsType(kernel));

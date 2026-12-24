@@ -13,17 +13,20 @@ import {
 } from '../../fs/vfs.ts';
 import type { OpenFile } from '../../fs/vfs.ts';
 import { permitted, MAY_READ } from '../../fs/walk.ts';
+import { toBytes } from '../../lib/bytes.ts';
 import { StructReader, StructWriter } from '../../lib/struct.ts';
 import { PROT_WRITE, Vma } from '../../mm/vma.ts';
 import { CAP_FOWNER, CAP_SYS_ADMIN, CAP_SYS_RAWIO } from '../cred.ts';
 import { EpollFile, EPOLL_CTL_DEL } from '../epoll.ts';
 import {
-  EACCES, EBADF, EBADR, EBUSY, EFAULT, EFBIG, EINVAL, EMFILE, ENODEV, ENOTDIR, ENOTTY, EOPNOTSUPP, EOVERFLOW, EPERM, ESRCH, fail, EINTR, RESTART_UNLESS_HANDLED,
+  EACCES, EBADF, EBADR, EBUSY, EFAULT, EFBIG, EINVAL, EISDIR, EMFILE, ENODEV, ENOTDIR, ENOTTY, EOPNOTSUPP, EOVERFLOW, EPERM, ESRCH, EXDEV, fail, EINTR, RESTART_UNLESS_HANDLED,
 } from '../errno.ts';
 import { EventFile, SignalFile, TFD_TIMER_ABSTIME, TFD_TIMER_CANCEL_ON_SET, TimerFile } from '../eventfd.ts';
 import { RLIMIT_NOFILE } from '../limits.ts';
 import type { Pid } from '../pid.ts';
 import { SIGIO, SIGMAX, SI_SIGIO } from '../signals.ts';
+import { FS_IOCTL_DEV, isCommonRequest, SCOPE_SIGNAL } from '../landlock.ts';
+import type { Domain } from '../landlock.ts';
 import type { Task } from '../task.ts';
 import { CLOCK_BOOTTIME, CLOCK_BOOTTIME_ALARM, CLOCK_MONOTONIC, CLOCK_REALTIME, CLOCK_REALTIME_ALARM, findClock } from '../timers.ts';
 import { POLLERR, POLLHUP, POLLIN, POLLNVAL, POLLOUT, POLLPRI, POLLRDBAND, POLLRDNORM, POLLWRBAND, POLLWRNORM } from '../wait.ts';
@@ -42,6 +45,7 @@ export interface FileOwner {
   pid: Pid | null;
   uid: number;
   euid: number;
+  domain: Domain | null;
 }
 const F_OWNER_TID = 0;
 const F_OWNER_PID = 1;
@@ -81,7 +85,8 @@ export function sendIo(file: OpenFile, fd: number, events: number): void {
   const signo = file.ownerSignal || SIGIO;
   const info = file.ownerSignal ? { signo, code, band, fd } : { signo, code: SI_SIGIO, band, fd };
   const allowed = (target: Task): boolean =>
-    owner.euid === 0 || owner.euid === target.cred.suid || owner.euid === target.cred.uid || owner.uid === target.cred.suid || owner.uid === target.cred.uid;
+    (owner.domain?.reaches(target.cred.domain, SCOPE_SIGNAL) ?? true) &&
+    (owner.euid === 0 || owner.euid === target.cred.suid || owner.euid === target.cred.uid || owner.uid === target.cred.suid || owner.uid === target.cred.uid);
   if (owner.type === F_OWNER_TID) {
     if (pid.task && allowed(pid.task)) signals.sendToTask(pid.task, info);
   } else if (owner.type === F_OWNER_PID) {
@@ -114,7 +119,7 @@ function setOwner(t: Task, f: OpenFile, type: number, nr: number): number {
   }
   const pid = t.pidRef.ns.numbers.get(nr);
   if (!pid || (type === F_OWNER_PGRP ? pid.group.size === 0 : type === F_OWNER_TID ? !pid.task : !pid.process && !pid.task)) fail(ESRCH);
-  f.owner = { type, pid: pid!, uid: t.cred.uid, euid: t.cred.euid } satisfies FileOwner;
+  f.owner = { type, pid: pid!, uid: t.cred.uid, euid: t.cred.euid, domain: t.cred.domain } satisfies FileOwner;
   return 0;
 }
 
@@ -347,6 +352,7 @@ function ioctl(t: Task, fd: number, request: number, arg: number): Maybe<number>
   const { mem } = t;
   const { inode } = f;
   const plain = isReg(inode.mode) || isDir(inode.mode);
+  if (f.denied & FS_IOCTL_DEV && !isCommonRequest(request)) fail(EACCES);
   switch (request) {
     case 0x5451: // FIOCLEX
       t.files.setCloseOnExec(fd, true);
@@ -361,6 +367,7 @@ function ioctl(t: Task, fd: number, request: number, arg: number): Maybe<number>
       return 0;
     case 0x5452: { // FIOASYNC
       const on = mem.readU32(arg) !== 0;
+      if (on === ((f.flags & O_ASYNC) !== 0)) return 0;
       if (f.pollQueues(t).length === 0) return fail(ENOTTY);
       setAsync(t, f, fd, on);
       return 0;
@@ -411,18 +418,33 @@ function ioctl(t: Task, fd: number, request: number, arg: number): Maybe<number>
       mem.writeU32(arg, inode.generation);
       return 0;
     case 0x40049409: // FICLONE
-    case 0x4020940d: // FICLONERANGE
-      if (isDir(inode.mode)) return fail(21);
-      if (!isReg(inode.mode)) break;
+    case 0x4020940d: { // FICLONERANGE
+      const from = t.files.get(request === 0x40049409 ? arg | 0 : mem.readI32(arg));
+      if (from.inode.sb !== inode.sb) return fail(EXDEV);
+      if (isDir(inode.mode) || isDir(from.inode.mode)) return fail(EISDIR);
+      if (!isReg(inode.mode) || !isReg(from.inode.mode)) return fail(EINVAL);
+      if (!from.readable || !f.writable) return fail(EBADF);
       return fail(EOPNOTSUPP);
+    }
     case 0xc0189436: // FIDEDUPERANGE
-      if (!isReg(inode.mode)) break;
-      return fail(EOPNOTSUPP);
+      return fail(isDir(inode.mode) ? EISDIR : isReg(inode.mode) ? EOPNOTSUPP : EINVAL);
+    case 0x80111500: { // FS_IOC_GETFSUUID
+      const { uuid } = inode.sb;
+      if (!uuid) break;
+      mem.write(arg, new StructWriter(17).u8(16).raw(uuid).bytes);
+      return 0;
+    }
+    case 0x80811501: { // FS_IOC_GETFSSYSFSPATH
+      const { sysfsPath } = inode.sb;
+      if (sysfsPath === null) break;
+      mem.write(arg, new StructWriter(129).u8(sysfsPath.length).raw(toBytes(sysfsPath)).bytes);
+      return 0;
+    }
     case 0xc020660b: // FS_IOC_FIEMAP
       return mapExtents(t, f, arg);
     case 0xc0045877: // FIFREEZE
     case 0xc0045878: // FITHAW
-      return t.capable(CAP_SYS_ADMIN) ? fail(EOPNOTSUPP) : fail(EPERM);
+      return !t.capable(CAP_SYS_ADMIN) ? fail(EPERM) : request === 0xc0045877 ? fail(EOPNOTSUPP) : fail(EINVAL);
   }
   return f.ioctl(t, request, arg);
 }

@@ -70,7 +70,8 @@ function kill(t: Task, pid: number, signo: number): number {
   }
   if (targets.length === 0) fail(ESRCH);
   const able = targets.filter((p) => signals.mayKill(t, p, signo));
-  if (able.length === 0) fail(EPERM);
+  // A signal to everybody does not say that nobody could get it.
+  if (able.length === 0) return pid === -1 ? 0 : fail(EPERM);
   if (signo !== 0) signals.sendToGroup(able, signals.userInfo(t, signo));
   return 0;
 }

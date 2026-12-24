@@ -83,6 +83,8 @@ export interface ExecRequest {
   follow?: boolean;
   argv: string[];
   envp: string[];
+  /** Only say whether the file may be run, see AT_EXECVE_CHECK in execveat(2). */
+  checkOnly?: boolean;
 }
 
 export class Exec {
@@ -126,8 +128,7 @@ export class Exec {
     let place: Place;
     let execName = request.path;
     if (request.file) {
-      const path = request.file.path as Place | null;
-      place = path ?? fail(EACCES);
+      place = kernel.filesystems.placeOfFile(request.file) as Place;
       const fd = [...t.files].find(([, f]) => f === request.file)?.[0] ?? 0;
       execName = `/dev/fd/${fd}`;
     } else {
@@ -136,6 +137,10 @@ export class Exec {
     }
 
     let program = yield* this.open(t, place);
+    if (request.checkOnly) {
+      program.file.drop();
+      return 0;
+    }
     let script: Program | null = null;
     let interpreterName = execName;
     if (argv.length === 0) argv = [''];

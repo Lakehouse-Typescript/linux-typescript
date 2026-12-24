@@ -1,4 +1,5 @@
 import { EINVAL, fail } from './errno.ts';
+import type { Domain } from './landlock.ts';
 
 // Capabilities, see capabilities(7).
 export const CAP_CHOWN = 0;
@@ -164,6 +165,8 @@ export class Cred {
   readonly ambient: CapSet = CAPS_NONE;
   /** See capabilities(7), "The securebits flags". */
   readonly securebits: number = 0;
+  /** Rights given up with landlock(7). */
+  readonly domain: Domain | null = null;
 
   constructor(userns: UserNamespace, fields: Partial<Omit<Cred, 'userns'>> = {}) {
     this.userns = userns;

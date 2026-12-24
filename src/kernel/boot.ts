@@ -15,6 +15,7 @@ import type { SuperBlock } from '../fs/vfs.ts';
 import { walk } from '../fs/walk.ts';
 import { NetNamespace } from '../net/namespace.ts';
 import { NetStack } from '../net/stack.ts';
+import { SecurityFsType } from './security.ts';
 import { AddressSpace } from '../mm/address-space.ts';
 import { Terminal, TerminalFile } from '../tty/terminal.ts';
 import type { WinSize } from '../tty/termios.ts';
@@ -84,6 +85,7 @@ export function createKernel(options: BootOptions): Kernel {
   kernel.filesystems.register(new ProcType(kernel));
   kernel.filesystems.register(new SysFsType(kernel));
   kernel.filesystems.register(new CgroupFsType(kernel));
+  kernel.filesystems.register(new SecurityFsType(kernel));
   kernel.filesystems.adopt(NetStack.of(kernel).sockfs);
   kernel.messageQueues = new MqFsType(kernel);
   kernel.filesystems.register(kernel.messageQueues);
@@ -123,6 +125,7 @@ const STANDARD_MOUNTS: [type: string, target: string, options: string, flags: nu
   ['devtmpfs', '/dev', '', 2],
   ['devpts', '/dev/pts', 'gid=5,mode=620,ptmxmode=666', 0xa],
   ['tmpfs', '/dev/shm', '', 6],
+  ['securityfs', '/sys/kernel/security', '', 14],
   ['mqueue', '/dev/mqueue', '', 0xe],
   ['cgroup2', '/sys/fs/cgroup', '', 0xe],
   ['tmpfs', '/run', 'mode=755', 6],

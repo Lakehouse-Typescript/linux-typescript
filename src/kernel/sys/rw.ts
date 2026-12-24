@@ -10,9 +10,11 @@ import {
 import type { OpenFile } from '../../fs/vfs.ts';
 import { StructWriter } from '../../lib/struct.ts';
 import {
+  EACCES,
   EAGAIN, EBADF, EFBIG, EINVAL, EISDIR, ENODEV, ENOENT, ENOTDIR, EOPNOTSUPP, EOVERFLOW, EPERM, ESPIPE, EXDEV, Errno, fail, EPIPE, ETXTBSY,
   RESTART_IF_ALLOWED,
 } from '../errno.ts';
+import { FS_TRUNCATE } from '../landlock.ts';
 import { CAP_FOWNER } from '../cred.ts';
 import { MAY_WRITE, permitted } from '../../fs/walk.ts';
 import { KernelBuf, UserBuf } from '../iobuf.ts';
@@ -495,6 +497,7 @@ export const rwCalls: Table = {
     const f = t.files.get(fd | 0);
     if (!f.writable || !isReg(f.inode.mode)) fail(EINVAL);
     if (f.inode.attributes & FS_APPEND_FL) fail(EPERM);
+    if (f.denied & FS_TRUNCATE) fail(EACCES);
     return guarded(t, f, false, size, 0, () => {
       t.kernel.files.setSize(t, f.inode, size);
       if (f.path) t.kernel.files.notifier.event(placeOf(f).dentry, IN_MODIFY);

@@ -1,6 +1,6 @@
 /** /proc/PID, see proc(5). */
 import { PAGE_SIZE } from '../../cpu/layout.ts';
-import { CAP_SYS_ADMIN, CAP_SYS_NICE, CAP_SYS_RESOURCE } from '../../kernel/cred.ts';
+import { CAP_PERFMON, CAP_SYS_ADMIN, CAP_SYS_NICE, CAP_SYS_RESOURCE } from '../../kernel/cred.ts';
 import { E2BIG, EACCES, EINVAL, EIO, ENAMETOOLONG, ENOENT, ENOTTY, EPERM, ESRCH, fail } from '../../kernel/errno.ts';
 import type { FdTable } from '../../kernel/files.ts';
 import { showMap, writeMap, writeSetgroups } from '../../kernel/idmap.ts';
@@ -83,6 +83,11 @@ export class Subject {
   inspect(t: Task, error = EACCES): void {
     const target = this.task;
     if (!mayInspect(t, target)) fail(error);
+  }
+  /** The files that describe its memory are also there for those who measure the system. */
+  survey(t: Task): void {
+    const { initUserns } = this.fs.kernel;
+    if (!t.capable(CAP_PERFMON, initUserns) && !t.capable(CAP_SYS_ADMIN, initUserns)) this.inspect(t);
   }
 }
 
@@ -572,7 +577,7 @@ class PageMapInode extends MemoryInode {
   }
   override open(t: unknown, path: Path, flags: number): OpenFile {
     const who = (this as unknown as { who: Subject }).who;
-    who.inspect(t as Task);
+    who.survey(t as Task);
     return new PageMapFile(this, path, flags, who.space, (t as Task).capable(CAP_SYS_ADMIN, who.fs.kernel.initUserns));
   }
 }
@@ -721,9 +726,16 @@ const io = (p: Process): string =>
 type Maker = (who: Subject) => Inode;
 const text = (mode: number, spec: (who: Subject) => TextSpec): Maker => (who) => new PidText(who, mode, spec(who));
 const show = (mode: number, read: (who: Subject, t: Task) => string | Uint8Array): Maker => text(mode, (who) => ({ read: (t) => read(who, t) }));
+const memory = (mode: number, read: (who: Subject, t: Task) => string | Uint8Array): Maker =>
+  text(mode, (who) => ({ open: (t) => who.survey(t), read: (t) => read(who, t) }));
 /** Only for those who might trace the process. */
-const secret = (mode: number, read: (who: Subject, t: Task) => string | Uint8Array): Maker =>
-  text(mode, (who) => ({ open: (t) => who.inspect(t), read: (t) => read(who, t) }));
+const secret = (mode: number, error: number, read: (who: Subject, t: Task) => string | Uint8Array): Maker =>
+  text(mode, (who) => ({
+    read: (t) => {
+      who.inspect(t, error);
+      return read(who, t);
+    },
+  }));
 const note = (mode: number, name: string, initial: string, check: (text: string, t: Task, who: Subject) => string): Maker =>
   text(mode, (who) => ({
     read: () => who.process.notes.get(name) ?? initial,
@@ -767,7 +779,7 @@ const PER_THREAD: Record<string, Maker> = {
     }
     return dir;
   },
-  auxv: secret(0o400, (who) => who.space?.auxv ?? ''),
+  auxv: memory(0o400, (who) => who.space?.auxv ?? ''),
   cgroup: show(0o444, (who, t) => `0::${who.task.cgroup.path(t.ns.cgroup.root)}${who.task.cgroup.removed ? ' (deleted)' : ''}\n`),
   clear_refs: text(0o200, (who) => ({
     write: (_t, v) => {
@@ -782,7 +794,7 @@ const PER_THREAD: Record<string, Maker> = {
   })),
   cpuset: show(0o444, () => '/\n'),
   cwd: (who) => place(who, (t) => t.fs.cwd),
-  environ: secret(0o400, (who) => {
+  environ: memory(0o400, (who) => {
     const { space } = who;
     if (!space) return '';
     const out = new Uint8Array(Math.max(0, space.envEnd - space.envStart));
@@ -795,11 +807,11 @@ const PER_THREAD: Record<string, Maker> = {
     read: (t) => showMap(who.task.cred.userns, 'gid', t.cred.userns),
     write: (t, v) => writeMap(who.task.cred.userns, 'gid', t.cred, v),
   })),
-  io: secret(0o400, (who) => io(who.process)),
+  io: secret(0o400, EACCES, (who) => io(who.process)),
   limits: text(0o644, (who) => ({ read: () => limits(who.process) })),
   loginuid: note(0o644, 'loginuid', '4294967295', (v) => String(parseNumber(v, 0, 0xffffffff))),
   maps: text(0o444, (who) => ({
-    open: (t) => who.inspect(t),
+    open: (t) => who.survey(t),
     read: (t) => (who.space ? maps(who.space, t.fs.root) : ''),
     ioctl: (t, request, arg) => {
       if (request % 65536 !== 0x6611 || request >>> 30 !== 3) return fail(ENOTTY);
@@ -811,7 +823,7 @@ const PER_THREAD: Record<string, Maker> = {
   mounts: mountTable(0o444, mounts),
   net: (who) => who.fs.netDir(who),
   ns: (who) => new NsDir(who, 0o511),
-  numa_maps: secret(0o444, (who, t) =>
+  numa_maps: memory(0o444, (who, t) =>
     (who.space?.vmas ?? []).map((v) => {
       const file = v.file ? ` file=${describeFile(v.file, t.fs.root)}` : '';
       const pages = countPages(who.space!, v);
@@ -830,7 +842,7 @@ const PER_THREAD: Record<string, Maker> = {
     write: (t, v) => setOomAdj(t, who, parseNumber(v, -1000, 1000)),
   })),
   pagemap: (who) => new PageMapInode(who),
-  personality: secret(0o400, (who) => `${hex(who.task.personality)}\n`),
+  personality: secret(0o400, EPERM, (who) => `${hex(who.task.personality)}\n`),
   projid_map: text(0o644, (who) => ({ read: () => (who.task.cred.userns.parent ? '' : '         0          0 4294967295\n'), write: () => fail(EPERM) })),
   root: (who) => place(who, (t) => t.fs.root),
   sched: text(0o644, (who) => ({ read: () => schedText(who), write: () => undefined })),
@@ -840,9 +852,15 @@ const PER_THREAD: Record<string, Maker> = {
     read: () => (who.task.cred.userns.setgroupsAllowed ? 'allow\n' : 'deny\n'),
     write: (t, v) => writeSetgroups(who.task.cred.userns, t.cred, v),
   })),
-  smaps: secret(0o444, (who, t) => (who.space ? smaps(who.space, t.fs.root) : '')),
-  smaps_rollup: secret(0o444, (who) => (who.space ? smapsRollup(who.space) : fail(ESRCH))),
-  stack: secret(0o400, () => ''),
+  smaps: memory(0o444, (who, t) => (who.space ? smaps(who.space, t.fs.root) : '')),
+  smaps_rollup: memory(0o444, (who) => (who.space ? smapsRollup(who.space) : fail(ESRCH))),
+  stack: text(0o400, (who) => ({
+    read: (t) => {
+      if (!t.capable(CAP_SYS_ADMIN)) fail(EACCES);
+      who.inspect(t, EPERM);
+      return '';
+    },
+  })),
   stat: show(0o444, stat),
   statm: show(0o444, (who) => {
     const { space: s } = who;
@@ -850,7 +868,7 @@ const PER_THREAD: Record<string, Maker> = {
     return `${s.totalPages} ${s.rss} ${s.rssFile + s.rssShared} ${Math.ceil((s.codeEnd - s.codeStart) / PAGE_SIZE)} 0 ${s.dataPages} 0\n`;
   }),
   status: show(0o444, status),
-  syscall: secret(0o400, (who) => {
+  syscall: secret(0o400, EPERM, (who) => {
     const { task: t } = who;
     if (t.state === 'runnable') return 'running\n';
     const at = `0x${t.x(2).toString(16)} 0x${t.pc.toString(16)}\n`;
@@ -882,7 +900,7 @@ const PER_PROCESS: Record<string, Maker> = {
     },
     write: (t, v) => setTimeOffsets(t, who, v),
   })),
-  timers: show(0o444, posixTimers),
+  timers: text(0o444, (who) => ({ open: (t) => who.inspect(t), read: () => posixTimers(who) })),
   timerslack_ns: text(0o666, (who) => ({
     read: (t) => {
       if (t.process !== who.process && !t.capable(CAP_SYS_NICE, who.task.cred.userns)) fail(EPERM);

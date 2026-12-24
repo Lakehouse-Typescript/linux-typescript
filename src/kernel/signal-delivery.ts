@@ -3,6 +3,7 @@ import { StructReader, StructWriter } from '../lib/struct.ts';
 import { CAP_KILL } from './cred.ts';
 import { EINTR, Errno, RESTART_IF_ALLOWED, RESTART_UNLESS_HANDLED, RESTART_WITH_BLOCK } from './errno.ts';
 import type { Kernel } from './kernel.ts';
+import { SCOPE_SIGNAL } from './landlock.ts';
 import { RLIMIT_SIGPENDING } from './limits.ts';
 import { NR } from './nr.ts';
 import {
@@ -69,6 +70,7 @@ export class Signals {
     if (from.process === to) return true;
     const a = from.cred;
     const b = to.leader.cred;
+    if (a.domain && !a.domain.reaches(b.domain, SCOPE_SIGNAL)) return false;
     if (a.euid === b.suid || a.euid === b.uid || a.uid === b.suid || a.uid === b.uid) return true;
     if (sig === SIGCONT && from.process.session === to.session) return true;
     return a.capable(CAP_KILL, b.userns);

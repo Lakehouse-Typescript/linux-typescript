@@ -33,6 +33,7 @@ import {
   fail,
 } from '../kernel/errno.ts';
 import type { Kernel } from '../kernel/kernel.ts';
+import { FS_EXECUTE, FS_READ_FILE, FS_TRUNCATE } from '../kernel/landlock.ts';
 import { RLIMIT_FSIZE } from '../kernel/limits.ts';
 import { SIGXFSZ } from '../kernel/signals.ts';
 import type { Task } from '../kernel/task.ts';
@@ -129,6 +130,7 @@ export class FileOps {
 
   /** Open a program that is to be started. It cannot be written to while it runs. */
   *openForExec(t: Task, place: Place): Blocking<OpenFile> {
+    t.cred.domain?.demand(place, FS_EXECUTE | FS_READ_FILE);
     const { inode } = place.dentry;
     const { marks } = this.notifier;
     let provided = false;
@@ -269,6 +271,16 @@ export class FileOps {
     }
     if (flags & O_NOATIME && t.cred.fsuid !== inode.uid && !t.capableOver(CAP_FOWNER, inode)) fail(EPERM);
     if (wantsWrite && isReg(mode) && writersOf(inode) < 0) fail(ETXTBSY);
+    const denied = t.cred.domain?.demandOpen(place, flags) ?? 0;
+    if (denied === 0) return this.openAsked(t, place, flags, created);
+    return after(this.openAsked(t, place, flags, created), (file) => {
+      file.denied = denied;
+      return file;
+    });
+  }
+
+  /** Open it once those who guard the file agree. */
+  private openAsked(t: Task, place: Place, flags: number, created: boolean): Maybe<OpenFile> {
     if (this.notifier.marks.asking > 0) {
       const asked = this.notifier.marks.ask(t, this.happening(place, FAN_OPEN_PERM));
       if (asked) {
@@ -359,6 +371,7 @@ export class FileOps {
     if (dir.mount.readOnly) fail(EROFS);
     demandDirWrite(t, dir);
     const made = this.ownerAndMode(t, inode, S_IFREG | (mode & 0o7777));
+    const denied = t.cred.domain?.demandOpen(dir, flags & O_ACCMODE, S_IFREG) ?? 0;
     const file = inode.tmpfile(made.mode, made.owner);
     this.setBirth(file);
     if (flags & O_EXCL) file.attached.set(noLink, true);
@@ -366,6 +379,7 @@ export class FileOps {
     const ref = new PathRef(dir.mount, d);
     d.forget();
     const opened = new RegularFile(file, ref, flags & ~(O_TMPFILE | O_EXCL | O_TRUNC | 0o2000000));
+    opened.denied = denied;
     this.notifier.event(d, IN_OPEN, dir.mount);
     return opened;
   }
@@ -409,9 +423,10 @@ export class FileOps {
     forgetAcl(inode);
   }
 
-  private mayCreate(t: Task, slot: Slot): void {
+  private mayCreate(t: Task, slot: Slot, mode: number): void {
     if (slot.found || slot.special) fail(EEXIST);
     if (slot.dir.mount.readOnly) fail(EROFS);
+    t.cred.domain?.demandCreate(slot.dir, mode);
     demandDirWrite(t, slot.dir);
     const { userns } = t.cred;
     if (userns.uidFromHost(t.cred.fsuid) < 0 || userns.gidFromHost(t.cred.fsgid) < 0) fail(75);
@@ -419,7 +434,7 @@ export class FileOps {
 
   /** A new regular file, FIFO, socket or device. */
   create(t: Task, slot: Slot, mode: number, rdev: number): DentryNode {
-    this.mayCreate(t, slot);
+    this.mayCreate(t, slot, mode);
     const dir = slot.dir.dentry;
     const made = this.ownerAndMode(t, dir.inode, mode);
     const inode = dir.inode.create(slot.name, made.mode, made.owner, rdev);
@@ -439,6 +454,7 @@ export class FileOps {
     if (slot.found || slot.special) fail(EEXIST);
     if (slot.mustBeDir) fail(ENOENT);
     if (slot.dir.mount.readOnly) fail(EROFS);
+    t.cred.domain?.demandCreate(slot.dir, type);
     // Overlay whiteouts (0:0) are harmless.
     if ((type === S_IFCHR || type === S_IFBLK) && !(type === S_IFCHR && rdev === 0) && !t.capable(CAP_MKNOD)) fail(EPERM);
     this.create(t, slot, type | (mode & 0o7777), type === S_IFCHR || type === S_IFBLK ? rdev : 0);
@@ -446,7 +462,7 @@ export class FileOps {
 
   mkdir(t: Task, path: ByteString, mode: number, options: WalkOptions): void {
     const slot = walkSlot(t, path, options);
-    this.mayCreate(t, slot);
+    this.mayCreate(t, slot, 0o040000);
     const dir = slot.dir.dentry;
     const made = this.ownerAndMode(t, dir.inode, 0o040000 | (mode & 0o1777));
     const inode = dir.inode.mkdir(slot.name, made.mode, made.owner);
@@ -461,7 +477,7 @@ export class FileOps {
     if (target === '') fail(ENOENT);
     const slot = walkSlot(t, path, options);
     if (slot.mustBeDir && !slot.found) fail(ENOENT);
-    this.mayCreate(t, slot);
+    this.mayCreate(t, slot, 0o120000);
     const dir = slot.dir.dentry;
     const made = this.ownerAndMode(t, dir.inode, 0o120777);
     const inode = dir.inode.symlink(slot.name, target, made.owner);
@@ -478,11 +494,13 @@ export class FileOps {
     if (slot.mustBeDir) fail(ENOENT);
     if (slot.dir.mount.readOnly) fail(EROFS);
     if (slot.dir.mount !== source.mount && !(slot.dir.mount.sb === source.mount.sb && source.dentry.gone)) fail(EXDEV);
+    const mayLink = isDir(inode.mode) || !this.kernel.settings.protectedHardlinks || this.mayLink(t, inode);
+    if (!mayLink) fail(EPERM);
+    t.cred.domain?.demandMove({ mount: source.mount, dentry: source.dentry.parent ?? source.dentry }, source.dentry, slot.dir, null, false, false);
     if (isDir(inode.mode)) fail(EPERM);
-    if (this.kernel.settings.protectedHardlinks && !this.mayLink(t, inode)) fail(EPERM);
     if (inode.attributes & (FS_APPEND_FL | FS_IMMUTABLE_FL)) fail(EPERM);
     if (inode.nlink === 0 && (inode.attached.has(noLink) || !source.dentry.name.startsWith('#'))) fail(ENOENT);
-    this.mayCreate(t, slot);
+    this.mayCreate(t, slot, inode.mode);
     const dir = slot.dir.dentry;
     dir.inode.link(slot.name, inode);
     const d = dir.adopt(slot.name, inode);
@@ -519,6 +537,7 @@ export class FileOps {
     if (slot.dir.mount.readOnly) fail(EROFS);
     const victim = slot.found ?? fail(ENOENT);
     if (slot.mustBeDir) fail(isDir(victim.inode.mode) ? EISDIR : ENOTDIR);
+    t.cred.domain?.demandRemove(slot.dir, victim);
     this.mayDelete(t, slot.dir, victim, false);
     if (this.isMountpoint(victim)) fail(EBUSY);
     const dir = slot.dir.dentry.inode;
@@ -538,6 +557,7 @@ export class FileOps {
     if (slot.special) fail(EBUSY);
     if (slot.dir.mount.readOnly) fail(EROFS);
     const victim = slot.found ?? fail(ENOENT);
+    t.cred.domain?.demandRemove(slot.dir, victim);
     this.mayDelete(t, slot.dir, victim, true);
     if (this.isMountpoint(victim)) fail(EBUSY);
     const dir = slot.dir.dentry.inode;
@@ -569,6 +589,7 @@ export class FileOps {
     // A directory cannot move below itself.
     if (b.dir.dentry.isBelow(source)) fail(EINVAL);
     if (target && a.dir.dentry.isBelow(target)) fail(flags & RENAME_EXCHANGE ? EINVAL : ENOTEMPTY);
+    t.cred.domain?.demandMove(a.dir, source, b.dir, target, true, (flags & RENAME_EXCHANGE) !== 0);
     if (target?.inode === source.inode) return;
     this.mayDelete(t, a.dir, source, null);
     if (target) {
@@ -737,6 +758,7 @@ export class FileOps {
     demand(t, place, MAY_WRITE);
     if (this.frozen(inode)) fail(EPERM);
     if (writersOf(inode) < 0) fail(ETXTBSY);
+    t.cred.domain?.demand(place, FS_TRUNCATE);
     this.setSize(t, inode, size);
     this.notifier.event(place.dentry, 2);
   }

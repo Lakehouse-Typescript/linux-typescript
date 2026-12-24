@@ -37,6 +37,11 @@ const mayMount = (t: Task): void => {
 const ours = (t: Task, m: MountNode): boolean => m.namespace === t.ns.mount;
 const isMountPoint = (p: Place): boolean => p.dentry === p.mount.root;
 
+/** Those who gave up rights on files cannot get around that with mounts, see landlock(7). */
+const mayRearrange = (t: Task): void => {
+  if (t.cred.domain?.fixesMounts) fail(EPERM);
+};
+
 function mountFlags(flags: number): number {
   let m = flags & MOUNT_FLAGS & ~MS_RELATIME;
   if (flags & MS_STRICTATIME) m &= ~MS_NOATIME;
@@ -188,6 +193,7 @@ function mount(t: Task, sourceAt: number, targetAt: number, typeAt: number, flag
   mayMount(t);
   // /proc/PID/fd/N comes and goes with the descriptor, so nothing can be mounted there.
   if (on.dentry.inode instanceof LinkInode && on.dentry.inode.magic) fail(ENOENT);
+  mayRearrange(t);
   if ((flags & (MS_REMOUNT | MS_BIND)) === (MS_REMOUNT | MS_BIND) || flags & MS_REMOUNT) return remount(t, on, flags, options);
   if (flags & MS_BIND) return bind(t, source ?? '', on, (flags & MS_REC) !== 0);
   if (flags & PROPAGATION) return changePropagation(t, on, flags);
@@ -206,6 +212,7 @@ function umount(t: Task, target: number, flags: number): number {
   mayMount(t);
   const m = place.mount;
   if (!isMountPoint(place) || !ours(t, m) || m.locked) fail(EINVAL);
+  mayRearrange(t);
   if (flags & MNT_FORCE && !t.cred.capable(21, t.kernel.initUserns)) fail(EPERM);
   if (flags & MNT_EXPIRE) {
     if (flags & (MNT_FORCE | MNT_DETACH) || samePlace(place, t.fs.root)) fail(EINVAL);
@@ -231,6 +238,7 @@ function pivotRoot(t: Task, newRootAt: number, putOldAt: number): number {
   const next = walk(t, pathArg(t, newRootAt));
   const old = walk(t, pathArg(t, putOldAt));
   if (!isDir(next.dentry.inode.mode) || !isDir(old.dentry.inode.mode)) fail(ENOTDIR);
+  mayRearrange(t);
   const root = t.fs.root;
   const ns = t.ns.mount;
   if (next.mount === root.mount || old.mount === root.mount) fail(EBUSY);
@@ -316,6 +324,7 @@ function moveMountCall(t: Task, fromFd: number, fromPath: number, toFd: number, 
     placeAt(t, fd, path, (bits & 1 ? 0 : AT_SYMLINK_NOFOLLOW) | (bits & 4 ? AT_EMPTY_PATH : 0));
   const from = look(fromFd, fromPath, flags & 7);
   const to = look(toFd, toPath, (flags >> 4) & 7);
+  mayRearrange(t);
   const m = from.mount;
   if (!isMountPoint(from)) fail(EINVAL);
   if (flags & SET_GROUP) {
@@ -472,6 +481,7 @@ function configure(t: Task, fd: number, cmd: number, keyAt: number, value: numbe
   if (cmd === 7) {
     if (!c.target) return fail(EINVAL);
     if (!t.cred.capable(21, c.target.mount.sb.userns ?? t.kernel.initUserns)) fail(EPERM);
+    mayRearrange(t);
     reconfigure(t, c.target.mount, c.readOnly, options);
     c.options.length = 0;
     return 0;

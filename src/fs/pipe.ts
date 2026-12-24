@@ -333,6 +333,8 @@ export function makePipe(t: TaskContext, fs: HiddenFs, quota: PipeQuota, flags: 
   const inode = new HiddenInode(fs, S_IFIFO | 0o600, t.kernel.realtime());
   inode.uid = t.cred.fsuid;
   inode.gid = t.cred.fsgid;
+  // For those who open it again through /proc/PID/fd.
+  inode.attached.set(fifoPipe, pipe);
   const read = new PipeFile(inode, null, O_RDONLY | (flags & ~O_DIRECT), pipe);
   const write = new PipeFile(inode, null, O_WRONLY | flags, pipe);
   return [read, write];

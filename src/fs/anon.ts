@@ -18,6 +18,7 @@ class HiddenType implements FileSystemType {
 
 /** One of the kernel's internal filesystems. Files in it only exist while they are open. */
 export class HiddenFs extends SuperBlock {
+  override internal = true;
   private readonly magic: number;
   private lastIno = 0;
 

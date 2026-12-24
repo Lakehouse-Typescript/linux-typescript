@@ -333,6 +333,12 @@ export abstract class SuperBlock {
   maxFileSize = 2 ** 53 - 1;
   nameMax = 255;
   readOnly = false;
+  /** Never mounted where users see it: pipes, sockets, memfds. */
+  internal = false;
+  /** For FS_IOC_GETFSUUID, 16 bytes. */
+  uuid: Uint8Array | null = null;
+  /** Its directory below /sys/fs, for FS_IOC_GETFSSYSFSPATH. */
+  sysfsPath: string | null = null;
   /** Files know when they were made. */
   birthTimes = false;
   /** Which STATX_ATTR_* bits its files can have. */
@@ -453,6 +459,8 @@ export abstract class OpenFile {
   created = false;
   /** What happens through this file is not reported: a listener looks at what it was told about. */
   quiet = false;
+  /** Rights that landlock(7) denied when this was opened, for the calls that need them later. */
+  denied = 0;
 
   constructor(inode: Inode, path: Path | null, flags: number) {
     this.inode = inode;
