@@ -26,7 +26,7 @@ export class Table {
   /** By type and name, see `objectKey`. */
   readonly objects = new Map<string, NftObject>();
   readonly flowtables = new Map<string, Flowtable>();
-  private handles = 0;
+  handles = 0;
 
   constructor(ns: NetNamespace, family: number, name: string, handle: number) {
     this.ns = ns;

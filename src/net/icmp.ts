@@ -42,6 +42,9 @@ export interface IcmpNotice {
   quoted: Packet;
 }
 
+/** Time exceeded because fragments are missing. Nobody hears about that. */
+const REASSEMBLY = 1;
+
 /** What a destination unreachable code means to a program, see icmp(7) and errno(3). */
 const UNREACHABLE: readonly [errno: number, fatal: boolean][] = [
   [ENETUNREACH, false], [EHOSTUNREACH, false], [ENOPROTOOPT, true], [ECONNREFUSED, true], [EMSGSIZE, false], [EOPNOTSUPP, false],
@@ -151,19 +154,18 @@ export class Icmp4 {
     let fatal = false;
     let info = 0;
     if (type === ICMP_DEST_UNREACH) {
-      [errno, fatal] = UNREACHABLE[code] ?? [EHOSTUNREACH, true];
+      const meaning = UNREACHABLE[code];
+      if (!meaning) return;
+      [errno, fatal] = meaning;
       if (code === 4) {
         info = get16(b, p.transport + 6);
-        const size = get16(b, at + 2);
-        // Old routers do not say how much would fit, RFC 1191 5.
-        if (info === 0) info = [32000, 17914, 8166, 4352, 2002, 1492, 576, 296].find((x) => x < size) ?? 68;
         if (this.ns.sysctl.ip_no_pmtu_disc === 0) this.ns.routes.learnMtu(quoted.dst, info);
       }
     } else if (type === ICMP_PARAMETERPROB) {
       errno = EPROTO;
       fatal = true;
       info = b[p.transport + 4]!;
-    } else if (type === ICMP_SOURCE_QUENCH) return;
+    } else if (type === ICMP_SOURCE_QUENCH || code === REASSEMBLY) return;
     const n: IcmpNotice = { origin: SO_EE_ORIGIN_ICMP, type, code, errno, fatal, info, from: p.src, dev, quoted };
     this.ns.raw.error(n);
     if (quoted.proto === IPPROTO_UDP) this.ns.udp.error(n);

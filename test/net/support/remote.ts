@@ -19,6 +19,7 @@ import { NetNamespace } from '../../../src/net/namespace.ts';
 import { procNetFiles } from '../../../src/net/procfs.ts';
 import { SocketInode } from '../../../src/net/sockfs.ts';
 import { netSysctls } from '../../../src/net/sysctl.ts';
+import { openTun } from '../../../src/net/tun.ts';
 import { socketSyscalls } from '../../../src/net/syscalls.ts';
 import { RealKernel } from './realtime.ts';
 
@@ -471,6 +472,7 @@ class Run {
         return null;
       case 'open':
       case 'openat': {
+        if (path === '/dev/net/tun') return this.install(this.waiting.get(task.tid)!.id, openTun(task, new SocketInode(task.netns.stack.sockfs, 9, 0o20666), null), true);
         const text = this.world.textFile(task.netns, path);
         if (!text) return -ENOENT;
         return this.install(task === null ? 0n : this.waiting.get(task.tid)!.id, new TextFile(new SocketInode(task.netns.stack.sockfs, 9, 0o100444), text.text, text.store ?? null), false);

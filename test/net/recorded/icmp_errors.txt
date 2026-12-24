@@ -1,0 +1,1337 @@
+# while connecting 3 0
+  c.connect(10.7.0.9:5) = EINPROGRESS [0]
+  c [215d]
+  c.error = ENETUNREACH [215d]
+  c.error = 0 [215d]
+  c.queue = 8 bytes about 10.7.0.9:5 flags 2000 [2155]
+    0 11 65000000020300000000000000000000020000000a0700090000000000000000
+  c.send(b'x', 0) = EPIPE [2155]
+  c.recv(99, 0) = (0, b'') [2155]
+  c.names = 10.7.0.1:any ENOTCONN [2155]
+  c.connect(10.7.0.9:6) = ECONNABORTED [114]
+  c.connect(10.7.0.9:6) = EINPROGRESS [0]
+  1 packets
+  c.close()
+# while connecting 3 1
+  c.connect(10.7.0.9:5) = EINPROGRESS [0]
+  c [215d]
+  c.queue = 8 bytes about 10.7.0.9:5 flags 2000 [2155]
+    0 11 71000000020301000000000000000000020000000a0700090000000000000000
+  c.error = 0 [2155]
+  c.error = 0 [2155]
+  c.queue = 11 [2155]
+  c.send(b'x', 0) = EPIPE [2155]
+  c.recv(99, 0) = (0, b'') [2155]
+  c.names = 10.7.0.1:any ENOTCONN [2155]
+  c.connect(10.7.0.9:6) = ECONNABORTED [114]
+  c.connect(10.7.0.9:6) = EINPROGRESS [0]
+  1 packets
+  c.close()
+# while connecting 3 2
+  c.connect(10.7.0.9:5) = EINPROGRESS [0]
+  c [215d]
+  c.error = ENOPROTOOPT [215d]
+  c.error = 0 [215d]
+  c.queue = 8 bytes about 10.7.0.9:5 flags 2000 [2155]
+    0 11 5c000000020302000000000000000000020000000a0700090000000000000000
+  c.send(b'x', 0) = EPIPE [2155]
+  c.recv(99, 0) = (0, b'') [2155]
+  c.names = 10.7.0.1:any ENOTCONN [2155]
+  c.connect(10.7.0.9:6) = ECONNABORTED [114]
+  c.connect(10.7.0.9:6) = EINPROGRESS [0]
+  1 packets
+  c.close()
+# while connecting 3 3
+  c.connect(10.7.0.9:5) = EINPROGRESS [0]
+  c [215d]
+  c.queue = 8 bytes about 10.7.0.9:5 flags 2000 [2155]
+    0 11 6f000000020303000000000000000000020000000a0700090000000000000000
+  c.error = 0 [2155]
+  c.error = 0 [2155]
+  c.queue = 11 [2155]
+  c.send(b'x', 0) = EPIPE [2155]
+  c.recv(99, 0) = (0, b'') [2155]
+  c.names = 10.7.0.1:any ENOTCONN [2155]
+  c.connect(10.7.0.9:6) = ECONNABORTED [114]
+  c.connect(10.7.0.9:6) = EINPROGRESS [0]
+  1 packets
+  c.close()
+# while connecting 3 4
+  c.connect(10.7.0.9:5) = EINPROGRESS [0]
+  c [0]
+  c.error = 0 [0]
+  c.error = 0 [0]
+  c.queue = 11 [0]
+  c.send(b'x', 0) = EAGAIN [0]
+  c.recv(99, 0) = EAGAIN [0]
+  c.names = 10.7.0.1:any ENOTCONN [0]
+  c.connect(10.7.0.9:6) = EALREADY [0]
+  c.connect(10.7.0.9:6) = EALREADY [0]
+  0 packets
+  c.close()
+# while connecting 3 5
+  c.connect(10.7.0.9:5) = EINPROGRESS [0]
+  c [215d]
+  c.queue = 8 bytes about 10.7.0.9:5 flags 2000 [2155]
+    0 11 5f000000020305000000000000000000020000000a0700090000000000000000
+  c.error = 0 [2155]
+  c.error = 0 [2155]
+  c.queue = 11 [2155]
+  c.send(b'x', 0) = EPIPE [2155]
+  c.recv(99, 0) = (0, b'') [2155]
+  c.names = 10.7.0.1:any ENOTCONN [2155]
+  c.connect(10.7.0.9:6) = ECONNABORTED [114]
+  c.connect(10.7.0.9:6) = EINPROGRESS [0]
+  1 packets
+  c.close()
+# while connecting 3 6
+  c.connect(10.7.0.9:5) = EINPROGRESS [0]
+  c [215d]
+  c.error = ENETUNREACH [215d]
+  c.error = 0 [215d]
+  c.queue = 8 bytes about 10.7.0.9:5 flags 2000 [2155]
+    0 11 65000000020306000000000000000000020000000a0700090000000000000000
+  c.send(b'x', 0) = EPIPE [2155]
+  c.recv(99, 0) = (0, b'') [2155]
+  c.names = 10.7.0.1:any ENOTCONN [2155]
+  c.connect(10.7.0.9:6) = ECONNABORTED [114]
+  c.connect(10.7.0.9:6) = EINPROGRESS [0]
+  1 packets
+  c.close()
+# while connecting 3 7
+  c.connect(10.7.0.9:5) = EINPROGRESS [0]
+  c [215d]
+  c.queue = 8 bytes about 10.7.0.9:5 flags 2000 [2155]
+    0 11 70000000020307000000000000000000020000000a0700090000000000000000
+  c.error = 0 [2155]
+  c.error = 0 [2155]
+  c.queue = 11 [2155]
+  c.send(b'x', 0) = EPIPE [2155]
+  c.recv(99, 0) = (0, b'') [2155]
+  c.names = 10.7.0.1:any ENOTCONN [2155]
+  c.connect(10.7.0.9:6) = ECONNABORTED [114]
+  c.connect(10.7.0.9:6) = EINPROGRESS [0]
+  1 packets
+  c.close()
+# while connecting 3 8
+  c.connect(10.7.0.9:5) = EINPROGRESS [0]
+  c [215d]
+  c.error = ENONET [215d]
+  c.error = 0 [215d]
+  c.queue = 8 bytes about 10.7.0.9:5 flags 2000 [2155]
+    0 11 40000000020308000000000000000000020000000a0700090000000000000000
+  c.send(b'x', 0) = EPIPE [2155]
+  c.recv(99, 0) = (0, b'') [2155]
+  c.names = 10.7.0.1:any ENOTCONN [2155]
+  c.connect(10.7.0.9:6) = ECONNABORTED [114]
+  c.connect(10.7.0.9:6) = EINPROGRESS [0]
+  1 packets
+  c.close()
+# while connecting 3 9
+  c.connect(10.7.0.9:5) = EINPROGRESS [0]
+  c [215d]
+  c.queue = 8 bytes about 10.7.0.9:5 flags 2000 [2155]
+    0 11 65000000020309000000000000000000020000000a0700090000000000000000
+  c.error = 0 [2155]
+  c.error = 0 [2155]
+  c.queue = 11 [2155]
+  c.send(b'x', 0) = EPIPE [2155]
+  c.recv(99, 0) = (0, b'') [2155]
+  c.names = 10.7.0.1:any ENOTCONN [2155]
+  c.connect(10.7.0.9:6) = ECONNABORTED [114]
+  c.connect(10.7.0.9:6) = EINPROGRESS [0]
+  1 packets
+  c.close()
+# while connecting 3 10
+  c.connect(10.7.0.9:5) = EINPROGRESS [0]
+  c [215d]
+  c.error = EHOSTUNREACH [215d]
+  c.error = 0 [215d]
+  c.queue = 8 bytes about 10.7.0.9:5 flags 2000 [2155]
+    0 11 7100000002030a000000000000000000020000000a0700090000000000000000
+  c.send(b'x', 0) = EPIPE [2155]
+  c.recv(99, 0) = (0, b'') [2155]
+  c.names = 10.7.0.1:any ENOTCONN [2155]
+  c.connect(10.7.0.9:6) = ECONNABORTED [114]
+  c.connect(10.7.0.9:6) = EINPROGRESS [0]
+  1 packets
+  c.close()
+# while connecting 3 11
+  c.connect(10.7.0.9:5) = EINPROGRESS [0]
+  c [215d]
+  c.queue = 8 bytes about 10.7.0.9:5 flags 2000 [2155]
+    0 11 6500000002030b000000000000000000020000000a0700090000000000000000
+  c.error = 0 [2155]
+  c.error = 0 [2155]
+  c.queue = 11 [2155]
+  c.send(b'x', 0) = EPIPE [2155]
+  c.recv(99, 0) = (0, b'') [2155]
+  c.names = 10.7.0.1:any ENOTCONN [2155]
+  c.connect(10.7.0.9:6) = ECONNABORTED [114]
+  c.connect(10.7.0.9:6) = EINPROGRESS [0]
+  1 packets
+  c.close()
+# while connecting 3 12
+  c.connect(10.7.0.9:5) = EINPROGRESS [0]
+  c [215d]
+  c.error = EHOSTUNREACH [215d]
+  c.error = 0 [215d]
+  c.queue = 8 bytes about 10.7.0.9:5 flags 2000 [2155]
+    0 11 7100000002030c000000000000000000020000000a0700090000000000000000
+  c.send(b'x', 0) = EPIPE [2155]
+  c.recv(99, 0) = (0, b'') [2155]
+  c.names = 10.7.0.1:any ENOTCONN [2155]
+  c.connect(10.7.0.9:6) = ECONNABORTED [114]
+  c.connect(10.7.0.9:6) = EINPROGRESS [0]
+  1 packets
+  c.close()
+# while connecting 3 13
+  c.connect(10.7.0.9:5) = EINPROGRESS [0]
+  c [215d]
+  c.queue = 8 bytes about 10.7.0.9:5 flags 2000 [2155]
+    0 11 7100000002030d000000000000000000020000000a0700090000000000000000
+  c.error = 0 [2155]
+  c.error = 0 [2155]
+  c.queue = 11 [2155]
+  c.send(b'x', 0) = EPIPE [2155]
+  c.recv(99, 0) = (0, b'') [2155]
+  c.names = 10.7.0.1:any ENOTCONN [2155]
+  c.connect(10.7.0.9:6) = ECONNABORTED [114]
+  c.connect(10.7.0.9:6) = EINPROGRESS [0]
+  1 packets
+  c.close()
+# while connecting 3 14
+  c.connect(10.7.0.9:5) = EINPROGRESS [0]
+  c [215d]
+  c.error = EHOSTUNREACH [215d]
+  c.error = 0 [215d]
+  c.queue = 8 bytes about 10.7.0.9:5 flags 2000 [2155]
+    0 11 7100000002030e000000000000000000020000000a0700090000000000000000
+  c.send(b'x', 0) = EPIPE [2155]
+  c.recv(99, 0) = (0, b'') [2155]
+  c.names = 10.7.0.1:any ENOTCONN [2155]
+  c.connect(10.7.0.9:6) = ECONNABORTED [114]
+  c.connect(10.7.0.9:6) = EINPROGRESS [0]
+  1 packets
+  c.close()
+# while connecting 3 15
+  c.connect(10.7.0.9:5) = EINPROGRESS [0]
+  c [215d]
+  c.queue = 8 bytes about 10.7.0.9:5 flags 2000 [2155]
+    0 11 7100000002030f000000000000000000020000000a0700090000000000000000
+  c.error = 0 [2155]
+  c.error = 0 [2155]
+  c.queue = 11 [2155]
+  c.send(b'x', 0) = EPIPE [2155]
+  c.recv(99, 0) = (0, b'') [2155]
+  c.names = 10.7.0.1:any ENOTCONN [2155]
+  c.connect(10.7.0.9:6) = ECONNABORTED [114]
+  c.connect(10.7.0.9:6) = EINPROGRESS [0]
+  1 packets
+  c.close()
+# while connecting 3 16
+  c.connect(10.7.0.9:5) = EINPROGRESS [0]
+  c [0]
+  c.error = 0 [0]
+  c.error = 0 [0]
+  c.queue = 11 [0]
+  c.send(b'x', 0) = EAGAIN [0]
+  c.recv(99, 0) = EAGAIN [0]
+  c.names = 10.7.0.1:any ENOTCONN [0]
+  c.connect(10.7.0.9:6) = EALREADY [0]
+  c.connect(10.7.0.9:6) = EALREADY [0]
+  0 packets
+  c.close()
+# while connecting 11 0
+  c.connect(10.7.0.9:5) = EINPROGRESS [0]
+  c [215d]
+  c.error = EHOSTUNREACH [215d]
+  c.error = 0 [215d]
+  c.queue = 8 bytes about 10.7.0.9:5 flags 2000 [2155]
+    0 11 71000000020b00000000000000000000020000000a0700090000000000000000
+  c.send(b'x', 0) = EPIPE [2155]
+  c.recv(99, 0) = (0, b'') [2155]
+  c.names = 10.7.0.1:any ENOTCONN [2155]
+  c.connect(10.7.0.9:6) = ECONNABORTED [114]
+  c.connect(10.7.0.9:6) = EINPROGRESS [0]
+  1 packets
+  c.close()
+# while connecting 11 1
+  c.connect(10.7.0.9:5) = EINPROGRESS [0]
+  c [0]
+  c.queue = 11 [0]
+  c.error = 0 [0]
+  c.error = 0 [0]
+  c.queue = 11 [0]
+  c.send(b'x', 0) = EAGAIN [0]
+  c.recv(99, 0) = EAGAIN [0]
+  c.names = 10.7.0.1:any ENOTCONN [0]
+  c.connect(10.7.0.9:6) = EALREADY [0]
+  c.connect(10.7.0.9:6) = EALREADY [0]
+  0 packets
+  c.close()
+# while connecting 11 2
+  c.connect(10.7.0.9:5) = EINPROGRESS [0]
+  c [215d]
+  c.error = EHOSTUNREACH [215d]
+  c.error = 0 [215d]
+  c.queue = 8 bytes about 10.7.0.9:5 flags 2000 [2155]
+    0 11 71000000020b02000000000000000000020000000a0700090000000000000000
+  c.send(b'x', 0) = EPIPE [2155]
+  c.recv(99, 0) = (0, b'') [2155]
+  c.names = 10.7.0.1:any ENOTCONN [2155]
+  c.connect(10.7.0.9:6) = ECONNABORTED [114]
+  c.connect(10.7.0.9:6) = EINPROGRESS [0]
+  1 packets
+  c.close()
+# while connecting 12 0
+  c.connect(10.7.0.9:5) = EINPROGRESS [0]
+  c [215d]
+  c.error = EPROTO [215d]
+  c.error = 0 [215d]
+  c.queue = 8 bytes about 10.7.0.9:5 flags 2000 [2155]
+    0 11 47000000020c00000000000000000000020000000a0700090000000000000000
+  c.send(b'x', 0) = EPIPE [2155]
+  c.recv(99, 0) = (0, b'') [2155]
+  c.names = 10.7.0.1:any ENOTCONN [2155]
+  c.connect(10.7.0.9:6) = ECONNABORTED [114]
+  c.connect(10.7.0.9:6) = EINPROGRESS [0]
+  1 packets
+  c.close()
+# while connecting 12 1
+  c.connect(10.7.0.9:5) = EINPROGRESS [0]
+  c [215d]
+  c.queue = 8 bytes about 10.7.0.9:5 flags 2000 [2155]
+    0 11 47000000020c01000000000000000000020000000a0700090000000000000000
+  c.error = 0 [2155]
+  c.error = 0 [2155]
+  c.queue = 11 [2155]
+  c.send(b'x', 0) = EPIPE [2155]
+  c.recv(99, 0) = (0, b'') [2155]
+  c.names = 10.7.0.1:any ENOTCONN [2155]
+  c.connect(10.7.0.9:6) = ECONNABORTED [114]
+  c.connect(10.7.0.9:6) = EINPROGRESS [0]
+  1 packets
+  c.close()
+# while connecting 12 9
+  c.connect(10.7.0.9:5) = EINPROGRESS [0]
+  c [215d]
+  c.queue = 8 bytes about 10.7.0.9:5 flags 2000 [2155]
+    0 11 47000000020c09000000000000000000020000000a0700090000000000000000
+  c.error = 0 [2155]
+  c.error = 0 [2155]
+  c.queue = 11 [2155]
+  c.send(b'x', 0) = EPIPE [2155]
+  c.recv(99, 0) = (0, b'') [2155]
+  c.names = 10.7.0.1:any ENOTCONN [2155]
+  c.connect(10.7.0.9:6) = ECONNABORTED [114]
+  c.connect(10.7.0.9:6) = EINPROGRESS [0]
+  1 packets
+  c.close()
+# while connecting 4 0
+  c.connect(10.7.0.9:5) = EINPROGRESS [0]
+  c [0]
+  c.error = 0 [0]
+  c.error = 0 [0]
+  c.queue = 11 [0]
+  c.send(b'x', 0) = EAGAIN [0]
+  c.recv(99, 0) = EAGAIN [0]
+  c.names = 10.7.0.1:any ENOTCONN [0]
+  c.connect(10.7.0.9:6) = EALREADY [0]
+  c.connect(10.7.0.9:6) = EALREADY [0]
+  0 packets
+  c.close()
+# while connecting 5 1
+  c.connect(10.7.0.9:5) = EINPROGRESS [0]
+  c [0]
+  c.queue = 11 [0]
+  c.error = 0 [0]
+  c.error = 0 [0]
+  c.queue = 11 [0]
+  c.send(b'x', 0) = EAGAIN [0]
+  c.recv(99, 0) = EAGAIN [0]
+  c.names = 10.7.0.1:any ENOTCONN [0]
+  c.connect(10.7.0.9:6) = EALREADY [0]
+  c.connect(10.7.0.9:6) = EALREADY [0]
+  0 packets
+  c.close()
+# an error about something else
+  c.connect(10.7.0.9:5) = EINPROGRESS [0]
+  c [0]
+  c.queue = 20 bytes about 10.7.0.9:5 flags 2000 [2155]
+    0 11 71000000020301000000000000000000020000000a0700090000000000000000
+  c.queue = 11 [2155]
+  c.error = 0 [2155]
+  c.close()
+# with a connection, IP_RECVERR 0
+  c.connect(10.7.0.10:5) = EINPROGRESS [0]
+  c [104]
+  c.send(b'hello', 0) = 5 [104]
+  c [104]
+  c.queue = 11 [104]
+  c.error = EHOSTUNREACH [104]
+  c.error = 0 [104]
+  c.send(b'hello', 0) = 5 [104]
+  c [104]
+  c.queue = 11 [104]
+  c.error = ECONNREFUSED [104]
+  c.error = 0 [104]
+  c.send(b'hello', 0) = 5 [104]
+  c [104]
+  c.queue = 11 [104]
+  c.error = EHOSTUNREACH [104]
+  c.error = 0 [104]
+  c.send(b'hello', 0) = 5 [104]
+  c [104]
+  c.queue = 11 [104]
+  c.error = EHOSTUNREACH [104]
+  c.error = 0 [104]
+  c.send(b'hello', 0) = 5 [104]
+  c [104]
+  c.queue = 11 [104]
+  c.error = EPROTO [104]
+  c.error = 0 [104]
+  c.send(b'hello', 0) = 5 [104]
+  c [104]
+  c.queue = 11 [104]
+  c.error = 0 [104]
+  c.error = 0 [104]
+# smaller packets, please
+  c.send(1200 bytes, 0) = 1200 [104]
+  c.error = 0 [104]
+  c [104]
+  [] 600
+  c.close()
+  route 600
+# with a connection, IP_RECVERR 1
+  c.connect(10.7.0.11:5) = EINPROGRESS [0]
+  c [104]
+  c.send(b'hello', 0) = 5 [104]
+  c [10c]
+  c.queue = 11 [10c]
+  c.error = EHOSTUNREACH [104]
+  c.error = 0 [104]
+  c.send(b'hello', 0) = 5 [104]
+  c [10c]
+  c.queue = 11 [10c]
+  c.error = ECONNREFUSED [104]
+  c.error = 0 [104]
+  c.send(b'hello', 0) = 5 [104]
+  c [10c]
+  c.queue = 11 [10c]
+  c.error = EHOSTUNREACH [104]
+  c.error = 0 [104]
+  c.send(b'hello', 0) = 5 [104]
+  c [10c]
+  c.queue = 11 [10c]
+  c.error = EHOSTUNREACH [104]
+  c.error = 0 [104]
+  c.send(b'hello', 0) = 5 [104]
+  c [10c]
+  c.queue = 11 [10c]
+  c.error = EPROTO [104]
+  c.error = 0 [104]
+  c.send(b'hello', 0) = 5 [104]
+  c [104]
+  c.queue = 11 [104]
+  c.error = 0 [104]
+  c.error = 0 [104]
+# smaller packets, please
+  c.send(1200 bytes, 0) = 1200 [104]
+  c.error = 0 [104]
+  c [104]
+  [] 600
+  c.close()
+  route 600
+# UDP, IP_RECVERR 0 connected 0 3 0
+  u.send(b'abc', 0, 10.7.0.8:5) = 3 [304]
+  u [304]
+  u.recv(99, 0) = EAGAIN [304]
+  u.queue = 11 [304]
+  u.error = 0 [304]
+  u.send(b'again', 0, 10.7.0.8:5) = 5 [304]
+  u.close()
+# UDP, IP_RECVERR 0 connected 0 3 1
+  u.send(b'abc', 0, 10.7.0.8:5) = 3 [304]
+  u [304]
+  u.recv(99, 0) = EAGAIN [304]
+  u.queue = 11 [304]
+  u.error = 0 [304]
+  u.send(b'again', 0, 10.7.0.8:5) = 5 [304]
+  u.close()
+# UDP, IP_RECVERR 0 connected 0 3 2
+  u.send(b'abc', 0, 10.7.0.8:5) = 3 [304]
+  u [304]
+  u.recv(99, 0) = EAGAIN [304]
+  u.queue = 11 [304]
+  u.error = 0 [304]
+  u.send(b'again', 0, 10.7.0.8:5) = 5 [304]
+  u.close()
+# UDP, IP_RECVERR 0 connected 0 3 3
+  u.send(b'abc', 0, 10.7.0.8:5) = 3 [304]
+  u [304]
+  u.recv(99, 0) = EAGAIN [304]
+  u.queue = 11 [304]
+  u.error = 0 [304]
+  u.send(b'again', 0, 10.7.0.8:5) = 5 [304]
+  u.close()
+# UDP, IP_RECVERR 0 connected 0 3 4
+  u.send(b'abc', 0, 10.7.0.8:5) = 3 [304]
+  u [304]
+  u.recv(99, 0) = EAGAIN [304]
+  u.queue = 11 [304]
+  u.error = 0 [304]
+  u.send(b'again', 0, 10.7.0.8:5) = 5 [304]
+  u.close()
+# UDP, IP_RECVERR 0 connected 0 3 5
+  u.send(b'abc', 0, 10.7.0.8:5) = 3 [304]
+  u [304]
+  u.recv(99, 0) = EAGAIN [304]
+  u.queue = 11 [304]
+  u.error = 0 [304]
+  u.send(b'again', 0, 10.7.0.8:5) = 5 [304]
+  u.close()
+# UDP, IP_RECVERR 0 connected 0 3 6
+  u.send(b'abc', 0, 10.7.0.8:5) = 3 [304]
+  u [304]
+  u.recv(99, 0) = EAGAIN [304]
+  u.queue = 11 [304]
+  u.error = 0 [304]
+  u.send(b'again', 0, 10.7.0.8:5) = 5 [304]
+  u.close()
+# UDP, IP_RECVERR 0 connected 0 3 7
+  u.send(b'abc', 0, 10.7.0.8:5) = 3 [304]
+  u [304]
+  u.recv(99, 0) = EAGAIN [304]
+  u.queue = 11 [304]
+  u.error = 0 [304]
+  u.send(b'again', 0, 10.7.0.8:5) = 5 [304]
+  u.close()
+# UDP, IP_RECVERR 0 connected 0 3 8
+  u.send(b'abc', 0, 10.7.0.8:5) = 3 [304]
+  u [304]
+  u.recv(99, 0) = EAGAIN [304]
+  u.queue = 11 [304]
+  u.error = 0 [304]
+  u.send(b'again', 0, 10.7.0.8:5) = 5 [304]
+  u.close()
+# UDP, IP_RECVERR 0 connected 0 3 9
+  u.send(b'abc', 0, 10.7.0.8:5) = 3 [304]
+  u [304]
+  u.recv(99, 0) = EAGAIN [304]
+  u.queue = 11 [304]
+  u.error = 0 [304]
+  u.send(b'again', 0, 10.7.0.8:5) = 5 [304]
+  u.close()
+# UDP, IP_RECVERR 0 connected 0 3 10
+  u.send(b'abc', 0, 10.7.0.8:5) = 3 [304]
+  u [304]
+  u.recv(99, 0) = EAGAIN [304]
+  u.queue = 11 [304]
+  u.error = 0 [304]
+  u.send(b'again', 0, 10.7.0.8:5) = 5 [304]
+  u.close()
+# UDP, IP_RECVERR 0 connected 0 3 11
+  u.send(b'abc', 0, 10.7.0.8:5) = 3 [304]
+  u [304]
+  u.recv(99, 0) = EAGAIN [304]
+  u.queue = 11 [304]
+  u.error = 0 [304]
+  u.send(b'again', 0, 10.7.0.8:5) = 5 [304]
+  u.close()
+# UDP, IP_RECVERR 0 connected 0 3 12
+  u.send(b'abc', 0, 10.7.0.8:5) = 3 [304]
+  u [304]
+  u.recv(99, 0) = EAGAIN [304]
+  u.queue = 11 [304]
+  u.error = 0 [304]
+  u.send(b'again', 0, 10.7.0.8:5) = 5 [304]
+  u.close()
+# UDP, IP_RECVERR 0 connected 0 3 13
+  u.send(b'abc', 0, 10.7.0.8:5) = 3 [304]
+  u [304]
+  u.recv(99, 0) = EAGAIN [304]
+  u.queue = 11 [304]
+  u.error = 0 [304]
+  u.send(b'again', 0, 10.7.0.8:5) = 5 [304]
+  u.close()
+# UDP, IP_RECVERR 0 connected 0 3 14
+  u.send(b'abc', 0, 10.7.0.8:5) = 3 [304]
+  u [304]
+  u.recv(99, 0) = EAGAIN [304]
+  u.queue = 11 [304]
+  u.error = 0 [304]
+  u.send(b'again', 0, 10.7.0.8:5) = 5 [304]
+  u.close()
+# UDP, IP_RECVERR 0 connected 0 3 15
+  u.send(b'abc', 0, 10.7.0.8:5) = 3 [304]
+  u [304]
+  u.recv(99, 0) = EAGAIN [304]
+  u.queue = 11 [304]
+  u.error = 0 [304]
+  u.send(b'again', 0, 10.7.0.8:5) = 5 [304]
+  u.close()
+# UDP, IP_RECVERR 0 connected 0 3 16
+  u.send(b'abc', 0, 10.7.0.8:5) = 3 [304]
+  u [304]
+  u.recv(99, 0) = EAGAIN [304]
+  u.queue = 11 [304]
+  u.error = 0 [304]
+  u.send(b'again', 0, 10.7.0.8:5) = 5 [304]
+  u.close()
+# UDP, IP_RECVERR 0 connected 0 11 0
+  u.send(b'abc', 0, 10.7.0.8:5) = 3 [304]
+  u [304]
+  u.recv(99, 0) = EAGAIN [304]
+  u.queue = 11 [304]
+  u.error = 0 [304]
+  u.send(b'again', 0, 10.7.0.8:5) = 5 [304]
+  u.close()
+# UDP, IP_RECVERR 0 connected 0 11 1
+  u.send(b'abc', 0, 10.7.0.8:5) = 3 [304]
+  u [304]
+  u.recv(99, 0) = EAGAIN [304]
+  u.queue = 11 [304]
+  u.error = 0 [304]
+  u.send(b'again', 0, 10.7.0.8:5) = 5 [304]
+  u.close()
+# UDP, IP_RECVERR 0 connected 0 11 2
+  u.send(b'abc', 0, 10.7.0.8:5) = 3 [304]
+  u [304]
+  u.recv(99, 0) = EAGAIN [304]
+  u.queue = 11 [304]
+  u.error = 0 [304]
+  u.send(b'again', 0, 10.7.0.8:5) = 5 [304]
+  u.close()
+# UDP, IP_RECVERR 0 connected 0 12 0
+  u.send(b'abc', 0, 10.7.0.8:5) = 3 [304]
+  u [304]
+  u.recv(99, 0) = EAGAIN [304]
+  u.queue = 11 [304]
+  u.error = 0 [304]
+  u.send(b'again', 0, 10.7.0.8:5) = 5 [304]
+  u.close()
+# UDP, IP_RECVERR 0 connected 0 12 1
+  u.send(b'abc', 0, 10.7.0.8:5) = 3 [304]
+  u [304]
+  u.recv(99, 0) = EAGAIN [304]
+  u.queue = 11 [304]
+  u.error = 0 [304]
+  u.send(b'again', 0, 10.7.0.8:5) = 5 [304]
+  u.close()
+# UDP, IP_RECVERR 0 connected 0 12 9
+  u.send(b'abc', 0, 10.7.0.8:5) = 3 [304]
+  u [304]
+  u.recv(99, 0) = EAGAIN [304]
+  u.queue = 11 [304]
+  u.error = 0 [304]
+  u.send(b'again', 0, 10.7.0.8:5) = 5 [304]
+  u.close()
+# UDP, IP_RECVERR 0 connected 0 4 0
+  u.send(b'abc', 0, 10.7.0.8:5) = 3 [304]
+  u [304]
+  u.recv(99, 0) = EAGAIN [304]
+  u.queue = 11 [304]
+  u.error = 0 [304]
+  u.send(b'again', 0, 10.7.0.8:5) = 5 [304]
+  u.close()
+# UDP, IP_RECVERR 0 connected 0 5 1
+  u.send(b'abc', 0, 10.7.0.8:5) = 3 [304]
+  u [304]
+  u.recv(99, 0) = EAGAIN [304]
+  u.queue = 11 [304]
+  u.error = 0 [304]
+  u.send(b'again', 0, 10.7.0.8:5) = 5 [304]
+  u.close()
+# UDP, IP_RECVERR 0 connected 1 3 0
+  u.connect(10.7.0.8:5) = 0 [304]
+  u.send(b'abc', 0) = 3 [304]
+  u [304]
+  u.recv(99, 0) = EAGAIN [304]
+  u.queue = 11 [304]
+  u.error = 0 [304]
+  u.send(b'again', 0) = 5 [304]
+  u.close()
+# UDP, IP_RECVERR 0 connected 1 3 1
+  u.connect(10.7.0.8:5) = 0 [304]
+  u.send(b'abc', 0) = 3 [304]
+  u [304]
+  u.recv(99, 0) = EAGAIN [304]
+  u.queue = 11 [304]
+  u.error = 0 [304]
+  u.send(b'again', 0) = 5 [304]
+  u.close()
+# UDP, IP_RECVERR 0 connected 1 3 2
+  u.connect(10.7.0.8:5) = 0 [304]
+  u.send(b'abc', 0) = 3 [304]
+  u [30c]
+  u.recv(99, 0) = ENOPROTOOPT [304]
+  u.queue = 11 [304]
+  u.error = 0 [304]
+  u.send(b'again', 0) = 5 [304]
+  u.close()
+# UDP, IP_RECVERR 0 connected 1 3 3
+  u.connect(10.7.0.8:5) = 0 [304]
+  u.send(b'abc', 0) = 3 [304]
+  u [30c]
+  u.recv(99, 0) = ECONNREFUSED [304]
+  u.queue = 11 [304]
+  u.error = 0 [304]
+  u.send(b'again', 0) = 5 [304]
+  u.close()
+# UDP, IP_RECVERR 0 connected 1 3 4
+  u.connect(10.7.0.8:5) = 0 [304]
+  u.send(b'abc', 0) = 3 [304]
+  u [30c]
+  u.recv(99, 0) = EMSGSIZE [304]
+  u.queue = 11 [304]
+  u.error = 0 [304]
+  u.send(b'again', 0) = 5 [304]
+  u.close()
+# UDP, IP_RECVERR 0 connected 1 3 5
+  u.connect(10.7.0.8:5) = 0 [304]
+  u.send(b'abc', 0) = 3 [304]
+  u [304]
+  u.recv(99, 0) = EAGAIN [304]
+  u.queue = 11 [304]
+  u.error = 0 [304]
+  u.send(b'again', 0) = 5 [304]
+  u.close()
+# UDP, IP_RECVERR 0 connected 1 3 6
+  u.connect(10.7.0.8:5) = 0 [304]
+  u.send(b'abc', 0) = 3 [304]
+  u [30c]
+  u.recv(99, 0) = ENETUNREACH [304]
+  u.queue = 11 [304]
+  u.error = 0 [304]
+  u.send(b'again', 0) = 5 [304]
+  u.close()
+# UDP, IP_RECVERR 0 connected 1 3 7
+  u.connect(10.7.0.8:5) = 0 [304]
+  u.send(b'abc', 0) = 3 [304]
+  u [30c]
+  u.recv(99, 0) = EHOSTDOWN [304]
+  u.queue = 11 [304]
+  u.error = 0 [304]
+  u.send(b'again', 0) = 5 [304]
+  u.close()
+# UDP, IP_RECVERR 0 connected 1 3 8
+  u.connect(10.7.0.8:5) = 0 [304]
+  u.send(b'abc', 0) = 3 [304]
+  u [30c]
+  u.recv(99, 0) = ENONET [304]
+  u.queue = 11 [304]
+  u.error = 0 [304]
+  u.send(b'again', 0) = 5 [304]
+  u.close()
+# UDP, IP_RECVERR 0 connected 1 3 9
+  u.connect(10.7.0.8:5) = 0 [304]
+  u.send(b'abc', 0) = 3 [304]
+  u [30c]
+  u.recv(99, 0) = ENETUNREACH [304]
+  u.queue = 11 [304]
+  u.error = 0 [304]
+  u.send(b'again', 0) = 5 [304]
+  u.close()
+# UDP, IP_RECVERR 0 connected 1 3 10
+  u.connect(10.7.0.8:5) = 0 [304]
+  u.send(b'abc', 0) = 3 [304]
+  u [30c]
+  u.recv(99, 0) = EHOSTUNREACH [304]
+  u.queue = 11 [304]
+  u.error = 0 [304]
+  u.send(b'again', 0) = 5 [304]
+  u.close()
+# UDP, IP_RECVERR 0 connected 1 3 11
+  u.connect(10.7.0.8:5) = 0 [304]
+  u.send(b'abc', 0) = 3 [304]
+  u [304]
+  u.recv(99, 0) = EAGAIN [304]
+  u.queue = 11 [304]
+  u.error = 0 [304]
+  u.send(b'again', 0) = 5 [304]
+  u.close()
+# UDP, IP_RECVERR 0 connected 1 3 12
+  u.connect(10.7.0.8:5) = 0 [304]
+  u.send(b'abc', 0) = 3 [304]
+  u [304]
+  u.recv(99, 0) = EAGAIN [304]
+  u.queue = 11 [304]
+  u.error = 0 [304]
+  u.send(b'again', 0) = 5 [304]
+  u.close()
+# UDP, IP_RECVERR 0 connected 1 3 13
+  u.connect(10.7.0.8:5) = 0 [304]
+  u.send(b'abc', 0) = 3 [304]
+  u [30c]
+  u.recv(99, 0) = EHOSTUNREACH [304]
+  u.queue = 11 [304]
+  u.error = 0 [304]
+  u.send(b'again', 0) = 5 [304]
+  u.close()
+# UDP, IP_RECVERR 0 connected 1 3 14
+  u.connect(10.7.0.8:5) = 0 [304]
+  u.send(b'abc', 0) = 3 [304]
+  u [30c]
+  u.recv(99, 0) = EHOSTUNREACH [304]
+  u.queue = 11 [304]
+  u.error = 0 [304]
+  u.send(b'again', 0) = 5 [304]
+  u.close()
+# UDP, IP_RECVERR 0 connected 1 3 15
+  u.connect(10.7.0.8:5) = 0 [304]
+  u.send(b'abc', 0) = 3 [304]
+  u [30c]
+  u.recv(99, 0) = EHOSTUNREACH [304]
+  u.queue = 11 [304]
+  u.error = 0 [304]
+  u.send(b'again', 0) = 5 [304]
+  u.close()
+# UDP, IP_RECVERR 0 connected 1 3 16
+  u.connect(10.7.0.8:5) = 0 [304]
+  u.send(b'abc', 0) = 3 [304]
+  u [304]
+  u.recv(99, 0) = EAGAIN [304]
+  u.queue = 11 [304]
+  u.error = 0 [304]
+  u.send(b'again', 0) = 5 [304]
+  u.close()
+# UDP, IP_RECVERR 0 connected 1 11 0
+  u.connect(10.7.0.8:5) = 0 [304]
+  u.send(b'abc', 0) = 3 [304]
+  u [304]
+  u.recv(99, 0) = EAGAIN [304]
+  u.queue = 11 [304]
+  u.error = 0 [304]
+  u.send(b'again', 0) = 5 [304]
+  u.close()
+# UDP, IP_RECVERR 0 connected 1 11 1
+  u.connect(10.7.0.8:5) = 0 [304]
+  u.send(b'abc', 0) = 3 [304]
+  u [304]
+  u.recv(99, 0) = EAGAIN [304]
+  u.queue = 11 [304]
+  u.error = 0 [304]
+  u.send(b'again', 0) = 5 [304]
+  u.close()
+# UDP, IP_RECVERR 0 connected 1 11 2
+  u.connect(10.7.0.8:5) = 0 [304]
+  u.send(b'abc', 0) = 3 [304]
+  u [304]
+  u.recv(99, 0) = EAGAIN [304]
+  u.queue = 11 [304]
+  u.error = 0 [304]
+  u.send(b'again', 0) = 5 [304]
+  u.close()
+# UDP, IP_RECVERR 0 connected 1 12 0
+  u.connect(10.7.0.8:5) = 0 [304]
+  u.send(b'abc', 0) = 3 [304]
+  u [30c]
+  u.recv(99, 0) = EPROTO [304]
+  u.queue = 11 [304]
+  u.error = 0 [304]
+  u.send(b'again', 0) = 5 [304]
+  u.close()
+# UDP, IP_RECVERR 0 connected 1 12 1
+  u.connect(10.7.0.8:5) = 0 [304]
+  u.send(b'abc', 0) = 3 [304]
+  u [30c]
+  u.recv(99, 0) = EPROTO [304]
+  u.queue = 11 [304]
+  u.error = 0 [304]
+  u.send(b'again', 0) = 5 [304]
+  u.close()
+# UDP, IP_RECVERR 0 connected 1 12 9
+  u.connect(10.7.0.8:5) = 0 [304]
+  u.send(b'abc', 0) = 3 [304]
+  u [30c]
+  u.recv(99, 0) = EPROTO [304]
+  u.queue = 11 [304]
+  u.error = 0 [304]
+  u.send(b'again', 0) = 5 [304]
+  u.close()
+# UDP, IP_RECVERR 0 connected 1 4 0
+  u.connect(10.7.0.8:5) = 0 [304]
+  u.send(b'abc', 0) = 3 [304]
+  u [304]
+  u.recv(99, 0) = EAGAIN [304]
+  u.queue = 11 [304]
+  u.error = 0 [304]
+  u.send(b'again', 0) = 5 [304]
+  u.close()
+# UDP, IP_RECVERR 0 connected 1 5 1
+  u.connect(10.7.0.8:5) = 0 [304]
+  u.send(b'abc', 0) = 3 [304]
+  u [304]
+  u.recv(99, 0) = EAGAIN [304]
+  u.queue = 11 [304]
+  u.error = 0 [304]
+  u.send(b'again', 0) = 5 [304]
+  u.close()
+# UDP, IP_RECVERR 1 connected 0 3 0
+  u.send(b'abc', 0, 10.7.0.8:5) = 3 [304]
+  u [30c]
+  u.recv(99, 0) = ENETUNREACH [30c]
+  u.queue = 3 bytes about 10.7.0.8:5 flags 2000 [304]
+    0 11 65000000020300000000000000000000020000000a0700080000000000000000
+  u.error = 0 [304]
+  u.send(b'again', 0, 10.7.0.8:5) = 5 [304]
+  u.close()
+# UDP, IP_RECVERR 1 connected 0 3 1
+  u.send(b'abc', 0, 10.7.0.8:5) = 3 [304]
+  u [30c]
+  u.recv(99, 0) = EHOSTUNREACH [30c]
+  u.queue = 3 bytes about 10.7.0.8:5 flags 2000 [304]
+    0 11 71000000020301000000000000000000020000000a0700080000000000000000
+  u.error = 0 [304]
+  u.send(b'again', 0, 10.7.0.8:5) = 5 [304]
+  u.close()
+# UDP, IP_RECVERR 1 connected 0 3 2
+  u.send(b'abc', 0, 10.7.0.8:5) = 3 [304]
+  u [30c]
+  u.recv(99, 0) = ENOPROTOOPT [30c]
+  u.queue = 3 bytes about 10.7.0.8:5 flags 2000 [304]
+    0 11 5c000000020302000000000000000000020000000a0700080000000000000000
+  u.error = 0 [304]
+  u.send(b'again', 0, 10.7.0.8:5) = 5 [304]
+  u.close()
+# UDP, IP_RECVERR 1 connected 0 3 3
+  u.send(b'abc', 0, 10.7.0.8:5) = 3 [304]
+  u [30c]
+  u.recv(99, 0) = ECONNREFUSED [30c]
+  u.queue = 3 bytes about 10.7.0.8:5 flags 2000 [304]
+    0 11 6f000000020303000000000000000000020000000a0700080000000000000000
+  u.error = 0 [304]
+  u.send(b'again', 0, 10.7.0.8:5) = 5 [304]
+  u.close()
+# UDP, IP_RECVERR 1 connected 0 3 4
+  u.send(b'abc', 0, 10.7.0.8:5) = 3 [304]
+  u [30c]
+  u.recv(99, 0) = EMSGSIZE [30c]
+  u.queue = 3 bytes about 10.7.0.8:5 flags 2000 [304]
+    0 11 5a000000020304008403000000000000020000000a0700080000000000000000
+  u.error = 0 [304]
+  u.send(b'again', 0, 10.7.0.8:5) = 5 [304]
+  u.close()
+# UDP, IP_RECVERR 1 connected 0 3 5
+  u.send(b'abc', 0, 10.7.0.8:5) = 3 [304]
+  u [30c]
+  u.recv(99, 0) = ENOTSUP [30c]
+  u.queue = 3 bytes about 10.7.0.8:5 flags 2000 [304]
+    0 11 5f000000020305000000000000000000020000000a0700080000000000000000
+  u.error = 0 [304]
+  u.send(b'again', 0, 10.7.0.8:5) = 5 [304]
+  u.close()
+# UDP, IP_RECVERR 1 connected 0 3 6
+  u.send(b'abc', 0, 10.7.0.8:5) = 3 [304]
+  u [30c]
+  u.recv(99, 0) = ENETUNREACH [30c]
+  u.queue = 3 bytes about 10.7.0.8:5 flags 2000 [304]
+    0 11 65000000020306000000000000000000020000000a0700080000000000000000
+  u.error = 0 [304]
+  u.send(b'again', 0, 10.7.0.8:5) = 5 [304]
+  u.close()
+# UDP, IP_RECVERR 1 connected 0 3 7
+  u.send(b'abc', 0, 10.7.0.8:5) = 3 [304]
+  u [30c]
+  u.recv(99, 0) = EHOSTDOWN [30c]
+  u.queue = 3 bytes about 10.7.0.8:5 flags 2000 [304]
+    0 11 70000000020307000000000000000000020000000a0700080000000000000000
+  u.error = 0 [304]
+  u.send(b'again', 0, 10.7.0.8:5) = 5 [304]
+  u.close()
+# UDP, IP_RECVERR 1 connected 0 3 8
+  u.send(b'abc', 0, 10.7.0.8:5) = 3 [304]
+  u [30c]
+  u.recv(99, 0) = ENONET [30c]
+  u.queue = 3 bytes about 10.7.0.8:5 flags 2000 [304]
+    0 11 40000000020308000000000000000000020000000a0700080000000000000000
+  u.error = 0 [304]
+  u.send(b'again', 0, 10.7.0.8:5) = 5 [304]
+  u.close()
+# UDP, IP_RECVERR 1 connected 0 3 9
+  u.send(b'abc', 0, 10.7.0.8:5) = 3 [304]
+  u [30c]
+  u.recv(99, 0) = ENETUNREACH [30c]
+  u.queue = 3 bytes about 10.7.0.8:5 flags 2000 [304]
+    0 11 65000000020309000000000000000000020000000a0700080000000000000000
+  u.error = 0 [304]
+  u.send(b'again', 0, 10.7.0.8:5) = 5 [304]
+  u.close()
+# UDP, IP_RECVERR 1 connected 0 3 10
+  u.send(b'abc', 0, 10.7.0.8:5) = 3 [304]
+  u [30c]
+  u.recv(99, 0) = EHOSTUNREACH [30c]
+  u.queue = 3 bytes about 10.7.0.8:5 flags 2000 [304]
+    0 11 7100000002030a000000000000000000020000000a0700080000000000000000
+  u.error = 0 [304]
+  u.send(b'again', 0, 10.7.0.8:5) = 5 [304]
+  u.close()
+# UDP, IP_RECVERR 1 connected 0 3 11
+  u.send(b'abc', 0, 10.7.0.8:5) = 3 [304]
+  u [30c]
+  u.recv(99, 0) = ENETUNREACH [30c]
+  u.queue = 3 bytes about 10.7.0.8:5 flags 2000 [304]
+    0 11 6500000002030b000000000000000000020000000a0700080000000000000000
+  u.error = 0 [304]
+  u.send(b'again', 0, 10.7.0.8:5) = 5 [304]
+  u.close()
+# UDP, IP_RECVERR 1 connected 0 3 12
+  u.send(b'abc', 0, 10.7.0.8:5) = 3 [304]
+  u [30c]
+  u.recv(99, 0) = EHOSTUNREACH [30c]
+  u.queue = 3 bytes about 10.7.0.8:5 flags 2000 [304]
+    0 11 7100000002030c000000000000000000020000000a0700080000000000000000
+  u.error = 0 [304]
+  u.send(b'again', 0, 10.7.0.8:5) = 5 [304]
+  u.close()
+# UDP, IP_RECVERR 1 connected 0 3 13
+  u.send(b'abc', 0, 10.7.0.8:5) = 3 [304]
+  u [30c]
+  u.recv(99, 0) = EHOSTUNREACH [30c]
+  u.queue = 3 bytes about 10.7.0.8:5 flags 2000 [304]
+    0 11 7100000002030d000000000000000000020000000a0700080000000000000000
+  u.error = 0 [304]
+  u.send(b'again', 0, 10.7.0.8:5) = 5 [304]
+  u.close()
+# UDP, IP_RECVERR 1 connected 0 3 14
+  u.send(b'abc', 0, 10.7.0.8:5) = 3 [304]
+  u [30c]
+  u.recv(99, 0) = EHOSTUNREACH [30c]
+  u.queue = 3 bytes about 10.7.0.8:5 flags 2000 [304]
+    0 11 7100000002030e000000000000000000020000000a0700080000000000000000
+  u.error = 0 [304]
+  u.send(b'again', 0, 10.7.0.8:5) = 5 [304]
+  u.close()
+# UDP, IP_RECVERR 1 connected 0 3 15
+  u.send(b'abc', 0, 10.7.0.8:5) = 3 [304]
+  u [30c]
+  u.recv(99, 0) = EHOSTUNREACH [30c]
+  u.queue = 3 bytes about 10.7.0.8:5 flags 2000 [304]
+    0 11 7100000002030f000000000000000000020000000a0700080000000000000000
+  u.error = 0 [304]
+  u.send(b'again', 0, 10.7.0.8:5) = 5 [304]
+  u.close()
+# UDP, IP_RECVERR 1 connected 0 3 16
+  u.send(b'abc', 0, 10.7.0.8:5) = 3 [304]
+  u [304]
+  u.recv(99, 0) = EAGAIN [304]
+  u.queue = 11 [304]
+  u.error = 0 [304]
+  u.send(b'again', 0, 10.7.0.8:5) = 5 [304]
+  u.close()
+# UDP, IP_RECVERR 1 connected 0 11 0
+  u.send(b'abc', 0, 10.7.0.8:5) = 3 [304]
+  u [30c]
+  u.recv(99, 0) = EHOSTUNREACH [30c]
+  u.queue = 3 bytes about 10.7.0.8:5 flags 2000 [304]
+    0 11 71000000020b00000000000000000000020000000a0700080000000000000000
+  u.error = 0 [304]
+  u.send(b'again', 0, 10.7.0.8:5) = 5 [304]
+  u.close()
+# UDP, IP_RECVERR 1 connected 0 11 1
+  u.send(b'abc', 0, 10.7.0.8:5) = 3 [304]
+  u [304]
+  u.recv(99, 0) = EAGAIN [304]
+  u.queue = 11 [304]
+  u.error = 0 [304]
+  u.send(b'again', 0, 10.7.0.8:5) = 5 [304]
+  u.close()
+# UDP, IP_RECVERR 1 connected 0 11 2
+  u.send(b'abc', 0, 10.7.0.8:5) = 3 [304]
+  u [30c]
+  u.recv(99, 0) = EHOSTUNREACH [30c]
+  u.queue = 3 bytes about 10.7.0.8:5 flags 2000 [304]
+    0 11 71000000020b02000000000000000000020000000a0700080000000000000000
+  u.error = 0 [304]
+  u.send(b'again', 0, 10.7.0.8:5) = 5 [304]
+  u.close()
+# UDP, IP_RECVERR 1 connected 0 12 0
+  u.send(b'abc', 0, 10.7.0.8:5) = 3 [304]
+  u [30c]
+  u.recv(99, 0) = EPROTO [30c]
+  u.queue = 3 bytes about 10.7.0.8:5 flags 2000 [304]
+    0 11 47000000020c00000000000000000000020000000a0700080000000000000000
+  u.error = 0 [304]
+  u.send(b'again', 0, 10.7.0.8:5) = 5 [304]
+  u.close()
+# UDP, IP_RECVERR 1 connected 0 12 1
+  u.send(b'abc', 0, 10.7.0.8:5) = 3 [304]
+  u [30c]
+  u.recv(99, 0) = EPROTO [30c]
+  u.queue = 3 bytes about 10.7.0.8:5 flags 2000 [304]
+    0 11 47000000020c01000000000000000000020000000a0700080000000000000000
+  u.error = 0 [304]
+  u.send(b'again', 0, 10.7.0.8:5) = 5 [304]
+  u.close()
+# UDP, IP_RECVERR 1 connected 0 12 9
+  u.send(b'abc', 0, 10.7.0.8:5) = 3 [304]
+  u [30c]
+  u.recv(99, 0) = EPROTO [30c]
+  u.queue = 3 bytes about 10.7.0.8:5 flags 2000 [304]
+    0 11 47000000020c09000000000000000000020000000a0700080000000000000000
+  u.error = 0 [304]
+  u.send(b'again', 0, 10.7.0.8:5) = 5 [304]
+  u.close()
+# UDP, IP_RECVERR 1 connected 0 4 0
+  u.send(b'abc', 0, 10.7.0.8:5) = 3 [304]
+  u [304]
+  u.recv(99, 0) = EAGAIN [304]
+  u.queue = 11 [304]
+  u.error = 0 [304]
+  u.send(b'again', 0, 10.7.0.8:5) = 5 [304]
+  u.close()
+# UDP, IP_RECVERR 1 connected 0 5 1
+  u.send(b'abc', 0, 10.7.0.8:5) = 3 [304]
+  u [304]
+  u.recv(99, 0) = EAGAIN [304]
+  u.queue = 11 [304]
+  u.error = 0 [304]
+  u.send(b'again', 0, 10.7.0.8:5) = 5 [304]
+  u.close()
+# UDP, IP_RECVERR 1 connected 1 3 0
+  u.connect(10.7.0.8:5) = 0 [304]
+  u.send(b'abc', 0) = 3 [304]
+  u [30c]
+  u.recv(99, 0) = ENETUNREACH [30c]
+  u.queue = 3 bytes about 10.7.0.8:5 flags 2000 [304]
+    0 11 65000000020300000000000000000000020000000a0700080000000000000000
+  u.error = 0 [304]
+  u.send(b'again', 0) = 5 [304]
+  u.close()
+# UDP, IP_RECVERR 1 connected 1 3 1
+  u.connect(10.7.0.8:5) = 0 [304]
+  u.send(b'abc', 0) = 3 [304]
+  u [30c]
+  u.recv(99, 0) = EHOSTUNREACH [30c]
+  u.queue = 3 bytes about 10.7.0.8:5 flags 2000 [304]
+    0 11 71000000020301000000000000000000020000000a0700080000000000000000
+  u.error = 0 [304]
+  u.send(b'again', 0) = 5 [304]
+  u.close()
+# UDP, IP_RECVERR 1 connected 1 3 2
+  u.connect(10.7.0.8:5) = 0 [304]
+  u.send(b'abc', 0) = 3 [304]
+  u [30c]
+  u.recv(99, 0) = ENOPROTOOPT [30c]
+  u.queue = 3 bytes about 10.7.0.8:5 flags 2000 [304]
+    0 11 5c000000020302000000000000000000020000000a0700080000000000000000
+  u.error = 0 [304]
+  u.send(b'again', 0) = 5 [304]
+  u.close()
+# UDP, IP_RECVERR 1 connected 1 3 3
+  u.connect(10.7.0.8:5) = 0 [304]
+  u.send(b'abc', 0) = 3 [304]
+  u [30c]
+  u.recv(99, 0) = ECONNREFUSED [30c]
+  u.queue = 3 bytes about 10.7.0.8:5 flags 2000 [304]
+    0 11 6f000000020303000000000000000000020000000a0700080000000000000000
+  u.error = 0 [304]
+  u.send(b'again', 0) = 5 [304]
+  u.close()
+# UDP, IP_RECVERR 1 connected 1 3 4
+  u.connect(10.7.0.8:5) = 0 [304]
+  u.send(b'abc', 0) = 3 [304]
+  u [30c]
+  u.recv(99, 0) = EMSGSIZE [30c]
+  u.queue = 3 bytes about 10.7.0.8:5 flags 2000 [304]
+    0 11 5a000000020304008403000000000000020000000a0700080000000000000000
+  u.error = 0 [304]
+  u.send(b'again', 0) = 5 [304]
+  u.close()
+# UDP, IP_RECVERR 1 connected 1 3 5
+  u.connect(10.7.0.8:5) = 0 [304]
+  u.send(b'abc', 0) = 3 [304]
+  u [30c]
+  u.recv(99, 0) = ENOTSUP [30c]
+  u.queue = 3 bytes about 10.7.0.8:5 flags 2000 [304]
+    0 11 5f000000020305000000000000000000020000000a0700080000000000000000
+  u.error = 0 [304]
+  u.send(b'again', 0) = 5 [304]
+  u.close()
+# UDP, IP_RECVERR 1 connected 1 3 6
+  u.connect(10.7.0.8:5) = 0 [304]
+  u.send(b'abc', 0) = 3 [304]
+  u [30c]
+  u.recv(99, 0) = ENETUNREACH [30c]
+  u.queue = 3 bytes about 10.7.0.8:5 flags 2000 [304]
+    0 11 65000000020306000000000000000000020000000a0700080000000000000000
+  u.error = 0 [304]
+  u.send(b'again', 0) = 5 [304]
+  u.close()
+# UDP, IP_RECVERR 1 connected 1 3 7
+  u.connect(10.7.0.8:5) = 0 [304]
+  u.send(b'abc', 0) = 3 [304]
+  u [30c]
+  u.recv(99, 0) = EHOSTDOWN [30c]
+  u.queue = 3 bytes about 10.7.0.8:5 flags 2000 [304]
+    0 11 70000000020307000000000000000000020000000a0700080000000000000000
+  u.error = 0 [304]
+  u.send(b'again', 0) = 5 [304]
+  u.close()
+# UDP, IP_RECVERR 1 connected 1 3 8
+  u.connect(10.7.0.8:5) = 0 [304]
+  u.send(b'abc', 0) = 3 [304]
+  u [30c]
+  u.recv(99, 0) = ENONET [30c]
+  u.queue = 3 bytes about 10.7.0.8:5 flags 2000 [304]
+    0 11 40000000020308000000000000000000020000000a0700080000000000000000
+  u.error = 0 [304]
+  u.send(b'again', 0) = 5 [304]
+  u.close()
+# UDP, IP_RECVERR 1 connected 1 3 9
+  u.connect(10.7.0.8:5) = 0 [304]
+  u.send(b'abc', 0) = 3 [304]
+  u [30c]
+  u.recv(99, 0) = ENETUNREACH [30c]
+  u.queue = 3 bytes about 10.7.0.8:5 flags 2000 [304]
+    0 11 65000000020309000000000000000000020000000a0700080000000000000000
+  u.error = 0 [304]
+  u.send(b'again', 0) = 5 [304]
+  u.close()
+# UDP, IP_RECVERR 1 connected 1 3 10
+  u.connect(10.7.0.8:5) = 0 [304]
+  u.send(b'abc', 0) = 3 [304]
+  u [30c]
+  u.recv(99, 0) = EHOSTUNREACH [30c]
+  u.queue = 3 bytes about 10.7.0.8:5 flags 2000 [304]
+    0 11 7100000002030a000000000000000000020000000a0700080000000000000000
+  u.error = 0 [304]
+  u.send(b'again', 0) = 5 [304]
+  u.close()
+# UDP, IP_RECVERR 1 connected 1 3 11
+  u.connect(10.7.0.8:5) = 0 [304]
+  u.send(b'abc', 0) = 3 [304]
+  u [30c]
+  u.recv(99, 0) = ENETUNREACH [30c]
+  u.queue = 3 bytes about 10.7.0.8:5 flags 2000 [304]
+    0 11 6500000002030b000000000000000000020000000a0700080000000000000000
+  u.error = 0 [304]
+  u.send(b'again', 0) = 5 [304]
+  u.close()
+# UDP, IP_RECVERR 1 connected 1 3 12
+  u.connect(10.7.0.8:5) = 0 [304]
+  u.send(b'abc', 0) = 3 [304]
+  u [30c]
+  u.recv(99, 0) = EHOSTUNREACH [30c]
+  u.queue = 3 bytes about 10.7.0.8:5 flags 2000 [304]
+    0 11 7100000002030c000000000000000000020000000a0700080000000000000000
+  u.error = 0 [304]
+  u.send(b'again', 0) = 5 [304]
+  u.close()
+# UDP, IP_RECVERR 1 connected 1 3 13
+  u.connect(10.7.0.8:5) = 0 [304]
+  u.send(b'abc', 0) = 3 [304]
+  u [30c]
+  u.recv(99, 0) = EHOSTUNREACH [30c]
+  u.queue = 3 bytes about 10.7.0.8:5 flags 2000 [304]
+    0 11 7100000002030d000000000000000000020000000a0700080000000000000000
+  u.error = 0 [304]
+  u.send(b'again', 0) = 5 [304]
+  u.close()
+# UDP, IP_RECVERR 1 connected 1 3 14
+  u.connect(10.7.0.8:5) = 0 [304]
+  u.send(b'abc', 0) = 3 [304]
+  u [30c]
+  u.recv(99, 0) = EHOSTUNREACH [30c]
+  u.queue = 3 bytes about 10.7.0.8:5 flags 2000 [304]
+    0 11 7100000002030e000000000000000000020000000a0700080000000000000000
+  u.error = 0 [304]
+  u.send(b'again', 0) = 5 [304]
+  u.close()
+# UDP, IP_RECVERR 1 connected 1 3 15
+  u.connect(10.7.0.8:5) = 0 [304]
+  u.send(b'abc', 0) = 3 [304]
+  u [30c]
+  u.recv(99, 0) = EHOSTUNREACH [30c]
+  u.queue = 3 bytes about 10.7.0.8:5 flags 2000 [304]
+    0 11 7100000002030f000000000000000000020000000a0700080000000000000000
+  u.error = 0 [304]
+  u.send(b'again', 0) = 5 [304]
+  u.close()
+# UDP, IP_RECVERR 1 connected 1 3 16
+  u.connect(10.7.0.8:5) = 0 [304]
+  u.send(b'abc', 0) = 3 [304]
+  u [304]
+  u.recv(99, 0) = EAGAIN [304]
+  u.queue = 11 [304]
+  u.error = 0 [304]
+  u.send(b'again', 0) = 5 [304]
+  u.close()
+# UDP, IP_RECVERR 1 connected 1 11 0
+  u.connect(10.7.0.8:5) = 0 [304]
+  u.send(b'abc', 0) = 3 [304]
+  u [30c]
+  u.recv(99, 0) = EHOSTUNREACH [30c]
+  u.queue = 3 bytes about 10.7.0.8:5 flags 2000 [304]
+    0 11 71000000020b00000000000000000000020000000a0700080000000000000000
+  u.error = 0 [304]
+  u.send(b'again', 0) = 5 [304]
+  u.close()
+# UDP, IP_RECVERR 1 connected 1 11 1
+  u.connect(10.7.0.8:5) = 0 [304]
+  u.send(b'abc', 0) = 3 [304]
+  u [304]
+  u.recv(99, 0) = EAGAIN [304]
+  u.queue = 11 [304]
+  u.error = 0 [304]
+  u.send(b'again', 0) = 5 [304]
+  u.close()
+# UDP, IP_RECVERR 1 connected 1 11 2
+  u.connect(10.7.0.8:5) = 0 [304]
+  u.send(b'abc', 0) = 3 [304]
+  u [30c]
+  u.recv(99, 0) = EHOSTUNREACH [30c]
+  u.queue = 3 bytes about 10.7.0.8:5 flags 2000 [304]
+    0 11 71000000020b02000000000000000000020000000a0700080000000000000000
+  u.error = 0 [304]
+  u.send(b'again', 0) = 5 [304]
+  u.close()
+# UDP, IP_RECVERR 1 connected 1 12 0
+  u.connect(10.7.0.8:5) = 0 [304]
+  u.send(b'abc', 0) = 3 [304]
+  u [30c]
+  u.recv(99, 0) = EPROTO [30c]
+  u.queue = 3 bytes about 10.7.0.8:5 flags 2000 [304]
+    0 11 47000000020c00000000000000000000020000000a0700080000000000000000
+  u.error = 0 [304]
+  u.send(b'again', 0) = 5 [304]
+  u.close()
+# UDP, IP_RECVERR 1 connected 1 12 1
+  u.connect(10.7.0.8:5) = 0 [304]
+  u.send(b'abc', 0) = 3 [304]
+  u [30c]
+  u.recv(99, 0) = EPROTO [30c]
+  u.queue = 3 bytes about 10.7.0.8:5 flags 2000 [304]
+    0 11 47000000020c01000000000000000000020000000a0700080000000000000000
+  u.error = 0 [304]
+  u.send(b'again', 0) = 5 [304]
+  u.close()
+# UDP, IP_RECVERR 1 connected 1 12 9
+  u.connect(10.7.0.8:5) = 0 [304]
+  u.send(b'abc', 0) = 3 [304]
+  u [30c]
+  u.recv(99, 0) = EPROTO [30c]
+  u.queue = 3 bytes about 10.7.0.8:5 flags 2000 [304]
+    0 11 47000000020c09000000000000000000020000000a0700080000000000000000
+  u.error = 0 [304]
+  u.send(b'again', 0) = 5 [304]
+  u.close()
+# UDP, IP_RECVERR 1 connected 1 4 0
+  u.connect(10.7.0.8:5) = 0 [304]
+  u.send(b'abc', 0) = 3 [304]
+  u [304]
+  u.recv(99, 0) = EAGAIN [304]
+  u.queue = 11 [304]
+  u.error = 0 [304]
+  u.send(b'again', 0) = 5 [304]
+  u.close()
+# UDP, IP_RECVERR 1 connected 1 5 1
+  u.connect(10.7.0.8:5) = 0 [304]
+  u.send(b'abc', 0) = 3 [304]
+  u [304]
+  u.recv(99, 0) = EAGAIN [304]
+  u.queue = 11 [304]
+  u.error = 0 [304]
+  u.send(b'again', 0) = 5 [304]
+  u.close()

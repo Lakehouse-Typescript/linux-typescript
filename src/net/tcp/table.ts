@@ -345,11 +345,14 @@ export class TcpTable {
       return;
     }
     if (c.handshaking) {
-      if (c.state === SYN_SENT) c.fail(n.errno);
-      else c.softError = n.errno;
+      if (c.state === SYN_SENT) {
+        // This one is reported in detail, even without IP_RECVERR.
+        c.sock.reportNotice(n, q.transport, c.remotePort);
+        c.fail(n.errno);
+      } else c.softError = n.errno;
       return;
     }
-    if (n.fatal && c.sock.wantsErrors && c.listener === null) c.sock.setError(n.errno);
+    if (c.sock.wantsErrors && c.listener === null) c.sock.setError(n.errno);
     else c.softError = n.errno;
   }
 

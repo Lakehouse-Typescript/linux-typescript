@@ -361,7 +361,7 @@ export abstract class InetSocket extends Socket {
 
   /** An ICMP error about a packet of this socket. `connected`: it has only one peer, so a plain error number says enough. */
   icmpError(n: IcmpNotice, payloadAt: number, port: number, connected: boolean): void {
-    let { fatal, errno } = n;
+    let { fatal } = n;
     const mtuNews = n.errno === 90;
     if (mtuNews) {
       const mode = typeof n.quoted.dst === 'number' ? this.pmtuMode : this.pmtuMode6;
@@ -369,18 +369,16 @@ export abstract class InetSocket extends Socket {
       if (mode === C.PMTUDISC_DONT) return;
       fatal = true;
     }
-    if (this.wantsErrors) {
-      this.queueError({
-        errno, origin: n.origin, type: n.type, code: n.code, info: n.info, data: 0, stamp: n.quoted.stamp,
-        name: this.endpoint(n.quoted.dst, port, n.dev.index), offender: this.endpoint(n.from, 0, n.dev.index),
-        payload: n.quoted.buf.slice(Math.min(payloadAt, n.quoted.end), n.quoted.end),
-      });
-      return;
-    }
+    if (this.wantsErrors) return this.reportNotice(n, payloadAt, port);
     if (!fatal || !connected) return;
-    if (mtuNews && !this.wantsErrors) return;
-    errno = n.errno;
-    this.setError(errno);
+    this.setError(n.errno);
+  }
+  reportNotice(n: IcmpNotice, payloadAt: number, port: number): void {
+    this.queueError({
+      errno: n.errno, origin: n.origin, type: n.type, code: n.code, info: n.info, data: 0, stamp: n.quoted.stamp,
+      name: this.endpoint(n.quoted.dst, port, n.dev.index), offender: this.endpoint(n.from, 0, n.dev.index),
+      payload: n.quoted.buf.slice(Math.min(payloadAt, n.quoted.end), n.quoted.end),
+    });
   }
   /** We noticed ourselves that a packet cannot be sent. */
   localError(errno: number, path: Path, port: number, info: number, payload: Uint8Array): void {

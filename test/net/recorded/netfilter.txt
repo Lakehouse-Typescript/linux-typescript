@@ -1,0 +1,323 @@
+  web.bind(0.0.0.0:80) = 0 [114]
+  web.listen(5) = 0 [0]
+  echo.bind(0.0.0.0:53) = 0 [304]
+  local.bind(0.0.0.0:8080) = 0 [114]
+  local.listen(5) = 0 [0]
+# no tables
+  c.ask(10.2.0.2:80) = 0
+  s from 10.1.0.2
+  b'HELLO'
+  []
+  c.close()
+  s.close()
+# refusals
+  unknown: ENOENT ENOENT ENOENT ENOENT
+  table: 0
+  table twice: 0 EEXIST
+  chain types: 0 ENOTSUP ENOTSUP ENOENT ENOTSUP
+  policies: 0 ENOTSUP EINVAL
+  nothing of a failed batch stays: 0 ENOENT
+  []
+  jumps: 0 0 0 ENOENT
+  a circle: 0 0 0 0 0 EMLINK
+  registers: 0 ENODATA EINVAL ENOENT ENOTSUP ERANGE
+  nat outside its place: 0 ENOTSUP ENOTSUP
+  in use: 0 0 0 EBUSY
+  delete: 0
+# who is to blame when a table makes no sense
+  all that follow: 0 0 ENOTSUP 0 0 ENOTSUP ENOTSUP ENOTSUP
+  delete: ENOENT
+  own errors first: 0 0 ENOTSUP ENOENT ENOTSUP
+  delete: ENOENT
+  two chains: 0 0 0 ENOTSUP ENOTSUP
+  delete: ENOENT
+  unused chain: 0 0 0 0 ENOTSUP
+  delete: ENOENT
+  used chain: 0 0 0 0 0 ENOTSUP ENOTSUP
+  delete: ENOENT
+  through a map: 0 0 0 0 0 0 ENOTSUP ENOTSUP
+  delete: ENOENT
+  circle through a map: 0 0 0 0 0 0 EMLINK EMLINK
+  delete: ENOENT
+  circle nobody enters: 0 0 0 0
+  delete: 0
+# a firewall that keeps state
+  rules: 0 0 0 0 0 0 0 0 0 0 0 0
+  c.ask(10.2.0.2:80) = 0
+  s from 10.1.0.2
+  b'HELLO'
+  c81.ask(10.2.0.2:81) = ECONNREFUSED
+  c81.close()
+  c82.ask(10.2.0.2:82) = EHOSTUNREACH
+  c82.close()
+  c83.ask(10.2.0.2:83) = timeout
+  c83.close()
+  u.ask(10.2.0.2:53) = 0
+  echo.recv(99, 0) = (5, b'hello') [304]
+  u.close()
+  u.ask(10.2.0.2:54) = 0
+  u.error = ECONNREFUSED [304]
+  u.close()
+  ping 10.2.0.2 nothing
+  back.ask(10.1.0.2:80) = timeout
+  back.close()
+  chain forward
+    3 ct 1:00000001 2:00000000, bitwise 1:00000001 2:00000001 3:00000004 6:00000000 4:0800010006000000 5:0800010000000000, cmp 1:00000001 2:00000001 3:0800010000000000, counter 6 330, immediate 1:00000000 2:0c0002000800010000000001
+    4 ct 1:00000001 2:00000000, bitwise 1:00000001 2:00000001 3:00000004 6:00000000 4:0800010001000000 5:0800010000000000, cmp 1:00000001 2:00000001 3:0800010000000000, counter 0 0, immediate 1:00000000 2:0c0002000800010000000000
+    5 meta 2:00000006 1:00000001, cmp 1:00000001 2:00000000 3:14000100696e3000000000000000000000000000, meta 2:00000010 1:00000001, cmp 1:00000001 2:00000000 3:0500010006000000, counter 4 240, immediate 1:00000000 2:1400020008000100fffffffd0800020077656200
+    6 meta 2:00000010 1:00000001, cmp 1:00000001 2:00000000 3:0500010011000000, payload 1:00000001 2:00000002 3:00000002 4:00000002, cmp 1:00000001 2:00000000 3:0600010000350000, counter 1 33, immediate 1:00000000 2:0c0002000800010000000001
+    7 meta 2:00000010 1:00000001, cmp 1:00000001 2:00000000 3:0500010011000000, counter 1 33, reject 1:00000000 2:03
+  chain web
+    8 payload 1:00000001 2:00000002 3:00000002 4:00000002, cmp 1:00000001 2:00000000 3:0600010000500000, counter 1 60, immediate 1:00000000 2:0c0002000800010000000001
+    9 payload 1:00000001 2:00000002 3:00000002 4:00000002, cmp 1:00000001 2:00000000 3:0600010000510000, counter 1 60, reject 1:00000001
+    10 payload 1:00000001 2:00000002 3:00000002 4:00000002, cmp 1:00000001 2:00000000 3:0600010000520000, counter 1 60, reject 1:00000000 2:0d
+    11 counter 1 60, immediate 1:00000000 2:0c00020008000100fffffffb
+  17 10.1.0.2>10.2.0.2 any 53 | 17 10.2.0.2>10.1.0.2 53 any | status 8 state - mark 00000000
+  6 10.1.0.2>10.2.0.2 any 80 | 6 10.2.0.2>10.1.0.2 80 any | status e state 3 mark 00000000
+  c.close()
+  s.close()
+# what nobody knows is invalid
+  c.ask(10.2.0.2:80) = 0
+  s from 10.1.0.2
+  s.send(b'late', 0) = 4 [104]
+  c.recv(99, 0) = (5, b'HELLO') [104]
+  none
+  chain forward
+    3 ct 1:00000001 2:00000000, bitwise 1:00000001 2:00000001 3:00000004 6:00000000 4:0800010006000000 5:0800010000000000, cmp 1:00000001 2:00000001 3:0800010000000000, counter 15 816, immediate 1:00000000 2:0c0002000800010000000001
+    4 ct 1:00000001 2:00000000, bitwise 1:00000001 2:00000001 3:00000004 6:00000000 4:0800010001000000 5:0800010000000000, cmp 1:00000001 2:00000001 3:0800010000000000, counter 0 0, immediate 1:00000000 2:0c0002000800010000000000
+    5 meta 2:00000006 1:00000001, cmp 1:00000001 2:00000000 3:14000100696e3000000000000000000000000000, meta 2:00000010 1:00000001, cmp 1:00000001 2:00000000 3:0500010006000000, counter 5 300, immediate 1:00000000 2:1400020008000100fffffffd0800020077656200
+    6 meta 2:00000010 1:00000001, cmp 1:00000001 2:00000000 3:0500010011000000, payload 1:00000001 2:00000002 3:00000002 4:00000002, cmp 1:00000001 2:00000000 3:0600010000350000, counter 1 33, immediate 1:00000000 2:0c0002000800010000000001
+    7 meta 2:00000010 1:00000001, cmp 1:00000001 2:00000000 3:0500010011000000, counter 1 33, reject 1:00000000 2:03
+  chain web
+    8 payload 1:00000001 2:00000002 3:00000002 4:00000002, cmp 1:00000001 2:00000000 3:0600010000500000, counter 2 120, immediate 1:00000000 2:0c0002000800010000000001
+    9 payload 1:00000001 2:00000002 3:00000002 4:00000002, cmp 1:00000001 2:00000000 3:0600010000510000, counter 1 60, reject 1:00000001
+    10 payload 1:00000001 2:00000002 3:00000002 4:00000002, cmp 1:00000001 2:00000000 3:0600010000520000, counter 1 60, reject 1:00000000 2:0d
+    11 counter 1 60, immediate 1:00000000 2:0c00020008000100fffffffb
+  c.close()
+  s.close()
+  delete: 0
+# a published port and masquerading
+  rules: 0 0 0 0 0 0 0 0 0
+  c.ask(10.1.0.1:8000) = 0
+  s from 10.2.0.1
+  b'HELLO'
+  c.names = 10.1.0.2:any 10.1.0.1:8000 [104]
+  6 10.1.0.2>10.1.0.1 any 8000 | 6 10.2.0.2>10.2.0.1 80 any | status 1be state 3 mark 00000000
+  c.close()
+  s.close()
+  r.ask(10.1.0.1:8000) = 0
+  s from 10.1.0.1
+  r.close()
+  s.close()
+  c.ask(10.1.0.1:8001) = 0
+  s from 10.1.0.2
+  b'HELLO'
+  s.names = 10.1.0.1:8080 10.1.0.2:any [104]
+  c.close()
+  s.close()
+  u.ask(10.1.0.1:5353) = 0
+  b'hello' 10.2.0.1
+  b'answer'
+  u.close()
+  ping 10.2.0.2 answered by 10.2.0.2 0000
+  c.ask(10.1.0.1:9) = ECONNREFUSED
+  chain pre
+    4 meta 2:00000010 1:00000001, cmp 1:00000001 2:00000000 3:0500010006000000, payload 1:00000001 2:00000002 3:00000002 4:00000002, cmp 1:00000001 2:00000000 3:060001001f400000, counter 1 60, immediate 1:00000001 2:080001000a020002, immediate 1:00000002 2:0600010000500000, nat 1:00000001 2:00000002 3:00000001 4:00000001 5:00000002 6:00000002 7:00000003
+    5 meta 2:00000010 1:00000001, cmp 1:00000001 2:00000000 3:0500010006000000, payload 1:00000001 2:00000002 3:00000002 4:00000002, cmp 1:00000001 2:00000000 3:060001001f410000, counter 1 60, immediate 1:00000001 2:060001001f900000, redir 1:00000001 2:00000001 3:00000002
+    6 meta 2:00000010 1:00000001, cmp 1:00000001 2:00000000 3:0500010011000000, payload 1:00000001 2:00000002 3:00000002 4:00000002, cmp 1:00000001 2:00000000 3:0600010014e90000, counter 1 33, immediate 1:00000001 2:080001000a020002, immediate 1:00000002 2:0600010000350000, nat 1:00000001 2:00000002 3:00000001 4:00000001 5:00000002 6:00000002 7:00000003
+  chain out
+    7 meta 2:00000010 1:00000001, cmp 1:00000001 2:00000000 3:0500010006000000, payload 1:00000001 2:00000002 3:00000002 4:00000002, cmp 1:00000001 2:00000000 3:060001001f400000, counter 1 60, immediate 1:00000001 2:080001000a020002, immediate 1:00000002 2:0600010000500000, nat 1:00000001 2:00000002 3:00000001 4:00000001 5:00000002 6:00000002 7:00000003
+  chain post
+    8 payload 1:00000001 2:00000001 3:0000000c 4:00000004, cmp 1:00000001 2:00000000 3:080001000a010002, meta 2:00000007 1:00000001, cmp 1:00000001 2:00000000 3:140001006f757430000000000000000000000000, counter 3 121, masq
+# errors come back through the translation
+  u.ask(10.2.0.2:99) = 0
+  u.error = ECONNREFUSED [304]
+  u.close()
+  delete: 0
+# two clients with the same port share one address
+  rules: 0 0 0
+  c.bind(0.0.0.0:7000) = 0 [304]
+  c.connect(10.2.0.2:53) = 0 [304]
+  c.send(b'from c', 0) = 6 [304]
+  b'from c' 10.2.0.1 same
+  r.bind(0.0.0.0:7000) = 0 [304]
+  r.connect(10.2.0.2:53) = 0 [304]
+  r.send(b'from r', 0) = 6 [304]
+  b'from r' 10.2.0.1 other
+  b'to c'
+  c.close()
+  b'to r'
+  r.close()
+  delete: 0
+# sets and maps
+  table: 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+  refused: ENOENT EINVAL ENOENT EINVAL EBUSY EBUSY
+  overlap: EEXIST
+  c.ask(10.2.0.2:80) = 0
+  c.close()
+  c.ask(10.2.0.2:81) = ECONNREFUSED
+  c.close()
+  c.ask(10.2.0.2:82) = timeout
+  c.close()
+  c.ask(10.2.0.2:83) = ECONNREFUSED
+  c.close()
+  chain forward
+    6 payload 1:00000001 2:00000001 3:00000010 4:00000004, lookup 1:6e65747300 2:00000001 5:00000000, counter 6 344
+    7 payload 1:00000001 2:00000001 3:00000010 4:00000004, lookup 1:6e65747300 2:00000001 5:00000001, counter 3 140
+    8 meta 2:00000010 1:00000001, cmp 1:00000001 2:00000000 3:0500010006000000, payload 1:00000001 2:00000002 3:00000002 4:00000002, lookup 1:706f72747300 2:00000001 5:00000000, counter 4 224
+    9 meta 2:00000010 1:00000001, cmp 1:00000001 2:00000000 3:0500010006000000, payload 1:00000001 2:00000002 3:00000002 4:00000002, lookup 1:7761797300 2:00000001 3:00000000 5:00000000, counter 0 0
+  chain known
+    10 counter 3 164
+  ports
+    1:0600010000500000
+    1:0600010000510000
+  ports
+  nets
+    1:080001000a020000
+    1:080001000a020100 3:00000001
+    1:080001000a090000
+    1:080001000a0a0000 3:00000001
+  nets
+  ways
+    1:0600010000500000 2:1800020008000100fffffffd0a0002006b6e6f776e000000
+    1:0600010000520000 2:0c0002000800010000000000
+  ways
+  delete: 0
+# ranges that touch and overlap
+  table: 0 0
+  10s 20e: 0
+  10s 20e: 0
+  delete: 0
+  table: 0 0
+  10s 20e: 0
+  10s 15e: EEXIST
+  delete: 0
+  table: 0 0
+  10s 20e: 0
+  15s 20e: EEXIST
+  delete: 0
+  table: 0 0
+  10s 20e: 0
+  12s 15e: EEXIST
+  delete: 0
+  table: 0 0
+  10s 20e: 0
+  5s 25e: EEXIST
+  delete: 0
+  table: 0 0
+  10s 20e: 0
+  5s 15e: EEXIST
+  delete: 0
+  table: 0 0
+  10s 20e: 0
+  15s 25e: EEXIST
+  delete: 0
+  table: 0 0
+  10s 20e: 0
+  5s 10e: 0
+  delete: 0
+  table: 0 0
+  10s 20e: 0
+  20s 25e: 0
+  delete: 0
+  table: 0 0
+  10s 20e: 0
+  5s 20e: 0
+  delete: 0
+  table: 0 0
+  10s 20e 20s 30e: 0
+  10s 30e: EEXIST
+  delete: 0
+  table: 0 0
+  10s 20e 30s 40e: 0
+  20s 30e: 0
+  delete: 0
+  table: 0 0
+  20s: 0
+  10s: 0
+  30s: EEXIST
+  delete: 0
+  table: 0 0
+  20e: 0
+  10e: EEXIST
+  delete: 0
+  table: 0 0
+  20e: 0
+  10s: 0
+  20s: 0
+  delete: 0
+  table: 0 0
+  10s 10e: 0
+  20s: EEXIST
+  delete: 0
+  table: 0 0 0
+  add 10 10 20 20: 0
+  delete: 0
+  table: 0 0 0
+  delete 10 10 20 20: 0
+  delete: 0
+  table: 0 0 0
+  add 15 15 25 25: EEXIST
+  delete: 0
+  table: 0 0 0
+  delete 15 15 25 25: 0
+  delete: 0
+  table: 0 0 0
+  add 12 12 15 15: EEXIST
+  delete: 0
+  table: 0 0 0
+  delete 12 12 15 15: 0
+  delete: 0
+  table: 0 0 0
+  add 5 5 30 30: 0
+  delete: 0
+  table: 0 0 0
+  delete 5 5 30 30: ENOENT
+  delete: 0
+  table: 0 0 0
+  add 21 10 22 20: 0
+  delete: 0
+  table: 0 0 0
+  delete 21 10 22 20: ENOENT
+  delete: 0
+  table: 0 0 0
+  add 5 5 9 9: 0
+  delete: 0
+  table: 0 0 0
+  delete 5 5 9 9: ENOENT
+  delete: 0
+  table: 0 0 0
+  add 15 15: EEXIST
+  delete: 0
+  table: 0 0 0
+  delete 15 15: 0
+  delete: 0
+  table: 0 0 0
+  add 9 9: 0
+  delete: 0
+  table: 0 0 0
+  delete 9 9: ENOENT
+  delete: 0
+  table: 0 0 0
+  add 30 30 20 40: EINVAL
+  delete: 0
+  table: 0 0 0
+  delete 30 30 20 40: ENOENT
+  delete: 0
+# marks choose a route
+  rules: 0 0 0
+  u.ask(10.2.0.2:53) = 0
+  echo.recv(99, 0) = EAGAIN [304]
+  u.close()
+  chain pre
+    2 meta 2:00000010 1:00000001, cmp 1:00000001 2:00000000 3:0500010011000000, payload 1:00000001 2:00000002 3:00000002 4:00000002, cmp 1:00000001 2:00000000 3:0600010000350000, immediate 1:00000001 2:0800010005000000, meta 2:00000003 3:00000001, counter 1 33
+  delete: 0
+  u.ask(10.2.0.2:53) = 0
+  echo.recv(99, 0) = (5, b'hello') [304]
+  u.close()
+# a limit
+  rules: 0 0 0 0
+  chain in
+    2 meta 2:00000010 1:00000001, cmp 1:00000001 2:00000000 3:0500010011000000, payload 1:00000001 2:00000002 3:00000002 4:00000002, cmp 1:00000001 2:00000000 3:06000100270f0000, limit 1:0000000000000001 2:0000000000000e10 3:00000003 4:00000000 5:00000000, counter 3 87
+    3 meta 2:00000010 1:00000001, cmp 1:00000001 2:00000000 3:0500010011000000, payload 1:00000001 2:00000002 3:00000002 4:00000002, cmp 1:00000001 2:00000000 3:06000100270f0000, counter 6 174, immediate 1:00000000 2:0c0002000800010000000000
+  delete: 0

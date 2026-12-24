@@ -68,7 +68,7 @@ export class PacketFilter implements Netfilter {
   private deviceSteps = new Map<string, Step[]>();
   seesBridge = false;
   seesDevices = false;
-  private handles = 0;
+  handles = 0;
 
   constructor(ns: NetNamespace) {
     this.ns = ns;

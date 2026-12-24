@@ -312,7 +312,7 @@ export function getSocketOption(task: TaskContext, s: Socket, name: number, leng
     case C.SO_TYPE: return s.type;
     case C.SO_PROTOCOL: return s.protocol;
     case C.SO_DOMAIN: return s.family;
-    case C.SO_ERROR: return s.takeError();
+    case C.SO_ERROR: return s.askError();
     case C.SO_DONTROUTE: return flag(s.dontRoute);
     case C.SO_BROADCAST: return flag(s.broadcast);
     case C.SO_SNDBUF: return s.sendBuffer;

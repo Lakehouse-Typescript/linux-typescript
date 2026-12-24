@@ -215,17 +215,22 @@ export class Transaction {
   private readonly undo: (() => void)[] = [];
   private readonly names: BatchNames = { sets: new Map(), chains: new Map() };
   private readonly rules = new Map<number, Rule>();
-  /** Which message brought a rule or set in, to blame the right one. */
-  private readonly culprits = new Map<object, number>();
-  private index = 0;
+  private readonly handles: [{ handles: number }, number][];
+  /** Look at the whole table after every step that could spoil it. */
+  private readonly careful: boolean;
 
-  constructor(filter: PacketFilter) {
+  constructor(filter: PacketFilter, careful: boolean) {
     this.filter = filter;
+    this.careful = careful;
+    this.handles = [filter, ...filter.tables].map((x) => [x, x.handles]);
   }
 
-  /** Do what one message asks for. `index` tells the messages apart. */
-  apply(step: Step, index: number): void {
-    this.index = index;
+  /** Do what one message asks for. */
+  apply(step: Step): void {
+    this.act(step);
+    if (this.careful && (step.type === NEWRULE || step.type === NEWSETELEM)) this.check([this.table(step)]);
+  }
+  private act(step: Step): void {
     const { type } = step;
     switch (type) {
       case NEWTABLE: return this.newTable(step);
@@ -248,36 +253,35 @@ export class Transaction {
         // The table has to be there, though.
         if (same !== DELTABLE) this.table(step);
         try {
-          this.apply({ ...step, type: same }, index);
+          this.act({ ...step, type: same });
         } catch (e) {
           if ((e as { errno?: number }).errno !== ENOENT) throw e;
         }
       }
     }
   }
-  /** Take everything back. */
-  abort(): void {
+  /** Take everything back. Numbers that were given out are lost, unless the same will be tried `again`. */
+  abort(again = false): void {
     for (const u of this.undo.reverse()) u();
     this.undo.length = 0;
+    if (again) for (const [x, n] of this.handles) x.handles = n;
     this.filter.rebuild();
   }
-  /** Look at all chains as a whole. Returns which message is to blame for an error. */
-  check(): { index: number; error: Refusal } | null {
-    for (const t of this.filter.tables) {
+  /** Look at all chains as a whole. */
+  check(tables: Iterable<Table> = this.filter.tables): void {
+    for (const t of tables) {
       for (const c of t.chains.values()) {
         if (!c.base) continue;
-        const path: object[] = [];
         try {
-          checkFrom(c, path);
+          checkFrom(c);
         } catch (e) {
-          const guilty = path.map((x) => this.culprits.get(x) ?? -1).reduce((a, b) => Math.max(a, b), this.culprits.get(c) ?? -1);
+          // Only a stack of chains without end has no number of its own.
           const errno = (e as { errno?: number }).errno;
           if (errno === undefined) throw e;
-          return { index: guilty, error: new Refusal(errno === 0 ? EMLINK : errno) };
+          throw new Refusal(errno === 0 ? EMLINK : errno);
         }
       }
     }
-    return null;
   }
 
   private change(redo: () => void, undo: () => void): void {
@@ -376,7 +380,6 @@ export class Transaction {
     c.flags = wanted;
     c.userdata = userdata(a.get(12));
     if (a.has(11)) this.names.chains.set(a.get(11)!.be32, c);
-    this.culprits.set(c, this.index);
     this.change(() => t.chains.set(n, c), () => t.chains.delete(n));
     this.tell(step, describeChain(this.filter, c));
   }
@@ -486,7 +489,6 @@ export class Transaction {
     }
     // What takes the place of a rule also takes its number.
     const rule = new Rule(c, replaced?.handle ?? t.nextHandle(), exprs, data);
-    this.culprits.set(rule, this.index);
     if (a.has(9)) this.rules.set(a.get(9)!.be32, rule);
     let at: number;
     if (replaced) {
@@ -616,7 +618,6 @@ export class Transaction {
     const t = this.table(step);
     const s = this.set(step, t, a.get(2), undefined, a.get(4));
     if (s.uses > 0 && s.shape.flags & SET_ANONYMOUS) fail(EBUSY);
-    this.culprits.set(s, this.index);
     const b = new Builder(this.filter, t, this.names, true);
     for (const x of a.need(3).nested.list) {
       const e = blaming(x, () => this.readElement(s, x.nested, b));
@@ -673,7 +674,7 @@ export class Transaction {
     else {
       for (const x of a.get(3)!.nested.list) {
         const e = x.nested;
-        blaming(x, () => drop(s.get(e.has(1) ? this.readKey(s, e.get(1)!) : '', e.has(10) ? this.readKey(s, e.get(10)!) : null, e.get(3)?.be32 ?? 0) ?? fail(ENOENT)));
+        blaming(x, () => drop(s.get(e.has(1) ? this.readKey(s, e.get(1)!) : '', e.get(3)?.be32 ?? 0) ?? fail(ENOENT)));
       }
     }
   }

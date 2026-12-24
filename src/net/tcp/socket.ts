@@ -178,6 +178,15 @@ export class TcpSocket extends InetSocket {
       if (e < 0) return e;
     }
   }
+  /** Trouble that did not end the connection is told to those who ask. */
+  override askError(): number {
+    const known = this.takeError();
+    const { conn } = this;
+    if (known !== 0 || conn === null) return known;
+    const soft = conn.softError;
+    conn.softError = 0;
+    return soft;
+  }
   /** How the attempt to connect ended, or null while it goes on. */
   private outcome(): number | null {
     const { conn } = this;
@@ -219,6 +228,7 @@ export class TcpSocket extends InetSocket {
     this.remotePort = e.port;
     this.scope = e.scope;
     this.pendingError = 0;
+    this.errors.length = 0;
     this.progress = CONNECTING;
     this.conn = new Conn(this, path.src, this.localPort, path.dst, e.port, path, choice.oif);
     this.ns.tcp.add(this.conn);

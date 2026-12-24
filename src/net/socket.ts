@@ -295,6 +295,10 @@ export abstract class Socket extends OpenFile {
     this.pendingError = 0;
     return e;
   }
+  /** What SO_ERROR tells. */
+  askError(): number {
+    return this.takeError();
+  }
   /** Report an asynchronous error. */
   setError(errno: number): void {
     this.pendingError = errno;

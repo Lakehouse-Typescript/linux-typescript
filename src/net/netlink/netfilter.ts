@@ -47,16 +47,36 @@ interface Result {
   seq: number;
   flags: number;
   error: Refusal | null;
+  /** Null when it is not about nf_tables. */
+  step: Step | null;
+}
+
+function attempt(filter: PacketFilter, results: Result[], careful: boolean): Transaction {
+  const t = new Transaction(filter, careful);
+  for (const r of results) {
+    r.error = null;
+    try {
+      t.apply(r.step ?? fail(EINVAL));
+    } catch (e) {
+      r.error = asRefusal(e);
+    }
+  }
+  if (results.length > 0 && results.every((r) => r.error === null)) {
+    try {
+      t.check();
+    } catch (e) {
+      results.at(-1)!.error = asRefusal(e);
+    }
+  }
+  return t;
 }
 
 function runBatch(sock: NetlinkSocket, task: TaskContext, data: Uint8Array): void {
   const { ns } = sock;
   const filter = PacketFilter.of(ns);
   const results: Result[] = [];
-  const steps: { seq: number; step: Step }[] = [];
   let begun = false;
   let ended = false;
-  const t = new Transaction(filter);
   const refuseAll = (message: Uint8Array, seq: number, errno: number): true => {
     sock.acknowledge(message, seq, new Refusal(errno));
     return true;
@@ -74,26 +94,23 @@ function runBatch(sock: NetlinkSocket, task: TaskContext, data: Uint8Array): voi
     }
     if (type === BATCH_END) return (ended = true);
     if (body.length < FAMILY_HEADER) return false;
-    const r: Result = { message, seq, flags, error: null };
-    results.push(r);
-    try {
-      if (!(flags & NLM_F_REQUEST) || type >> 8 !== SUBSYS_NFTABLES) fail(EINVAL);
-      const step: Step = { type: type & 255, flags, family: body[0]!, attributes: new Attributes(body.subarray(FAMILY_HEADER), HEADER + FAMILY_HEADER), sock };
-      steps[results.length - 1] = { seq, step };
-      t.apply(step, results.length - 1);
-    } catch (e) {
-      r.error = asRefusal(e);
-    }
+    const known = flags & NLM_F_REQUEST && type >> 8 === SUBSYS_NFTABLES;
+    const attributes = new Attributes(body.subarray(FAMILY_HEADER), HEADER + FAMILY_HEADER);
+    results.push({ message, seq, flags, error: null, step: known ? { type: type & 255, flags, family: body[0]!, attributes, sock } : null });
     return false;
   });
   if (refused) return;
-  const guilty = results.some((r) => r.error !== null) ? null : t.check();
-  if (guilty) (results[guilty.index] ?? results.at(-1)!).error = guilty.error;
+  let t = attempt(filter, results, false);
+  // Only when something is wrong it is worth to find out which message did it.
+  if (results.some((r) => r.error !== null)) {
+    t.abort(true);
+    t = attempt(filter, results, true);
+  }
   if (!ended || results.some((r) => r.error !== null)) t.abort();
   else if (t.events.length > 0) {
     filter.rebuild();
     filter.generation = (filter.generation + 1) >>> 0 || 1;
-    announce(filter, sock, task.comm ?? '', t, new Map(steps.filter(Boolean).map((s) => [s.step, s.seq])));
+    announce(filter, sock, task.comm ?? '', t, new Map(results.map((r) => [r.step!, r.seq])));
   }
   for (const r of results) if (r.error !== null || r.flags & NLM_F_ACK) sock.acknowledge(r.message, r.seq, r.error);
 }
@@ -221,7 +238,7 @@ export const netfilterProtocol: Protocol = {
     const filter = sock.ns.filter as PacketFilter | null;
     if (!filter || sock.port === 0) return;
     // Tables that belong to a program go with it.
-    const t = new Transaction(filter);
+    const t = new Transaction(filter, false);
     const step: Step = { type: 2, flags: 0, family: 0, attributes: new Attributes(new Uint8Array()), sock };
     for (const table of [...filter.tables]) {
       if (table.owner !== sock.port) continue;

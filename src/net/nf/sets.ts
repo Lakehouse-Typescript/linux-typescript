@@ -1,5 +1,5 @@
 /** Sets and maps of nft(8): single values, ranges, and tuples of ranges. */
-import { EEXIST, ENFILE, ENOTEMPTY, fail } from '../../kernel/errno.ts';
+import { EEXIST, EINVAL, ENFILE, fail } from '../../kernel/errno.ts';
 import type { KernelServices } from '../../kernel/services.ts';
 import { fromBytes } from '../../lib/bytes.ts';
 import type { ByteString } from '../../lib/bytes.ts';
@@ -53,6 +53,8 @@ interface Store {
   find(key: ByteString): Element | null;
   /** The element with exactly this key. */
   exact(key: ByteString, last: ByteString | null, end: boolean): Element | undefined;
+  /** The element that a request with this key means. */
+  named(key: ByteString, end: boolean): Element | undefined;
   insert(e: Element): void;
   /** Put back what was there before, without looking for conflicts. */
   restore(e: Element): void;
@@ -69,6 +71,9 @@ class Values implements Store {
     return this.map.get(key) ?? null;
   }
   exact(key: ByteString): Element | undefined {
+    return this.map.get(key);
+  }
+  named(key: ByteString): Element | undefined {
     return this.map.get(key);
   }
   insert(e: Element): void {
@@ -88,6 +93,8 @@ class Values implements Store {
 /** Ranges come as two elements: where one begins, and the first value behind it. */
 class Ranges implements Store {
   private readonly marks: Element[] = [];
+  /** The last start that was added although it was there. */
+  private again: Element | null = null;
   get size(): number {
     return this.marks.length;
   }
@@ -114,13 +121,23 @@ class Ranges implements Store {
     const m = this.marks[this.place(key, end ? 0 : 1)];
     return m && m.key === key && ((m.flags & ELEMENT_INTERVAL_END) !== 0) === end ? m : undefined;
   }
+  named(key: ByteString, end: boolean): Element | undefined {
+    return this.exact(key, null, end);
+  }
+  /** Adding a range once more is fine, but both ends have to be of the same one. */
+  repeat(e: Element): void {
+    if (!(e.flags & ELEMENT_INTERVAL_END)) this.again = e;
+    else if (this.again && this.marks[this.marks.indexOf(e) - 1] !== this.again) fail(EEXIST);
+  }
   insert(e: Element): void {
     const at = this.place(e.key, Ranges.rank(e));
     const before = this.marks[at - 1];
-    const inside = before !== undefined && !(before.flags & ELEMENT_INTERVAL_END);
-    // A range must not begin within another one, nor go on beyond its end.
-    if (e.flags & ELEMENT_INTERVAL_END ? before !== undefined && !inside : inside && this.marks[at]) fail(ENOTEMPTY);
+    const next = this.marks[at];
+    const ends = (m: Element | undefined): boolean => m !== undefined && (m.flags & ELEMENT_INTERVAL_END) !== 0;
+    // A range must not begin within another one, and two ends in a row make no sense.
+    if (ends(e) ? ends(before) || ends(next) : before && !ends(before)) fail(EEXIST);
     this.marks.splice(at, 0, e);
+    this.again = null;
   }
   restore(e: Element): void {
     this.marks.splice(this.place(e.key, Ranges.rank(e)), 0, e);
@@ -133,6 +150,7 @@ class Ranges implements Store {
   remove(e: Element): void {
     const at = this.marks.indexOf(e);
     if (at >= 0) this.marks.splice(at, 1);
+    this.again = null;
   }
   *list(): Iterable<Element> {
     for (let i = this.marks.length - 1; i >= 0; i--) yield this.marks[i]!;
@@ -160,22 +178,24 @@ class Boxes implements Store {
     }
     return true;
   }
-  private overlap(a: Element, b: Element): boolean {
-    let from = 0;
-    for (const to of this.fields) {
-      if (a.key.slice(from, to) > (b.last ?? b.key).slice(from, to) || b.key.slice(from, to) > (a.last ?? a.key).slice(from, to)) return false;
-      from = to;
-    }
-    return true;
-  }
   find(key: ByteString): Element | null {
     return this.boxes.find((b) => this.inside(b, key)) ?? null;
   }
   exact(key: ByteString, last: ByteString | null): Element | undefined {
     return this.boxes.find((b) => b.key === key && (b.last ?? b.key) === (last ?? key));
   }
+  /** Any value within will do. */
+  named(key: ByteString): Element | undefined {
+    return this.find(key) ?? undefined;
+  }
   insert(e: Element): void {
-    if (this.boxes.some((b) => this.overlap(b, e))) fail(ENOTEMPTY);
+    let from = 0;
+    for (const to of this.fields) {
+      if (e.last !== null && e.last.slice(from, to) < e.key.slice(from, to)) fail(EINVAL);
+      from = to;
+    }
+    // Linux only looks at both corners. A larger one around another is taken.
+    if (this.find(e.key) || (e.last !== null && this.find(e.last))) fail(EEXIST);
     this.boxes.push(e);
   }
   restore(e: Element): void {
@@ -270,9 +290,9 @@ export class NftSet {
     return found;
   }
   /** The element as it was added, for requests. */
-  get(key: ByteString, last: ByteString | null, flags: number): Element | undefined {
+  get(key: ByteString, flags: number): Element | undefined {
     if (flags & ELEMENT_CATCHALL) return this.catchAll ?? undefined;
-    const e = this.store.exact(key, last, (flags & ELEMENT_INTERVAL_END) !== 0);
+    const e = this.store.named(key, (flags & ELEMENT_INTERVAL_END) !== 0);
     return e && this.alive(e) ? e : undefined;
   }
   restore(e: Element): void {
@@ -301,7 +321,9 @@ export class NftSet {
       else {
         const same = sameBytes(old.data, e.data) && old.verdict?.code === e.verdict?.code && old.verdict?.chain === e.verdict?.chain && old.object === e.object;
         if (exclusive) fail(EEXIST);
-        return same ? old : fail(EEXIST);
+        if (!same) fail(EEXIST);
+        if (this.store instanceof Ranges) this.store.repeat(old);
+        return old;
       }
     }
     if (this.shape.size > 0 && this.size >= this.shape.size) {

@@ -5,6 +5,7 @@ import struct
 import time
 
 from calls import title
+from netlink_messages import address, attribute, ip, kind, link, mac, neighbour, route, rule
 
 REQUEST, MULTI, ACK, ECHO, DUMP, REPLACE, EXCL, CREATE = 1, 2, 4, 8, 0x300, 0x100, 0x200, 0x400
 CAPPED, HAS_ATTRIBUTES = 0x100, 0x200
@@ -15,18 +16,6 @@ LINK, ADDR, ROUTE, NEIGH, RULE = 16, 20, 24, 28, 32
 NESTED = {('link', 18): 'link info', ('link info', 2): 'data', ('link info', 5): 'port', ('route', 8): 'metrics'}
 # Counters, times, the number of processors, and IPv6, which not every kernel has.
 SKIP = {'link': {7, 23, 26, 31, 32, 35, 47, 48}, 'data': {4, 5, 16, 17, 18, 19, 41, 8, 39, 48}, 'port': {1, 2, 13, 14, 15, 21, 22, 23}, 'neigh': {3, 13}, 'addr': {6}, 'route': {12}, 'error': {4}}
-
-
-def attribute(kind, data=b''):
-    if isinstance(data, int):
-        data = struct.pack('I', data)
-    if isinstance(data, str):
-        data = data.encode() + b'\0'
-    return struct.pack('HH', 4 + len(data), kind) + data + b'\0' * (-len(data) % 4)
-
-
-def ip(text):
-    return socket.inet_aton(text)
 
 
 def attributes(b, where, indent):
@@ -105,34 +94,6 @@ class Netlink:
                 self.show(self.s.recv(65536))
         except TimeoutError:
             pass
-
-
-def link(index=0, flags=0, change=0, family=0):
-    return struct.pack('BxHiII', family, 0, index, flags, change)
-
-
-def address(family=2, prefix=24, flags=0, scope=0, index=0):
-    return struct.pack('4Bi', family, prefix, flags, scope, index)
-
-
-def route(prefix=0, table=254, protocol=4, scope=0, kind=1, family=2, tos=0, source=0, flags=0):
-    return struct.pack('8BI', family, prefix, source, tos, table, protocol, scope, kind, flags)
-
-
-def neighbour(index, state, flags=0, family=2, kind=0):
-    return struct.pack('BxxxiHBB', family, index, state, flags, kind)
-
-
-def rule(action=1, table=0, prefix=0, source=0, family=2, flags=0):
-    return struct.pack('8BI', family, prefix, source, 0, table, 0, 0, action, flags)
-
-
-def kind(name, data=b''):
-    return attribute(18, attribute(1, name.encode()) + (attribute(2, data) if data else b''))
-
-
-def mac(n):
-    return attribute(1, bytes([2, 0, 0, 0, 0, n]))
 
 
 UP = 1

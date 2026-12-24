@@ -221,6 +221,9 @@ export class Routes {
   /** A router told us that packets of this size are too big, RFC 1191 and RFC 8201. */
   learnMtu(dst: Ip, mtu: number): void {
     const floor = typeof dst === 'number' ? this.ns.sysctl.min_pmtu : PATH_MTU_MIN6;
+    const known = this.learned.get(dst);
+    // It never grows before it is forgotten.
+    if (known && known.mtu <= mtu && known.until > this.ns.kernel.now()) return;
     this.learned.set(dst, { mtu: Math.max(mtu, floor), until: this.ns.kernel.now() + this.ns.sysctl.mtu_expires * 1e9 });
     this.generation++;
   }

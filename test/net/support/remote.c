@@ -143,7 +143,7 @@ static int add(uint64_t id, int fd, int cloexec)
 
 static int interesting(const char *path)
 {
-	static const char *const prefixes[] = { "/proc/net", "/proc/self/net", "/proc/thread-self/net", "/proc/sys/net/", "/sys/class/net/", 0 };
+	static const char *const prefixes[] = { "/proc/net", "/proc/self/net", "/proc/thread-self/net", "/proc/sys/net/", "/sys/class/net/", "/dev/net/tun", 0 };
 	for (int i = 0; prefixes[i]; i++)
 		if (!strncmp(path, prefixes[i], strlen(prefixes[i]))) return 1;
 	int pid, n = 0;

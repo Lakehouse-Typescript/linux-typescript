@@ -157,10 +157,9 @@ export class Builder {
 
 /**
  * Check everything that can be reached from a base chain: no loops, not too
- * deep, and only expressions that make sense there. `path` ends up with the
- * rules that led to the trouble.
+ * deep, and only expressions that make sense there.
  */
-export function checkFrom(start: Chain, path: object[]): void {
+export function checkFrom(start: Chain): void {
   const base = start.base!;
   const place = { table: start.table, type: base.type, hook: base.hook };
   // Chains that were found to be fine, with the depth of what is below them.
@@ -171,16 +170,10 @@ export function checkFrom(start: Chain, path: object[]): void {
     if (known !== undefined) return depth + known >= MAX_DEPTH ? fail(EMLINK) : known;
     let below = 0;
     for (const rule of chain.rules) {
-      path.push(rule);
       for (const x of rule.exprs) {
         x.check?.(place);
-        if (!x.targets) continue;
-        const set = (x as { set?: object }).set;
-        if (set) path.push(set);
-        for (const next of x.targets()) below = Math.max(below, visit(next, depth + 1) + 1);
-        if (set) path.pop();
+        if (x.targets) for (const next of x.targets()) below = Math.max(below, visit(next, depth + 1) + 1);
       }
-      path.pop();
     }
     done.set(chain, below);
     return below;
