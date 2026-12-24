@@ -1,0 +1,841 @@
+# names after failures
+-- None cec
+  s.connect(127.0.0.1:1) = EINPROGRESS [215d]
+  s.error = ECONNREFUSED [2155]
+  s.connect(127.0.0.1:1) = ECONNABORTED [114]
+  s.names = 0.0.0.0:any ENOTCONN [114]
+  s.close()
+-- None ccc
+  s.connect(127.0.0.1:1) = EINPROGRESS [215d]
+  s.connect(127.0.0.1:1) = ECONNREFUSED [114]
+  s.connect(127.0.0.1:1) = EINPROGRESS [215d]
+  s.names = 127.0.0.1:any ENOTCONN [215d]
+  s.close()
+-- None crc
+  s.connect(127.0.0.1:1) = EINPROGRESS [215d]
+  s.recv(99, 0) = ECONNREFUSED [2155]
+  s.connect(127.0.0.1:1) = ECONNABORTED [114]
+  s.names = 0.0.0.0:any ENOTCONN [114]
+  s.close()
+-- None cecn
+  s.connect(127.0.0.1:1) = EINPROGRESS [215d]
+  s.error = ECONNREFUSED [2155]
+  s.connect(127.0.0.1:1) = ECONNABORTED [114]
+  s.names = 0.0.0.0:any ENOTCONN [114]
+  s.names = 0.0.0.0:any ENOTCONN [114]
+  s.close()
+-- None cecb
+  s.connect(127.0.0.1:1) = EINPROGRESS [215d]
+  s.error = ECONNREFUSED [2155]
+  s.connect(127.0.0.1:1) = ECONNABORTED [114]
+  s.bind(127.0.0.1:7991) = 0 [114]
+  s.names = 127.0.0.1:7991 ENOTCONN [114]
+  s.close()
+-- None csc
+  s.connect(127.0.0.1:1) = EINPROGRESS [215d]
+  s.send(b'x', 0) = ECONNREFUSED [2155]
+  s.connect(127.0.0.1:1) = ECONNABORTED [114]
+  s.names = 0.0.0.0:any ENOTCONN [114]
+  s.close()
+-- None cu
+  s.connect(127.0.0.1:1) = EINPROGRESS [215d]
+  s.connect(nothing) = 0 [11c]
+  s.names = 0.0.0.0:any ENOTCONN [11c]
+  s.close()
+-- None ceu
+  s.connect(127.0.0.1:1) = EINPROGRESS [215d]
+  s.error = ECONNREFUSED [2155]
+  s.connect(nothing) = 0 [114]
+  s.names = 0.0.0.0:any ENOTCONN [114]
+  s.close()
+-- None ccu
+  s.connect(127.0.0.1:1) = EINPROGRESS [215d]
+  s.connect(127.0.0.1:1) = ECONNREFUSED [114]
+  s.connect(nothing) = 0 [114]
+  s.names = 0.0.0.0:any ENOTCONN [114]
+  s.close()
+-- None cel
+  s.connect(127.0.0.1:1) = EINPROGRESS [215d]
+  s.error = ECONNREFUSED [2155]
+  s.listen(5) = EINVAL [2155]
+  s.names = 127.0.0.1:any ENOTCONN [2155]
+  s.close()
+-- None ccl
+  s.connect(127.0.0.1:1) = EINPROGRESS [215d]
+  s.connect(127.0.0.1:1) = ECONNREFUSED [114]
+  s.listen(5) = EINVAL [114]
+  s.names = 0.0.0.0:none ENOTCONN [114]
+  s.close()
+-- None cl
+  s.connect(127.0.0.1:1) = EINPROGRESS [215d]
+  s.listen(5) = EINVAL [215d]
+  s.names = 127.0.0.1:any ENOTCONN [215d]
+  s.close()
+-- None l2c
+  s.listen(5) = 0 [0]
+  s.shutdown(2) = 0 [114]
+  s.connect(127.0.0.1:1) = EINVAL [114]
+  s.names = 0.0.0.0:any ENOTCONN [114]
+  s.close()
+-- None l2l
+  s.listen(5) = 0 [0]
+  s.shutdown(2) = 0 [114]
+  s.listen(5) = 0 [0]
+  s.names = 0.0.0.0:any ENOTCONN [0]
+  s.close()
+-- None l2b
+  s.listen(5) = 0 [0]
+  s.shutdown(2) = 0 [114]
+  s.bind(127.0.0.1:7991) = 0 [114]
+  s.names = 127.0.0.1:7991 ENOTCONN [114]
+  s.close()
+-- None lu
+  s.listen(5) = 0 [0]
+  s.connect(nothing) = 0 [114]
+  s.names = 0.0.0.0:any ENOTCONN [114]
+  s.close()
+-- None lub
+  s.listen(5) = 0 [0]
+  s.connect(nothing) = 0 [114]
+  s.bind(127.0.0.1:7991) = 0 [114]
+  s.names = 127.0.0.1:7991 ENOTCONN [114]
+  s.close()
+-- None cbu
+  s.connect(127.0.0.1:1) = EINPROGRESS [215d]
+  s.bind(127.0.0.1:7991) = 0 [215d]
+  s.connect(nothing) = 0 [11c]
+  s.names = 127.0.0.1:7991 ENOTCONN [11c]
+  s.close()
+-- None bcub
+  s.bind(127.0.0.1:7991) = 0 [114]
+  s.connect(127.0.0.1:1) = EINPROGRESS [215d]
+  s.connect(nothing) = 0 [11c]
+  s.bind(127.0.0.1:7991) = EINVAL [11c]
+  s.names = 127.0.0.1:7991 ENOTCONN [11c]
+  s.close()
+-- None bccub
+  s.bind(127.0.0.1:7991) = 0 [114]
+  s.connect(127.0.0.1:1) = EINPROGRESS [215d]
+  s.connect(127.0.0.1:1) = ECONNREFUSED [114]
+  s.connect(nothing) = 0 [114]
+  s.bind(127.0.0.1:7991) = EINVAL [114]
+  s.names = 127.0.0.1:7991 ENOTCONN [114]
+  s.close()
+-- None cubub
+  s.connect(127.0.0.1:1) = EINPROGRESS [215d]
+  s.connect(nothing) = 0 [11c]
+  s.bind(127.0.0.1:7991) = 0 [11c]
+  s.connect(nothing) = 0 [11c]
+  s.bind(127.0.0.1:7991) = EINVAL [11c]
+  s.names = 127.0.0.1:7991 ENOTCONN [11c]
+  s.close()
+-- 0 cec
+  s.bind(127.0.0.1:none) = 0 [114]
+  s.connect(127.0.0.1:1) = EINPROGRESS [215d]
+  s.error = ECONNREFUSED [2155]
+  s.connect(127.0.0.1:1) = ECONNABORTED [114]
+  s.names = 127.0.0.1:any ENOTCONN [114]
+  s.close()
+-- 0 ccc
+  s.bind(127.0.0.1:none) = 0 [114]
+  s.connect(127.0.0.1:1) = EINPROGRESS [215d]
+  s.connect(127.0.0.1:1) = ECONNREFUSED [114]
+  s.connect(127.0.0.1:1) = EINPROGRESS [215d]
+  s.names = 127.0.0.1:any ENOTCONN [215d]
+  s.close()
+-- 0 crc
+  s.bind(127.0.0.1:none) = 0 [114]
+  s.connect(127.0.0.1:1) = EINPROGRESS [215d]
+  s.recv(99, 0) = ECONNREFUSED [2155]
+  s.connect(127.0.0.1:1) = ECONNABORTED [114]
+  s.names = 127.0.0.1:any ENOTCONN [114]
+  s.close()
+-- 0 cecn
+  s.bind(127.0.0.1:none) = 0 [114]
+  s.connect(127.0.0.1:1) = EINPROGRESS [215d]
+  s.error = ECONNREFUSED [2155]
+  s.connect(127.0.0.1:1) = ECONNABORTED [114]
+  s.names = 127.0.0.1:any ENOTCONN [114]
+  s.names = 127.0.0.1:any ENOTCONN [114]
+  s.close()
+-- 0 cecb
+  s.bind(127.0.0.1:none) = 0 [114]
+  s.connect(127.0.0.1:1) = EINPROGRESS [215d]
+  s.error = ECONNREFUSED [2155]
+  s.connect(127.0.0.1:1) = ECONNABORTED [114]
+  s.bind(127.0.0.1:7991) = 0 [114]
+  s.names = 127.0.0.1:7991 ENOTCONN [114]
+  s.close()
+-- 0 csc
+  s.bind(127.0.0.1:none) = 0 [114]
+  s.connect(127.0.0.1:1) = EINPROGRESS [215d]
+  s.send(b'x', 0) = ECONNREFUSED [2155]
+  s.connect(127.0.0.1:1) = ECONNABORTED [114]
+  s.names = 127.0.0.1:any ENOTCONN [114]
+  s.close()
+-- 0 cu
+  s.bind(127.0.0.1:none) = 0 [114]
+  s.connect(127.0.0.1:1) = EINPROGRESS [215d]
+  s.connect(nothing) = 0 [11c]
+  s.names = 127.0.0.1:any ENOTCONN [11c]
+  s.close()
+-- 0 ceu
+  s.bind(127.0.0.1:none) = 0 [114]
+  s.connect(127.0.0.1:1) = EINPROGRESS [215d]
+  s.error = ECONNREFUSED [2155]
+  s.connect(nothing) = 0 [114]
+  s.names = 127.0.0.1:any ENOTCONN [114]
+  s.close()
+-- 0 ccu
+  s.bind(127.0.0.1:none) = 0 [114]
+  s.connect(127.0.0.1:1) = EINPROGRESS [215d]
+  s.connect(127.0.0.1:1) = ECONNREFUSED [114]
+  s.connect(nothing) = 0 [114]
+  s.names = 127.0.0.1:any ENOTCONN [114]
+  s.close()
+-- 0 cel
+  s.bind(127.0.0.1:none) = 0 [114]
+  s.connect(127.0.0.1:1) = EINPROGRESS [215d]
+  s.error = ECONNREFUSED [2155]
+  s.listen(5) = EINVAL [2155]
+  s.names = 127.0.0.1:any ENOTCONN [2155]
+  s.close()
+-- 0 ccl
+  s.bind(127.0.0.1:none) = 0 [114]
+  s.connect(127.0.0.1:1) = EINPROGRESS [215d]
+  s.connect(127.0.0.1:1) = ECONNREFUSED [114]
+  s.listen(5) = EINVAL [114]
+  s.names = 127.0.0.1:none ENOTCONN [114]
+  s.close()
+-- 0 cl
+  s.bind(127.0.0.1:none) = 0 [114]
+  s.connect(127.0.0.1:1) = EINPROGRESS [215d]
+  s.listen(5) = EINVAL [215d]
+  s.names = 127.0.0.1:any ENOTCONN [215d]
+  s.close()
+-- 0 l2c
+  s.bind(127.0.0.1:none) = 0 [114]
+  s.listen(5) = 0 [0]
+  s.shutdown(2) = 0 [114]
+  s.connect(127.0.0.1:1) = EINVAL [114]
+  s.names = 127.0.0.1:any ENOTCONN [114]
+  s.close()
+-- 0 l2l
+  s.bind(127.0.0.1:none) = 0 [114]
+  s.listen(5) = 0 [0]
+  s.shutdown(2) = 0 [114]
+  s.listen(5) = 0 [0]
+  s.names = 127.0.0.1:any ENOTCONN [0]
+  s.close()
+-- 0 l2b
+  s.bind(127.0.0.1:none) = 0 [114]
+  s.listen(5) = 0 [0]
+  s.shutdown(2) = 0 [114]
+  s.bind(127.0.0.1:7991) = 0 [114]
+  s.names = 127.0.0.1:7991 ENOTCONN [114]
+  s.close()
+-- 0 lu
+  s.bind(127.0.0.1:none) = 0 [114]
+  s.listen(5) = 0 [0]
+  s.connect(nothing) = 0 [114]
+  s.names = 127.0.0.1:any ENOTCONN [114]
+  s.close()
+-- 0 lub
+  s.bind(127.0.0.1:none) = 0 [114]
+  s.listen(5) = 0 [0]
+  s.connect(nothing) = 0 [114]
+  s.bind(127.0.0.1:7991) = 0 [114]
+  s.names = 127.0.0.1:7991 ENOTCONN [114]
+  s.close()
+-- 0 cbu
+  s.bind(127.0.0.1:none) = 0 [114]
+  s.connect(127.0.0.1:1) = EINPROGRESS [215d]
+  s.bind(127.0.0.1:7991) = 0 [215d]
+  s.connect(nothing) = 0 [11c]
+  s.names = 127.0.0.1:7991 ENOTCONN [11c]
+  s.close()
+-- 0 bcub
+  s.bind(127.0.0.1:none) = 0 [114]
+  s.bind(127.0.0.1:7991) = EINVAL [114]
+  s.connect(127.0.0.1:1) = EINPROGRESS [215d]
+  s.connect(nothing) = 0 [11c]
+  s.bind(127.0.0.1:7991) = 0 [11c]
+  s.names = 127.0.0.1:7991 ENOTCONN [11c]
+  s.close()
+-- 0 bccub
+  s.bind(127.0.0.1:none) = 0 [114]
+  s.bind(127.0.0.1:7991) = EINVAL [114]
+  s.connect(127.0.0.1:1) = EINPROGRESS [215d]
+  s.connect(127.0.0.1:1) = ECONNREFUSED [114]
+  s.connect(nothing) = 0 [114]
+  s.bind(127.0.0.1:7991) = 0 [114]
+  s.names = 127.0.0.1:7991 ENOTCONN [114]
+  s.close()
+-- 0 cubub
+  s.bind(127.0.0.1:none) = 0 [114]
+  s.connect(127.0.0.1:1) = EINPROGRESS [215d]
+  s.connect(nothing) = 0 [11c]
+  s.bind(127.0.0.1:7991) = 0 [11c]
+  s.connect(nothing) = 0 [11c]
+  s.bind(127.0.0.1:7991) = EINVAL [11c]
+  s.names = 127.0.0.1:7991 ENOTCONN [11c]
+  s.close()
+-- 7990 cec
+  s.bind(127.0.0.1:7990) = 0 [114]
+  s.connect(127.0.0.1:1) = EINPROGRESS [215d]
+  s.error = ECONNREFUSED [2155]
+  s.connect(127.0.0.1:1) = ECONNABORTED [114]
+  s.names = 127.0.0.1:7990 ENOTCONN [114]
+  s.close()
+-- 7990 ccc
+  s.bind(127.0.0.1:7990) = 0 [114]
+  s.connect(127.0.0.1:1) = EINPROGRESS [215d]
+  s.connect(127.0.0.1:1) = ECONNREFUSED [114]
+  s.connect(127.0.0.1:1) = EINPROGRESS [215d]
+  s.names = 127.0.0.1:7990 ENOTCONN [215d]
+  s.close()
+-- 7990 crc
+  s.bind(127.0.0.1:7990) = 0 [114]
+  s.connect(127.0.0.1:1) = EINPROGRESS [215d]
+  s.recv(99, 0) = ECONNREFUSED [2155]
+  s.connect(127.0.0.1:1) = ECONNABORTED [114]
+  s.names = 127.0.0.1:7990 ENOTCONN [114]
+  s.close()
+-- 7990 cecn
+  s.bind(127.0.0.1:7990) = 0 [114]
+  s.connect(127.0.0.1:1) = EINPROGRESS [215d]
+  s.error = ECONNREFUSED [2155]
+  s.connect(127.0.0.1:1) = ECONNABORTED [114]
+  s.names = 127.0.0.1:7990 ENOTCONN [114]
+  s.names = 127.0.0.1:7990 ENOTCONN [114]
+  s.close()
+-- 7990 cecb
+  s.bind(127.0.0.1:7990) = 0 [114]
+  s.connect(127.0.0.1:1) = EINPROGRESS [215d]
+  s.error = ECONNREFUSED [2155]
+  s.connect(127.0.0.1:1) = ECONNABORTED [114]
+  s.bind(127.0.0.1:7991) = EINVAL [114]
+  s.names = 127.0.0.1:7990 ENOTCONN [114]
+  s.close()
+-- 7990 csc
+  s.bind(127.0.0.1:7990) = 0 [114]
+  s.connect(127.0.0.1:1) = EINPROGRESS [215d]
+  s.send(b'x', 0) = ECONNREFUSED [2155]
+  s.connect(127.0.0.1:1) = ECONNABORTED [114]
+  s.names = 127.0.0.1:7990 ENOTCONN [114]
+  s.close()
+-- 7990 cu
+  s.bind(127.0.0.1:7990) = 0 [114]
+  s.connect(127.0.0.1:1) = EINPROGRESS [215d]
+  s.connect(nothing) = 0 [11c]
+  s.names = 127.0.0.1:7990 ENOTCONN [11c]
+  s.close()
+-- 7990 ceu
+  s.bind(127.0.0.1:7990) = 0 [114]
+  s.connect(127.0.0.1:1) = EINPROGRESS [215d]
+  s.error = ECONNREFUSED [2155]
+  s.connect(nothing) = 0 [114]
+  s.names = 127.0.0.1:7990 ENOTCONN [114]
+  s.close()
+-- 7990 ccu
+  s.bind(127.0.0.1:7990) = 0 [114]
+  s.connect(127.0.0.1:1) = EINPROGRESS [215d]
+  s.connect(127.0.0.1:1) = ECONNREFUSED [114]
+  s.connect(nothing) = 0 [114]
+  s.names = 127.0.0.1:7990 ENOTCONN [114]
+  s.close()
+-- 7990 cel
+  s.bind(127.0.0.1:7990) = 0 [114]
+  s.connect(127.0.0.1:1) = EINPROGRESS [215d]
+  s.error = ECONNREFUSED [2155]
+  s.listen(5) = EINVAL [2155]
+  s.names = 127.0.0.1:7990 ENOTCONN [2155]
+  s.close()
+-- 7990 ccl
+  s.bind(127.0.0.1:7990) = 0 [114]
+  s.connect(127.0.0.1:1) = EINPROGRESS [215d]
+  s.connect(127.0.0.1:1) = ECONNREFUSED [114]
+  s.listen(5) = EINVAL [114]
+  s.names = 127.0.0.1:7990 ENOTCONN [114]
+  s.close()
+-- 7990 cl
+  s.bind(127.0.0.1:7990) = 0 [114]
+  s.connect(127.0.0.1:1) = EINPROGRESS [215d]
+  s.listen(5) = EINVAL [215d]
+  s.names = 127.0.0.1:7990 ENOTCONN [215d]
+  s.close()
+-- 7990 l2c
+  s.bind(127.0.0.1:7990) = 0 [114]
+  s.listen(5) = 0 [0]
+  s.shutdown(2) = 0 [114]
+  s.connect(127.0.0.1:1) = EINVAL [114]
+  s.names = 127.0.0.1:7990 ENOTCONN [114]
+  s.close()
+-- 7990 l2l
+  s.bind(127.0.0.1:7990) = 0 [114]
+  s.listen(5) = 0 [0]
+  s.shutdown(2) = 0 [114]
+  s.listen(5) = 0 [0]
+  s.names = 127.0.0.1:7990 ENOTCONN [0]
+  s.close()
+-- 7990 l2b
+  s.bind(127.0.0.1:7990) = 0 [114]
+  s.listen(5) = 0 [0]
+  s.shutdown(2) = 0 [114]
+  s.bind(127.0.0.1:7991) = EINVAL [114]
+  s.names = 127.0.0.1:7990 ENOTCONN [114]
+  s.close()
+-- 7990 lu
+  s.bind(127.0.0.1:7990) = 0 [114]
+  s.listen(5) = 0 [0]
+  s.connect(nothing) = 0 [114]
+  s.names = 127.0.0.1:7990 ENOTCONN [114]
+  s.close()
+-- 7990 lub
+  s.bind(127.0.0.1:7990) = 0 [114]
+  s.listen(5) = 0 [0]
+  s.connect(nothing) = 0 [114]
+  s.bind(127.0.0.1:7991) = EINVAL [114]
+  s.names = 127.0.0.1:7990 ENOTCONN [114]
+  s.close()
+-- 7990 cbu
+  s.bind(127.0.0.1:7990) = 0 [114]
+  s.connect(127.0.0.1:1) = EINPROGRESS [215d]
+  s.bind(127.0.0.1:7991) = EINVAL [215d]
+  s.connect(nothing) = 0 [11c]
+  s.names = 127.0.0.1:7990 ENOTCONN [11c]
+  s.close()
+-- 7990 bcub
+  s.bind(127.0.0.1:7990) = 0 [114]
+  s.bind(127.0.0.1:7991) = EINVAL [114]
+  s.connect(127.0.0.1:1) = EINPROGRESS [215d]
+  s.connect(nothing) = 0 [11c]
+  s.bind(127.0.0.1:7991) = EINVAL [11c]
+  s.names = 127.0.0.1:7990 ENOTCONN [11c]
+  s.close()
+-- 7990 bccub
+  s.bind(127.0.0.1:7990) = 0 [114]
+  s.bind(127.0.0.1:7991) = EINVAL [114]
+  s.connect(127.0.0.1:1) = EINPROGRESS [215d]
+  s.connect(127.0.0.1:1) = ECONNREFUSED [114]
+  s.connect(nothing) = 0 [114]
+  s.bind(127.0.0.1:7991) = EINVAL [114]
+  s.names = 127.0.0.1:7990 ENOTCONN [114]
+  s.close()
+-- 7990 cubub
+  s.bind(127.0.0.1:7990) = 0 [114]
+  s.connect(127.0.0.1:1) = EINPROGRESS [215d]
+  s.connect(nothing) = 0 [11c]
+  s.bind(127.0.0.1:7991) = EINVAL [11c]
+  s.connect(nothing) = 0 [11c]
+  s.bind(127.0.0.1:7991) = EINVAL [11c]
+  s.names = 127.0.0.1:7990 ENOTCONN [11c]
+  s.close()
+# a port that somebody has
+-- listener 0 0
+  o.bind(127.0.0.1:8001) = 0 [114]
+  o.listen(5) = 0 [0]
+  s.bind(127.0.0.1:8001) = EADDRINUSE [114]
+  s.listen(5) = 0 [0]
+  s.names = 0.0.0.0:any ENOTCONN [0]
+  s.close()
+  s.bind(127.0.0.2:8001) = 0 [114]
+  s.listen(5) = 0 [0]
+  s.names = 127.0.0.2:8001 ENOTCONN [0]
+  s.close()
+  s.bind(0.0.0.0:8001) = EADDRINUSE [114]
+  s.listen(5) = 0 [0]
+  s.names = 0.0.0.0:any ENOTCONN [0]
+  s.close()
+-- listener 0 1
+  o.bind(127.0.0.1:8002) = 0 [114]
+  o.listen(5) = 0 [0]
+  s.bind(127.0.0.1:8002) = EADDRINUSE [114]
+  s.listen(5) = 0 [0]
+  s.names = 0.0.0.0:any ENOTCONN [0]
+  s.close()
+  s.bind(127.0.0.2:8002) = 0 [114]
+  s.listen(5) = 0 [0]
+  s.names = 127.0.0.2:8002 ENOTCONN [0]
+  s.close()
+  s.bind(0.0.0.0:8002) = EADDRINUSE [114]
+  s.listen(5) = 0 [0]
+  s.names = 0.0.0.0:any ENOTCONN [0]
+  s.close()
+-- listener 1 0
+  o.bind(127.0.0.1:8003) = 0 [114]
+  o.listen(5) = 0 [0]
+  s.bind(127.0.0.1:8003) = EADDRINUSE [114]
+  s.listen(5) = 0 [0]
+  s.names = 0.0.0.0:any ENOTCONN [0]
+  s.close()
+  s.bind(127.0.0.2:8003) = 0 [114]
+  s.listen(5) = 0 [0]
+  s.names = 127.0.0.2:8003 ENOTCONN [0]
+  s.close()
+  s.bind(0.0.0.0:8003) = EADDRINUSE [114]
+  s.listen(5) = 0 [0]
+  s.names = 0.0.0.0:any ENOTCONN [0]
+  s.close()
+-- listener 1 1
+  o.bind(127.0.0.1:8004) = 0 [114]
+  o.listen(5) = 0 [0]
+  s.bind(127.0.0.1:8004) = EADDRINUSE [114]
+  s.listen(5) = 0 [0]
+  s.names = 0.0.0.0:any ENOTCONN [0]
+  s.close()
+  s.bind(127.0.0.2:8004) = 0 [114]
+  s.listen(5) = 0 [0]
+  s.names = 127.0.0.2:8004 ENOTCONN [0]
+  s.close()
+  s.bind(0.0.0.0:8004) = EADDRINUSE [114]
+  s.listen(5) = 0 [0]
+  s.names = 0.0.0.0:any ENOTCONN [0]
+  s.close()
+-- bound 0 0
+  o.bind(127.0.0.1:8005) = 0 [114]
+  s.bind(127.0.0.1:8005) = EADDRINUSE [114]
+  s.listen(5) = 0 [0]
+  s.names = 0.0.0.0:any ENOTCONN [0]
+  s.close()
+  s.bind(127.0.0.2:8005) = 0 [114]
+  s.listen(5) = 0 [0]
+  s.names = 127.0.0.2:8005 ENOTCONN [0]
+  s.close()
+  s.bind(0.0.0.0:8005) = EADDRINUSE [114]
+  s.listen(5) = 0 [0]
+  s.names = 0.0.0.0:any ENOTCONN [0]
+  s.close()
+-- bound 0 1
+  o.bind(127.0.0.1:8006) = 0 [114]
+  s.bind(127.0.0.1:8006) = EADDRINUSE [114]
+  s.listen(5) = 0 [0]
+  s.names = 0.0.0.0:any ENOTCONN [0]
+  s.close()
+  s.bind(127.0.0.2:8006) = 0 [114]
+  s.listen(5) = 0 [0]
+  s.names = 127.0.0.2:8006 ENOTCONN [0]
+  s.close()
+  s.bind(0.0.0.0:8006) = EADDRINUSE [114]
+  s.listen(5) = 0 [0]
+  s.names = 0.0.0.0:any ENOTCONN [0]
+  s.close()
+-- bound 1 0
+  o.bind(127.0.0.1:8007) = 0 [114]
+  s.bind(127.0.0.1:8007) = EADDRINUSE [114]
+  s.listen(5) = 0 [0]
+  s.names = 0.0.0.0:any ENOTCONN [0]
+  s.close()
+  s.bind(127.0.0.2:8007) = 0 [114]
+  s.listen(5) = 0 [0]
+  s.names = 127.0.0.2:8007 ENOTCONN [0]
+  s.close()
+  s.bind(0.0.0.0:8007) = EADDRINUSE [114]
+  s.listen(5) = 0 [0]
+  s.names = 0.0.0.0:any ENOTCONN [0]
+  s.close()
+-- bound 1 1
+  o.bind(127.0.0.1:8008) = 0 [114]
+  s.bind(127.0.0.1:8008) = 0 [114]
+  s.listen(5) = 0 [0]
+  s.names = 127.0.0.1:8008 ENOTCONN [0]
+  s.close()
+  s.bind(127.0.0.2:8008) = 0 [114]
+  s.listen(5) = 0 [0]
+  s.names = 127.0.0.2:8008 ENOTCONN [0]
+  s.close()
+  s.bind(0.0.0.0:8008) = 0 [114]
+  s.listen(5) = 0 [0]
+  s.names = 0.0.0.0:8008 ENOTCONN [0]
+  s.close()
+# SO_REUSEPORT
+  s0.bind(127.0.0.1:8009) = 0 [114]
+  s0.listen(5) = 0 [0]
+  s1.bind(127.0.0.1:8009) = 0 [114]
+  s1.listen(5) = 0 [0]
+  s2.bind(127.0.0.1:8009) = 0 [114]
+  s2.listen(5) = 0 [0]
+  without.bind(127.0.0.1:8009) = EADDRINUSE [114]
+# listen again
+-- 0 
+  l.bind(127.0.0.1:8010) = 0 [114]
+  l.listen(5) = 0 [0]
+  l.shutdown(2) = 0 [114]
+  l.listen(5) = 0 [0]
+  l.bind(127.0.0.1:8010) = EINVAL [0]
+  n.bind(127.0.0.1:8010) = EADDRINUSE [114]
+  l.close()
+  n.bind(127.0.0.1:8010) = 0 [114]
+  n.listen(5) = 0 [0]
+-- 0 c
+  l.bind(127.0.0.1:8011) = 0 [114]
+  l.listen(5) = 0 [0]
+  s.connect(127.0.0.1:8011) = EINPROGRESS [104]
+  l.shutdown(2) = 0 [114]
+  l.listen(5) = 0 [0]
+  l.bind(127.0.0.1:8011) = EINVAL [0]
+  n.bind(127.0.0.1:8011) = EADDRINUSE [114]
+  l.close()
+  n.bind(127.0.0.1:8011) = 0 [114]
+  n.listen(5) = 0 [0]
+-- 0 ca
+  l.bind(127.0.0.1:8012) = 0 [114]
+  l.listen(5) = 0 [0]
+  s.connect(127.0.0.1:8012) = EINPROGRESS [104]
+  l.accept() = 127.0.0.1:any [0]
+  l.shutdown(2) = 0 [114]
+  l.listen(5) = EADDRINUSE [114]
+  l.bind(127.0.0.1:8012) = EINVAL [114]
+  n.bind(127.0.0.1:8012) = EADDRINUSE [114]
+  l.close()
+  n.bind(127.0.0.1:8012) = EADDRINUSE [114]
+  n.listen(5) = 0 [0]
+-- 0 caF
+  l.bind(127.0.0.1:8013) = 0 [114]
+  l.listen(5) = 0 [0]
+  s.connect(127.0.0.1:8013) = EINPROGRESS [104]
+  l.accept() = 127.0.0.1:any [0]
+  a.close()
+  l.shutdown(2) = 0 [114]
+  l.listen(5) = EADDRINUSE [114]
+  l.bind(127.0.0.1:8013) = EINVAL [114]
+  n.bind(127.0.0.1:8013) = EADDRINUSE [114]
+  l.close()
+  n.bind(127.0.0.1:8013) = EADDRINUSE [114]
+  n.listen(5) = 0 [0]
+-- 0 caS
+  l.bind(127.0.0.1:8014) = 0 [114]
+  l.listen(5) = 0 [0]
+  s.connect(127.0.0.1:8014) = EINPROGRESS [104]
+  l.accept() = 127.0.0.1:any [0]
+  s.close()
+  l.shutdown(2) = 0 [114]
+  l.listen(5) = EADDRINUSE [114]
+  l.bind(127.0.0.1:8014) = EINVAL [114]
+  n.bind(127.0.0.1:8014) = EADDRINUSE [114]
+  l.close()
+  n.bind(127.0.0.1:8014) = EADDRINUSE [114]
+  n.listen(5) = 0 [0]
+-- 0 caX
+  l.bind(127.0.0.1:8015) = 0 [114]
+  l.listen(5) = 0 [0]
+  s.connect(127.0.0.1:8015) = EINPROGRESS [104]
+  l.accept() = 127.0.0.1:any [0]
+  a.close()
+  l.shutdown(2) = 0 [114]
+  l.listen(5) = 0 [0]
+  l.bind(127.0.0.1:8015) = EINVAL [0]
+  n.bind(127.0.0.1:8015) = EADDRINUSE [114]
+  l.close()
+  n.bind(127.0.0.1:8015) = 0 [114]
+  n.listen(5) = 0 [0]
+-- 0 caFS
+  l.bind(127.0.0.1:8016) = 0 [114]
+  l.listen(5) = 0 [0]
+  s.connect(127.0.0.1:8016) = EINPROGRESS [104]
+  l.accept() = 127.0.0.1:any [0]
+  a.close()
+  s.close()
+  l.shutdown(2) = 0 [114]
+  l.listen(5) = EADDRINUSE [114]
+  l.bind(127.0.0.1:8016) = EINVAL [114]
+  n.bind(127.0.0.1:8016) = EADDRINUSE [114]
+  l.close()
+  n.bind(127.0.0.1:8016) = EADDRINUSE [114]
+  n.listen(5) = 0 [0]
+-- 0 caSF
+  l.bind(127.0.0.1:8017) = 0 [114]
+  l.listen(5) = 0 [0]
+  s.connect(127.0.0.1:8017) = EINPROGRESS [104]
+  l.accept() = 127.0.0.1:any [0]
+  s.close()
+  a.close()
+  l.shutdown(2) = 0 [114]
+  l.listen(5) = 0 [0]
+  l.bind(127.0.0.1:8017) = EINVAL [0]
+  n.bind(127.0.0.1:8017) = EADDRINUSE [114]
+  l.close()
+  n.bind(127.0.0.1:8017) = 0 [114]
+  n.listen(5) = 0 [0]
+-- 0 cS
+  l.bind(127.0.0.1:8018) = 0 [114]
+  l.listen(5) = 0 [0]
+  s.connect(127.0.0.1:8018) = EINPROGRESS [104]
+  s.close()
+  l.shutdown(2) = 0 [114]
+  l.listen(5) = 0 [0]
+  l.bind(127.0.0.1:8018) = EINVAL [0]
+  n.bind(127.0.0.1:8018) = EADDRINUSE [114]
+  l.close()
+  n.bind(127.0.0.1:8018) = 0 [114]
+  n.listen(5) = 0 [0]
+-- 1 
+  l.bind(127.0.0.1:8019) = 0 [114]
+  l.listen(5) = 0 [0]
+  l.shutdown(2) = 0 [114]
+  l.listen(5) = 0 [0]
+  l.bind(127.0.0.1:8019) = EINVAL [0]
+  n.bind(127.0.0.1:8019) = EADDRINUSE [114]
+  l.close()
+  n.bind(127.0.0.1:8019) = 0 [114]
+  n.listen(5) = 0 [0]
+-- 1 c
+  l.bind(127.0.0.1:8020) = 0 [114]
+  l.listen(5) = 0 [0]
+  s.connect(127.0.0.1:8020) = EINPROGRESS [104]
+  l.shutdown(2) = 0 [114]
+  l.listen(5) = 0 [0]
+  l.bind(127.0.0.1:8020) = EINVAL [0]
+  n.bind(127.0.0.1:8020) = EADDRINUSE [114]
+  l.close()
+  n.bind(127.0.0.1:8020) = 0 [114]
+  n.listen(5) = 0 [0]
+-- 1 ca
+  l.bind(127.0.0.1:8021) = 0 [114]
+  l.listen(5) = 0 [0]
+  s.connect(127.0.0.1:8021) = EINPROGRESS [104]
+  l.accept() = 127.0.0.1:any [0]
+  l.shutdown(2) = 0 [114]
+  l.listen(5) = 0 [0]
+  l.bind(127.0.0.1:8021) = EINVAL [0]
+  n.bind(127.0.0.1:8021) = EADDRINUSE [114]
+  l.close()
+  n.bind(127.0.0.1:8021) = 0 [114]
+  n.listen(5) = 0 [0]
+-- 1 caF
+  l.bind(127.0.0.1:8022) = 0 [114]
+  l.listen(5) = 0 [0]
+  s.connect(127.0.0.1:8022) = EINPROGRESS [104]
+  l.accept() = 127.0.0.1:any [0]
+  a.close()
+  l.shutdown(2) = 0 [114]
+  l.listen(5) = 0 [0]
+  l.bind(127.0.0.1:8022) = EINVAL [0]
+  n.bind(127.0.0.1:8022) = EADDRINUSE [114]
+  l.close()
+  n.bind(127.0.0.1:8022) = 0 [114]
+  n.listen(5) = 0 [0]
+-- 1 caS
+  l.bind(127.0.0.1:8023) = 0 [114]
+  l.listen(5) = 0 [0]
+  s.connect(127.0.0.1:8023) = EINPROGRESS [104]
+  l.accept() = 127.0.0.1:any [0]
+  s.close()
+  l.shutdown(2) = 0 [114]
+  l.listen(5) = 0 [0]
+  l.bind(127.0.0.1:8023) = EINVAL [0]
+  n.bind(127.0.0.1:8023) = EADDRINUSE [114]
+  l.close()
+  n.bind(127.0.0.1:8023) = 0 [114]
+  n.listen(5) = 0 [0]
+-- 1 caX
+  l.bind(127.0.0.1:8024) = 0 [114]
+  l.listen(5) = 0 [0]
+  s.connect(127.0.0.1:8024) = EINPROGRESS [104]
+  l.accept() = 127.0.0.1:any [0]
+  a.close()
+  l.shutdown(2) = 0 [114]
+  l.listen(5) = 0 [0]
+  l.bind(127.0.0.1:8024) = EINVAL [0]
+  n.bind(127.0.0.1:8024) = EADDRINUSE [114]
+  l.close()
+  n.bind(127.0.0.1:8024) = 0 [114]
+  n.listen(5) = 0 [0]
+-- 1 caFS
+  l.bind(127.0.0.1:8025) = 0 [114]
+  l.listen(5) = 0 [0]
+  s.connect(127.0.0.1:8025) = EINPROGRESS [104]
+  l.accept() = 127.0.0.1:any [0]
+  a.close()
+  s.close()
+  l.shutdown(2) = 0 [114]
+  l.listen(5) = 0 [0]
+  l.bind(127.0.0.1:8025) = EINVAL [0]
+  n.bind(127.0.0.1:8025) = EADDRINUSE [114]
+  l.close()
+  n.bind(127.0.0.1:8025) = 0 [114]
+  n.listen(5) = 0 [0]
+-- 1 caSF
+  l.bind(127.0.0.1:8026) = 0 [114]
+  l.listen(5) = 0 [0]
+  s.connect(127.0.0.1:8026) = EINPROGRESS [104]
+  l.accept() = 127.0.0.1:any [0]
+  s.close()
+  a.close()
+  l.shutdown(2) = 0 [114]
+  l.listen(5) = 0 [0]
+  l.bind(127.0.0.1:8026) = EINVAL [0]
+  n.bind(127.0.0.1:8026) = EADDRINUSE [114]
+  l.close()
+  n.bind(127.0.0.1:8026) = 0 [114]
+  n.listen(5) = 0 [0]
+-- 1 cS
+  l.bind(127.0.0.1:8027) = 0 [114]
+  l.listen(5) = 0 [0]
+  s.connect(127.0.0.1:8027) = EINPROGRESS [104]
+  s.close()
+  l.shutdown(2) = 0 [114]
+  l.listen(5) = 0 [0]
+  l.bind(127.0.0.1:8027) = EINVAL [0]
+  n.bind(127.0.0.1:8027) = EADDRINUSE [114]
+  l.close()
+  n.bind(127.0.0.1:8027) = 0 [114]
+  n.listen(5) = 0 [0]
+# TIME_WAIT
+  l.bind(127.0.0.1:7999) = 0 [114]
+  l.listen(5) = 0 [0]
+-- 0 client
+  s.bind(127.0.0.1:8028) = 0 [114]
+  s.connect(127.0.0.1:7999) = EINPROGRESS [104]
+  l.accept() = 127.0.0.1:8028 [0]
+  s.shutdown(1) = 0 [104]
+  a.shutdown(1) = 0 [2155]
+  s [2155]
+  s.close()
+  n.bind(127.0.0.1:8028) = EADDRINUSE [114]
+  n.names = 0.0.0.0:none ENOTCONN [114]
+  n.listen(5) = 0 [0]
+-- 0 server
+  s.bind(127.0.0.1:8029) = 0 [114]
+  s.connect(127.0.0.1:7999) = EINPROGRESS [104]
+  l.accept() = 127.0.0.1:8029 [0]
+  a.shutdown(1) = 0 [104]
+  s.shutdown(1) = 0 [2155]
+  s [2155]
+  s.close()
+  n.bind(127.0.0.1:8029) = 0 [114]
+  n.names = 127.0.0.1:8029 ENOTCONN [114]
+  n.listen(5) = 0 [0]
+-- 1 client
+  s.bind(127.0.0.1:8030) = 0 [114]
+  s.connect(127.0.0.1:7999) = EINPROGRESS [104]
+  l.accept() = 127.0.0.1:8030 [0]
+  s.shutdown(1) = 0 [104]
+  a.shutdown(1) = 0 [2155]
+  s [2155]
+  s.close()
+  n.bind(127.0.0.1:8030) = 0 [114]
+  n.names = 127.0.0.1:8030 ENOTCONN [114]
+  n.listen(5) = 0 [0]
+-- 1 server
+  s.bind(127.0.0.1:8031) = 0 [114]
+  s.connect(127.0.0.1:7999) = EINPROGRESS [104]
+  l.accept() = 127.0.0.1:8031 [0]
+  a.shutdown(1) = 0 [104]
+  s.shutdown(1) = 0 [2155]
+  s [2155]
+  s.close()
+  n.bind(127.0.0.1:8031) = 0 [114]
+  n.names = 127.0.0.1:8031 ENOTCONN [114]
+  n.listen(5) = 0 [0]
+# ports of the system
+  s.bind(127.0.0.1:none) = 0 [114]
+  s.names = 127.0.0.1:any ENOTCONN [114]
+  s.bind(127.0.0.1:80) = 0 [114]
+  s.names = 127.0.0.1:80 ENOTCONN [114]
+  s.bind(127.0.0.1:1023) = 0 [114]
+  s.names = 127.0.0.1:1023 ENOTCONN [114]
+  s.bind(10.9.9.9:80) = EADDRNOTAVAIL [114]
+  s.bind(02000000) = EINVAL [114]
+  s.bind('\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00') = EAFNOSUPPORT [114]
+  s.names = 0.0.0.0:none ENOTCONN [114]

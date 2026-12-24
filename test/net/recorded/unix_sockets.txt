@@ -1,0 +1,1023 @@
+# types must match
+  l.bind('\x00n1') = 0 [314]
+-- stream stream
+  s.connect('\x00n1') = ECONNREFUSED [314]
+  s.send(b'x', 0, '\x00n1') = ENOTSUP [314]
+  s.bind('\x00n1') = EADDRINUSE [314]
+-- stream dgram
+  s.connect('\x00n1') = ECONNREFUSED [304]
+  s.send(b'x', 0, '\x00n1') = ECONNREFUSED [304]
+  s.bind('\x00n1') = 0 [304]
+-- stream seqpacket
+  s.connect('\x00n1') = ECONNREFUSED [314]
+  s.send(b'x', 0, '\x00n1') = ENOTCONN [314]
+  s.bind('\x00n1') = 0 [314]
+  l.bind('\x00n2') = 0 [304]
+-- dgram stream
+  s.connect('\x00n2') = ECONNREFUSED [314]
+  s.send(b'x', 0, '\x00n2') = ENOTSUP [314]
+  s.bind('\x00n2') = 0 [314]
+-- dgram dgram
+  s.connect('\x00n2') = 0 [304]
+  s.send(b'x', 0, '\x00n2') = 1 [304]
+  s.bind('\x00n2') = EADDRINUSE [304]
+-- dgram seqpacket
+  s.connect('\x00n2') = ECONNREFUSED [314]
+  s.send(b'x', 0, '\x00n2') = ENOTCONN [314]
+  s.bind('\x00n2') = 0 [314]
+  l.bind('\x00n3') = 0 [314]
+-- seqpacket stream
+  s.connect('\x00n3') = ECONNREFUSED [314]
+  s.send(b'x', 0, '\x00n3') = ENOTSUP [314]
+  s.bind('\x00n3') = 0 [314]
+-- seqpacket dgram
+  s.connect('\x00n3') = ECONNREFUSED [304]
+  s.send(b'x', 0, '\x00n3') = ECONNREFUSED [304]
+  s.bind('\x00n3') = 0 [304]
+-- seqpacket seqpacket
+  s.connect('\x00n3') = ECONNREFUSED [314]
+  s.send(b'x', 0, '\x00n3') = ENOTCONN [314]
+  s.bind('\x00n3') = EADDRINUSE [314]
+# who connects to whom
+-- stream bound fresh
+  l.bind('\x00n4') = 0 [314]
+  c.connect('\x00n4') = ECONNREFUSED [314]
+  c.names = '' ENOTCONN [314]
+-- stream bound connected
+  l.bind('\x00n5') = 0 [314]
+  x.bind('\x00xn5') = 0 [314]
+  x.listen(5) = 0 [0]
+  c.connect('\x00xn5') = 0 [304]
+  c.connect('\x00n5') = ECONNREFUSED [304]
+  c.names = '' '\x00xn5' [304]
+-- stream bound pair
+  l.bind('\x00n6') = 0 [314]
+  c.connect('\x00n6') = ECONNREFUSED [304]
+  c.names = '' '' [304]
+-- stream bound listening
+  l.bind('\x00n7') = 0 [314]
+  c.bind('\x00cn7') = 0 [314]
+  c.listen(5) = 0 [0]
+  c.connect('\x00n7') = ECONNREFUSED [0]
+  c.names = '\x00cn7' ENOTCONN [0]
+-- stream bound bound
+  l.bind('\x00n8') = 0 [314]
+  c.bind('\x00cn8') = 0 [314]
+  c.connect('\x00n8') = ECONNREFUSED [314]
+  c.names = '\x00cn8' ENOTCONN [314]
+-- stream bound itself
+  l.bind('\x00n9') = 0 [314]
+  l.connect('\x00n9') = ECONNREFUSED [314]
+  l.names = '\x00n9' ENOTCONN [314]
+-- stream bound dead
+  l.bind('\x00n10') = 0 [314]
+  x.close()
+  c.connect('\x00n10') = ECONNREFUSED [2355]
+  c.names = '' '' [2355]
+-- stream bound shut
+  l.bind('\x00n11') = 0 [314]
+  c.shutdown(2) = 0 [2355]
+  c.connect('\x00n11') = ECONNREFUSED [2355]
+  c.names = '' ENOTCONN [2355]
+-- stream listening fresh
+  l.bind('\x00n12') = 0 [314]
+  l.listen(5) = 0 [0]
+  c.connect('\x00n12') = 0 [304]
+  c.names = '' '\x00n12' [304]
+-- stream listening connected
+  l.bind('\x00n13') = 0 [314]
+  l.listen(5) = 0 [0]
+  x.bind('\x00xn13') = 0 [314]
+  x.listen(5) = 0 [0]
+  c.connect('\x00xn13') = 0 [304]
+  c.connect('\x00n13') = EISCONN [304]
+  c.names = '' '\x00xn13' [304]
+-- stream listening pair
+  l.bind('\x00n14') = 0 [314]
+  l.listen(5) = 0 [0]
+  c.connect('\x00n14') = EISCONN [304]
+  c.names = '' '' [304]
+-- stream listening listening
+  l.bind('\x00n15') = 0 [314]
+  l.listen(5) = 0 [0]
+  c.bind('\x00cn15') = 0 [314]
+  c.listen(5) = 0 [0]
+  c.connect('\x00n15') = EINVAL [0]
+  c.names = '\x00cn15' ENOTCONN [0]
+-- stream listening bound
+  l.bind('\x00n16') = 0 [314]
+  l.listen(5) = 0 [0]
+  c.bind('\x00cn16') = 0 [314]
+  c.connect('\x00n16') = 0 [304]
+  c.names = '\x00cn16' '\x00n16' [304]
+-- stream listening itself
+  l.bind('\x00n17') = 0 [314]
+  l.listen(5) = 0 [0]
+  l.connect('\x00n17') = EINVAL [0]
+  l.names = '\x00n17' ENOTCONN [0]
+-- stream listening dead
+  l.bind('\x00n18') = 0 [314]
+  l.listen(5) = 0 [0]
+  x.close()
+  c.connect('\x00n18') = EISCONN [2355]
+  c.names = '' '' [2355]
+-- stream listening shut
+  l.bind('\x00n19') = 0 [314]
+  l.listen(5) = 0 [0]
+  c.shutdown(2) = 0 [2355]
+  c.connect('\x00n19') = 0 [2355]
+  c.names = '' '\x00n19' [2355]
+-- stream full fresh
+  l.bind('\x00n20') = 0 [314]
+  l.listen(0) = 0 [0]
+  f.connect('\x00n20') = 0 [304]
+  c.connect('\x00n20') = EAGAIN [314]
+  c.names = '' ENOTCONN [314]
+-- stream full connected
+  l.bind('\x00n21') = 0 [314]
+  l.listen(0) = 0 [0]
+  x.bind('\x00xn21') = 0 [314]
+  x.listen(5) = 0 [0]
+  c.connect('\x00xn21') = 0 [304]
+  f.connect('\x00n21') = 0 [304]
+  c.connect('\x00n21') = EAGAIN [304]
+  c.names = '' '\x00xn21' [304]
+-- stream full pair
+  l.bind('\x00n22') = 0 [314]
+  l.listen(0) = 0 [0]
+  f.connect('\x00n22') = 0 [304]
+  c.connect('\x00n22') = EAGAIN [304]
+  c.names = '' '' [304]
+-- stream full listening
+  l.bind('\x00n23') = 0 [314]
+  l.listen(0) = 0 [0]
+  c.bind('\x00cn23') = 0 [314]
+  c.listen(5) = 0 [0]
+  f.connect('\x00n23') = 0 [304]
+  c.connect('\x00n23') = EAGAIN [0]
+  c.names = '\x00cn23' ENOTCONN [0]
+-- stream full bound
+  l.bind('\x00n24') = 0 [314]
+  l.listen(0) = 0 [0]
+  c.bind('\x00cn24') = 0 [314]
+  f.connect('\x00n24') = 0 [304]
+  c.connect('\x00n24') = EAGAIN [314]
+  c.names = '\x00cn24' ENOTCONN [314]
+-- stream full itself
+  l.bind('\x00n25') = 0 [314]
+  l.listen(0) = 0 [0]
+  f.connect('\x00n25') = 0 [304]
+  l.connect('\x00n25') = EAGAIN [41]
+  l.names = '\x00n25' ENOTCONN [41]
+-- stream full dead
+  l.bind('\x00n26') = 0 [314]
+  l.listen(0) = 0 [0]
+  x.close()
+  f.connect('\x00n26') = 0 [304]
+  c.connect('\x00n26') = EAGAIN [2355]
+  c.names = '' '' [2355]
+-- stream full shut
+  l.bind('\x00n27') = 0 [314]
+  l.listen(0) = 0 [0]
+  c.shutdown(2) = 0 [2355]
+  f.connect('\x00n27') = 0 [304]
+  c.connect('\x00n27') = EAGAIN [2355]
+  c.names = '' ENOTCONN [2355]
+-- stream shut fresh
+  l.bind('\x00n28') = 0 [314]
+  l.listen(5) = 0 [0]
+  l.shutdown(0) = 0 [2041]
+  c.connect('\x00n28') = ECONNREFUSED [314]
+  c.names = '' ENOTCONN [314]
+-- stream shut connected
+  l.bind('\x00n29') = 0 [314]
+  l.listen(5) = 0 [0]
+  x.bind('\x00xn29') = 0 [314]
+  x.listen(5) = 0 [0]
+  c.connect('\x00xn29') = 0 [304]
+  l.shutdown(0) = 0 [2041]
+  c.connect('\x00n29') = ECONNREFUSED [304]
+  c.names = '' '\x00xn29' [304]
+-- stream shut pair
+  l.bind('\x00n30') = 0 [314]
+  l.listen(5) = 0 [0]
+  l.shutdown(0) = 0 [2041]
+  c.connect('\x00n30') = ECONNREFUSED [304]
+  c.names = '' '' [304]
+-- stream shut listening
+  l.bind('\x00n31') = 0 [314]
+  l.listen(5) = 0 [0]
+  c.bind('\x00cn31') = 0 [314]
+  c.listen(5) = 0 [0]
+  l.shutdown(0) = 0 [2041]
+  c.connect('\x00n31') = ECONNREFUSED [0]
+  c.names = '\x00cn31' ENOTCONN [0]
+-- stream shut bound
+  l.bind('\x00n32') = 0 [314]
+  l.listen(5) = 0 [0]
+  c.bind('\x00cn32') = 0 [314]
+  l.shutdown(0) = 0 [2041]
+  c.connect('\x00n32') = ECONNREFUSED [314]
+  c.names = '\x00cn32' ENOTCONN [314]
+-- stream shut itself
+  l.bind('\x00n33') = 0 [314]
+  l.listen(5) = 0 [0]
+  l.shutdown(0) = 0 [2041]
+  l.connect('\x00n33') = ECONNREFUSED [2041]
+  l.names = '\x00n33' ENOTCONN [2041]
+-- stream shut dead
+  l.bind('\x00n34') = 0 [314]
+  l.listen(5) = 0 [0]
+  x.close()
+  l.shutdown(0) = 0 [2041]
+  c.connect('\x00n34') = ECONNREFUSED [2355]
+  c.names = '' '' [2355]
+-- stream shut shut
+  l.bind('\x00n35') = 0 [314]
+  l.listen(5) = 0 [0]
+  c.shutdown(2) = 0 [2355]
+  l.shutdown(0) = 0 [2041]
+  c.connect('\x00n35') = ECONNREFUSED [2355]
+  c.names = '' ENOTCONN [2355]
+-- stream closed fresh
+  l.bind('\x00n36') = 0 [314]
+  l.listen(5) = 0 [0]
+  l.close()
+  c.connect('\x00n36') = ECONNREFUSED [314]
+  c.names = '' ENOTCONN [314]
+-- stream closed connected
+  l.bind('\x00n37') = 0 [314]
+  l.listen(5) = 0 [0]
+  x.bind('\x00xn37') = 0 [314]
+  x.listen(5) = 0 [0]
+  c.connect('\x00xn37') = 0 [304]
+  l.close()
+  c.connect('\x00n37') = ECONNREFUSED [304]
+  c.names = '' '\x00xn37' [304]
+-- stream closed pair
+  l.bind('\x00n38') = 0 [314]
+  l.listen(5) = 0 [0]
+  l.close()
+  c.connect('\x00n38') = ECONNREFUSED [304]
+  c.names = '' '' [304]
+-- stream closed listening
+  l.bind('\x00n39') = 0 [314]
+  l.listen(5) = 0 [0]
+  c.bind('\x00cn39') = 0 [314]
+  c.listen(5) = 0 [0]
+  l.close()
+  c.connect('\x00n39') = ECONNREFUSED [0]
+  c.names = '\x00cn39' ENOTCONN [0]
+-- stream closed bound
+  l.bind('\x00n40') = 0 [314]
+  l.listen(5) = 0 [0]
+  c.bind('\x00cn40') = 0 [314]
+  l.close()
+  c.connect('\x00n40') = ECONNREFUSED [314]
+  c.names = '\x00cn40' ENOTCONN [314]
+-- stream closed itself
+  l.bind('\x00n41') = 0 [314]
+  l.listen(5) = 0 [0]
+  l.close()
+-- stream closed dead
+  l.bind('\x00n42') = 0 [314]
+  l.listen(5) = 0 [0]
+  x.close()
+  l.close()
+  c.connect('\x00n42') = ECONNREFUSED [2355]
+  c.names = '' '' [2355]
+-- stream closed shut
+  l.bind('\x00n43') = 0 [314]
+  l.listen(5) = 0 [0]
+  c.shutdown(2) = 0 [2355]
+  l.close()
+  c.connect('\x00n43') = ECONNREFUSED [2355]
+  c.names = '' ENOTCONN [2355]
+-- seqpacket bound fresh
+  l.bind('\x00n44') = 0 [314]
+  c.connect('\x00n44') = ECONNREFUSED [314]
+  c.names = '' ENOTCONN [314]
+-- seqpacket bound connected
+  l.bind('\x00n45') = 0 [314]
+  x.bind('\x00xn45') = 0 [314]
+  x.listen(5) = 0 [0]
+  c.connect('\x00xn45') = 0 [304]
+  c.connect('\x00n45') = ECONNREFUSED [304]
+  c.names = '' '\x00xn45' [304]
+-- seqpacket bound pair
+  l.bind('\x00n46') = 0 [314]
+  c.connect('\x00n46') = ECONNREFUSED [304]
+  c.names = '' '' [304]
+-- seqpacket bound listening
+  l.bind('\x00n47') = 0 [314]
+  c.bind('\x00cn47') = 0 [314]
+  c.listen(5) = 0 [0]
+  c.connect('\x00n47') = ECONNREFUSED [0]
+  c.names = '\x00cn47' ENOTCONN [0]
+-- seqpacket bound bound
+  l.bind('\x00n48') = 0 [314]
+  c.bind('\x00cn48') = 0 [314]
+  c.connect('\x00n48') = ECONNREFUSED [314]
+  c.names = '\x00cn48' ENOTCONN [314]
+-- seqpacket bound itself
+  l.bind('\x00n49') = 0 [314]
+  l.connect('\x00n49') = ECONNREFUSED [314]
+  l.names = '\x00n49' ENOTCONN [314]
+-- seqpacket bound dead
+  l.bind('\x00n50') = 0 [314]
+  x.close()
+  c.connect('\x00n50') = ECONNREFUSED [2355]
+  c.names = '' '' [2355]
+-- seqpacket bound shut
+  l.bind('\x00n51') = 0 [314]
+  c.shutdown(2) = 0 [2355]
+  c.connect('\x00n51') = ECONNREFUSED [2355]
+  c.names = '' ENOTCONN [2355]
+-- seqpacket listening fresh
+  l.bind('\x00n52') = 0 [314]
+  l.listen(5) = 0 [0]
+  c.connect('\x00n52') = 0 [304]
+  c.names = '' '\x00n52' [304]
+-- seqpacket listening connected
+  l.bind('\x00n53') = 0 [314]
+  l.listen(5) = 0 [0]
+  x.bind('\x00xn53') = 0 [314]
+  x.listen(5) = 0 [0]
+  c.connect('\x00xn53') = 0 [304]
+  c.connect('\x00n53') = EISCONN [304]
+  c.names = '' '\x00xn53' [304]
+-- seqpacket listening pair
+  l.bind('\x00n54') = 0 [314]
+  l.listen(5) = 0 [0]
+  c.connect('\x00n54') = EISCONN [304]
+  c.names = '' '' [304]
+-- seqpacket listening listening
+  l.bind('\x00n55') = 0 [314]
+  l.listen(5) = 0 [0]
+  c.bind('\x00cn55') = 0 [314]
+  c.listen(5) = 0 [0]
+  c.connect('\x00n55') = EINVAL [0]
+  c.names = '\x00cn55' ENOTCONN [0]
+-- seqpacket listening bound
+  l.bind('\x00n56') = 0 [314]
+  l.listen(5) = 0 [0]
+  c.bind('\x00cn56') = 0 [314]
+  c.connect('\x00n56') = 0 [304]
+  c.names = '\x00cn56' '\x00n56' [304]
+-- seqpacket listening itself
+  l.bind('\x00n57') = 0 [314]
+  l.listen(5) = 0 [0]
+  l.connect('\x00n57') = EINVAL [0]
+  l.names = '\x00n57' ENOTCONN [0]
+-- seqpacket listening dead
+  l.bind('\x00n58') = 0 [314]
+  l.listen(5) = 0 [0]
+  x.close()
+  c.connect('\x00n58') = EISCONN [2355]
+  c.names = '' '' [2355]
+-- seqpacket listening shut
+  l.bind('\x00n59') = 0 [314]
+  l.listen(5) = 0 [0]
+  c.shutdown(2) = 0 [2355]
+  c.connect('\x00n59') = 0 [2355]
+  c.names = '' '\x00n59' [2355]
+-- seqpacket full fresh
+  l.bind('\x00n60') = 0 [314]
+  l.listen(0) = 0 [0]
+  f.connect('\x00n60') = 0 [304]
+  c.connect('\x00n60') = EAGAIN [314]
+  c.names = '' ENOTCONN [314]
+-- seqpacket full connected
+  l.bind('\x00n61') = 0 [314]
+  l.listen(0) = 0 [0]
+  x.bind('\x00xn61') = 0 [314]
+  x.listen(5) = 0 [0]
+  c.connect('\x00xn61') = 0 [304]
+  f.connect('\x00n61') = 0 [304]
+  c.connect('\x00n61') = EAGAIN [304]
+  c.names = '' '\x00xn61' [304]
+-- seqpacket full pair
+  l.bind('\x00n62') = 0 [314]
+  l.listen(0) = 0 [0]
+  f.connect('\x00n62') = 0 [304]
+  c.connect('\x00n62') = EAGAIN [304]
+  c.names = '' '' [304]
+-- seqpacket full listening
+  l.bind('\x00n63') = 0 [314]
+  l.listen(0) = 0 [0]
+  c.bind('\x00cn63') = 0 [314]
+  c.listen(5) = 0 [0]
+  f.connect('\x00n63') = 0 [304]
+  c.connect('\x00n63') = EAGAIN [0]
+  c.names = '\x00cn63' ENOTCONN [0]
+-- seqpacket full bound
+  l.bind('\x00n64') = 0 [314]
+  l.listen(0) = 0 [0]
+  c.bind('\x00cn64') = 0 [314]
+  f.connect('\x00n64') = 0 [304]
+  c.connect('\x00n64') = EAGAIN [314]
+  c.names = '\x00cn64' ENOTCONN [314]
+-- seqpacket full itself
+  l.bind('\x00n65') = 0 [314]
+  l.listen(0) = 0 [0]
+  f.connect('\x00n65') = 0 [304]
+  l.connect('\x00n65') = EAGAIN [41]
+  l.names = '\x00n65' ENOTCONN [41]
+-- seqpacket full dead
+  l.bind('\x00n66') = 0 [314]
+  l.listen(0) = 0 [0]
+  x.close()
+  f.connect('\x00n66') = 0 [304]
+  c.connect('\x00n66') = EAGAIN [2355]
+  c.names = '' '' [2355]
+-- seqpacket full shut
+  l.bind('\x00n67') = 0 [314]
+  l.listen(0) = 0 [0]
+  c.shutdown(2) = 0 [2355]
+  f.connect('\x00n67') = 0 [304]
+  c.connect('\x00n67') = EAGAIN [2355]
+  c.names = '' ENOTCONN [2355]
+-- seqpacket shut fresh
+  l.bind('\x00n68') = 0 [314]
+  l.listen(5) = 0 [0]
+  l.shutdown(0) = 0 [2041]
+  c.connect('\x00n68') = ECONNREFUSED [314]
+  c.names = '' ENOTCONN [314]
+-- seqpacket shut connected
+  l.bind('\x00n69') = 0 [314]
+  l.listen(5) = 0 [0]
+  x.bind('\x00xn69') = 0 [314]
+  x.listen(5) = 0 [0]
+  c.connect('\x00xn69') = 0 [304]
+  l.shutdown(0) = 0 [2041]
+  c.connect('\x00n69') = ECONNREFUSED [304]
+  c.names = '' '\x00xn69' [304]
+-- seqpacket shut pair
+  l.bind('\x00n70') = 0 [314]
+  l.listen(5) = 0 [0]
+  l.shutdown(0) = 0 [2041]
+  c.connect('\x00n70') = ECONNREFUSED [304]
+  c.names = '' '' [304]
+-- seqpacket shut listening
+  l.bind('\x00n71') = 0 [314]
+  l.listen(5) = 0 [0]
+  c.bind('\x00cn71') = 0 [314]
+  c.listen(5) = 0 [0]
+  l.shutdown(0) = 0 [2041]
+  c.connect('\x00n71') = ECONNREFUSED [0]
+  c.names = '\x00cn71' ENOTCONN [0]
+-- seqpacket shut bound
+  l.bind('\x00n72') = 0 [314]
+  l.listen(5) = 0 [0]
+  c.bind('\x00cn72') = 0 [314]
+  l.shutdown(0) = 0 [2041]
+  c.connect('\x00n72') = ECONNREFUSED [314]
+  c.names = '\x00cn72' ENOTCONN [314]
+-- seqpacket shut itself
+  l.bind('\x00n73') = 0 [314]
+  l.listen(5) = 0 [0]
+  l.shutdown(0) = 0 [2041]
+  l.connect('\x00n73') = ECONNREFUSED [2041]
+  l.names = '\x00n73' ENOTCONN [2041]
+-- seqpacket shut dead
+  l.bind('\x00n74') = 0 [314]
+  l.listen(5) = 0 [0]
+  x.close()
+  l.shutdown(0) = 0 [2041]
+  c.connect('\x00n74') = ECONNREFUSED [2355]
+  c.names = '' '' [2355]
+-- seqpacket shut shut
+  l.bind('\x00n75') = 0 [314]
+  l.listen(5) = 0 [0]
+  c.shutdown(2) = 0 [2355]
+  l.shutdown(0) = 0 [2041]
+  c.connect('\x00n75') = ECONNREFUSED [2355]
+  c.names = '' ENOTCONN [2355]
+-- seqpacket closed fresh
+  l.bind('\x00n76') = 0 [314]
+  l.listen(5) = 0 [0]
+  l.close()
+  c.connect('\x00n76') = ECONNREFUSED [314]
+  c.names = '' ENOTCONN [314]
+-- seqpacket closed connected
+  l.bind('\x00n77') = 0 [314]
+  l.listen(5) = 0 [0]
+  x.bind('\x00xn77') = 0 [314]
+  x.listen(5) = 0 [0]
+  c.connect('\x00xn77') = 0 [304]
+  l.close()
+  c.connect('\x00n77') = ECONNREFUSED [304]
+  c.names = '' '\x00xn77' [304]
+-- seqpacket closed pair
+  l.bind('\x00n78') = 0 [314]
+  l.listen(5) = 0 [0]
+  l.close()
+  c.connect('\x00n78') = ECONNREFUSED [304]
+  c.names = '' '' [304]
+-- seqpacket closed listening
+  l.bind('\x00n79') = 0 [314]
+  l.listen(5) = 0 [0]
+  c.bind('\x00cn79') = 0 [314]
+  c.listen(5) = 0 [0]
+  l.close()
+  c.connect('\x00n79') = ECONNREFUSED [0]
+  c.names = '\x00cn79' ENOTCONN [0]
+-- seqpacket closed bound
+  l.bind('\x00n80') = 0 [314]
+  l.listen(5) = 0 [0]
+  c.bind('\x00cn80') = 0 [314]
+  l.close()
+  c.connect('\x00n80') = ECONNREFUSED [314]
+  c.names = '\x00cn80' ENOTCONN [314]
+-- seqpacket closed itself
+  l.bind('\x00n81') = 0 [314]
+  l.listen(5) = 0 [0]
+  l.close()
+-- seqpacket closed dead
+  l.bind('\x00n82') = 0 [314]
+  l.listen(5) = 0 [0]
+  x.close()
+  l.close()
+  c.connect('\x00n82') = ECONNREFUSED [2355]
+  c.names = '' '' [2355]
+-- seqpacket closed shut
+  l.bind('\x00n83') = 0 [314]
+  l.listen(5) = 0 [0]
+  c.shutdown(2) = 0 [2355]
+  l.close()
+  c.connect('\x00n83') = ECONNREFUSED [2355]
+  c.names = '' ENOTCONN [2355]
+# a listener goes away
+-- stream False False
+  l.bind('\x00n84') = 0 [314]
+  l.listen(5) = 0 [0]
+  c.connect('\x00n84') = 0 [304]
+  l.close()
+  c.recv(99, 0) = ECONNRESET [2355]
+  c [2355]
+  c.send(b'x', 0) = EPIPE [2355]
+-- stream False True
+  l.bind('\x00n85') = 0 [314]
+  l.listen(5) = 0 [0]
+  c.connect('\x00n85') = 0 [304]
+  l.accept() = '' [0]
+  a.close()
+  l.close()
+  c.recv(99, 0) = (0, b'') [2355]
+  c [2355]
+  c.send(b'x', 0) = EPIPE [2355]
+-- stream True False
+  l.bind('\x00n86') = 0 [314]
+  l.listen(5) = 0 [0]
+  c.connect('\x00n86') = 0 [304]
+  c.send(b'abc', 0) = 3 [304]
+  l.close()
+  c.recv(99, 0) = ECONNRESET [2355]
+  c [2355]
+  c.send(b'x', 0) = EPIPE [2355]
+-- stream True True
+  l.bind('\x00n87') = 0 [314]
+  l.listen(5) = 0 [0]
+  c.connect('\x00n87') = 0 [304]
+  c.send(b'abc', 0) = 3 [304]
+  l.accept() = '' [0]
+  a.close()
+  l.close()
+  c.recv(99, 0) = ECONNRESET [2355]
+  c [2355]
+  c.send(b'x', 0) = EPIPE [2355]
+-- seqpacket False False
+  l.bind('\x00n88') = 0 [314]
+  l.listen(5) = 0 [0]
+  c.connect('\x00n88') = 0 [304]
+  l.close()
+  c.recv(99, 0) = ECONNRESET [2355]
+  c [2355]
+  c.send(b'x', 0) = EPIPE [2355]
+-- seqpacket False True
+  l.bind('\x00n89') = 0 [314]
+  l.listen(5) = 0 [0]
+  c.connect('\x00n89') = 0 [304]
+  l.accept() = '' [0]
+  a.close()
+  l.close()
+  c.recv(99, 0) = (0, b'') [2355]
+  c [2355]
+  c.send(b'x', 0) = EPIPE [2355]
+-- seqpacket True False
+  l.bind('\x00n90') = 0 [314]
+  l.listen(5) = 0 [0]
+  c.connect('\x00n90') = 0 [304]
+  c.send(b'abc', 0) = 3 [304]
+  l.close()
+  c.recv(99, 0) = ECONNRESET [2355]
+  c [2355]
+  c.send(b'x', 0) = EPIPE [2355]
+-- seqpacket True True
+  l.bind('\x00n91') = 0 [314]
+  l.listen(5) = 0 [0]
+  c.connect('\x00n91') = 0 [304]
+  c.send(b'abc', 0) = 3 [304]
+  l.accept() = '' [0]
+  a.close()
+  l.close()
+  c.recv(99, 0) = ECONNRESET [2355]
+  c [2355]
+  c.send(b'x', 0) = EPIPE [2355]
+# one end closes
+-- stream  
+  b.close()
+  a [2355]
+  a.recv(99, 0) = (0, b'') [2355]
+  a.recv(99, 0) = (0, b'') [2355]
+  a.send(b'x', 0) = EPIPE [2355]
+  a.error = 0 [2355]
+  a [2355]
+-- stream  y
+  b.send(b'y', 0) = 1 [304]
+  b.close()
+  a [2355]
+  a.recv(99, 0) = (1, b'y') [2355]
+  a.recv(99, 0) = (0, b'') [2355]
+  a.send(b'x', 0) = EPIPE [2355]
+  a.error = 0 [2355]
+  a [2355]
+-- stream x 
+  a.send(b'x', 0) = 1 [304]
+  b.close()
+  a [235d]
+  a.recv(99, 0) = ECONNRESET [2355]
+  a.recv(99, 0) = (0, b'') [2355]
+  a.send(b'x', 0) = EPIPE [2355]
+  a.error = 0 [2355]
+  a [2355]
+-- stream x y
+  a.send(b'x', 0) = 1 [304]
+  b.send(b'y', 0) = 1 [345]
+  b.close()
+  a [235d]
+  a.recv(99, 0) = (1, b'y') [235d]
+  a.recv(99, 0) = ECONNRESET [2355]
+  a.send(b'x', 0) = EPIPE [2355]
+  a.error = 0 [2355]
+  a [2355]
+-- dgram  
+  b.close()
+  a [304]
+  a.recv(99, 0) = EAGAIN [304]
+  a.recv(99, 0) = EAGAIN [304]
+  a.send(b'x', 0) = ECONNREFUSED [304]
+  a.error = 0 [304]
+  a [304]
+-- dgram  y
+  b.send(b'y', 0) = 1 [304]
+  b.close()
+  a [345]
+  a.recv(99, 0) = (1, b'y') [304]
+  a.recv(99, 0) = EAGAIN [304]
+  a.send(b'x', 0) = ECONNREFUSED [304]
+  a.error = 0 [304]
+  a [304]
+-- dgram x 
+  a.send(b'x', 0) = 1 [304]
+  b.close()
+  a [304]
+  a.recv(99, 0) = EAGAIN [304]
+  a.recv(99, 0) = EAGAIN [304]
+  a.send(b'x', 0) = ECONNREFUSED [304]
+  a.error = 0 [304]
+  a [304]
+-- dgram x y
+  a.send(b'x', 0) = 1 [304]
+  b.send(b'y', 0) = 1 [345]
+  b.close()
+  a [345]
+  a.recv(99, 0) = (1, b'y') [304]
+  a.recv(99, 0) = EAGAIN [304]
+  a.send(b'x', 0) = ECONNREFUSED [304]
+  a.error = 0 [304]
+  a [304]
+-- seqpacket  
+  b.close()
+  a [2355]
+  a.recv(99, 0) = (0, b'') [2355]
+  a.recv(99, 0) = (0, b'') [2355]
+  a.send(b'x', 0) = EPIPE [2355]
+  a.error = 0 [2355]
+  a [2355]
+-- seqpacket  y
+  b.send(b'y', 0) = 1 [304]
+  b.close()
+  a [2355]
+  a.recv(99, 0) = (1, b'y') [2355]
+  a.recv(99, 0) = (0, b'') [2355]
+  a.send(b'x', 0) = EPIPE [2355]
+  a.error = 0 [2355]
+  a [2355]
+-- seqpacket x 
+  a.send(b'x', 0) = 1 [304]
+  b.close()
+  a [235d]
+  a.recv(99, 0) = ECONNRESET [2355]
+  a.recv(99, 0) = (0, b'') [2355]
+  a.send(b'x', 0) = EPIPE [2355]
+  a.error = 0 [2355]
+  a [2355]
+-- seqpacket x y
+  a.send(b'x', 0) = 1 [304]
+  b.send(b'y', 0) = 1 [345]
+  b.close()
+  a [235d]
+  a.recv(99, 0) = ECONNRESET [2355]
+  a.recv(99, 0) = (1, b'y') [2355]
+  a.send(b'x', 0) = EPIPE [2355]
+  a.error = 0 [2355]
+  a [2355]
+# shutdown
+-- stream 0
+  b.send(b'old', 0) = 3 [304]
+  a.shutdown(0) = 0 [2345]
+  b [304]
+  b.send(b'new', 0) = EPIPE [304]
+  a.recv(99, 0) = (3, b'old') [2345]
+  a.recv(99, 0) = (0, b'') [2345]
+  a.send(b'x', 0) = 1 [2345]
+  b.recv(99, 0) = (1, b'x') [304]
+-- stream 1
+  b.send(b'old', 0) = 3 [304]
+  a.shutdown(1) = 0 [345]
+  b [2345]
+  b.send(b'new', 0) = 3 [2345]
+  a.recv(99, 0) = (6, b'oldnew') [304]
+  a.recv(99, 0) = EAGAIN [304]
+  a.send(b'x', 0) = EPIPE [304]
+  b.recv(99, 0) = (0, b'') [2345]
+-- stream 2
+  b.send(b'old', 0) = 3 [304]
+  a.shutdown(2) = 0 [2355]
+  b [2355]
+  b.send(b'new', 0) = EPIPE [2355]
+  a.recv(99, 0) = (3, b'old') [2355]
+  a.recv(99, 0) = (0, b'') [2355]
+  a.send(b'x', 0) = EPIPE [2355]
+  b.recv(99, 0) = (0, b'') [2355]
+-- dgram 0
+  b.send(b'old', 0) = 3 [304]
+  a.shutdown(0) = 0 [2345]
+  b [304]
+  b.send(b'new', 0) = EPIPE [304]
+  a.recv(99, 0) = (3, b'old') [2345]
+  a.recv(99, 0) = EAGAIN [2345]
+  a.send(b'x', 0) = 1 [2345]
+  b.recv(99, 0) = (1, b'x') [304]
+-- dgram 1
+  b.send(b'old', 0) = 3 [304]
+  a.shutdown(1) = 0 [345]
+  b [304]
+  b.send(b'new', 0) = 3 [304]
+  a.recv(99, 0) = (3, b'old') [345]
+  a.recv(99, 0) = (3, b'new') [304]
+  a.send(b'x', 0) = EPIPE [304]
+  b.recv(99, 0) = EAGAIN [304]
+-- dgram 2
+  b.send(b'old', 0) = 3 [304]
+  a.shutdown(2) = 0 [2355]
+  b [304]
+  b.send(b'new', 0) = EPIPE [304]
+  a.recv(99, 0) = (3, b'old') [2355]
+  a.recv(99, 0) = EAGAIN [2355]
+  a.send(b'x', 0) = EPIPE [2355]
+  b.recv(99, 0) = EAGAIN [304]
+-- seqpacket 0
+  b.send(b'old', 0) = 3 [304]
+  a.shutdown(0) = 0 [2345]
+  b [304]
+  b.send(b'new', 0) = EPIPE [304]
+  a.recv(99, 0) = (3, b'old') [2345]
+  a.recv(99, 0) = (0, b'') [2345]
+  a.send(b'x', 0) = 1 [2345]
+  b.recv(99, 0) = (1, b'x') [304]
+-- seqpacket 1
+  b.send(b'old', 0) = 3 [304]
+  a.shutdown(1) = 0 [345]
+  b [2345]
+  b.send(b'new', 0) = 3 [2345]
+  a.recv(99, 0) = (3, b'old') [345]
+  a.recv(99, 0) = (3, b'new') [304]
+  a.send(b'x', 0) = EPIPE [304]
+  b.recv(99, 0) = (0, b'') [2345]
+-- seqpacket 2
+  b.send(b'old', 0) = 3 [304]
+  a.shutdown(2) = 0 [2355]
+  b [2355]
+  b.send(b'new', 0) = EPIPE [2355]
+  a.recv(99, 0) = (3, b'old') [2355]
+  a.recv(99, 0) = (0, b'') [2355]
+  a.send(b'x', 0) = EPIPE [2355]
+  b.recv(99, 0) = (0, b'') [2355]
+# datagram sockets change their mind
+  x.bind('\x00x') = 0 [304]
+-- su
+  b.send(b'q', 0) = 1 [304]
+  a.connect(nothing) = 0 [304]
+  a.recv(99, 0) = EAGAIN [304]
+  a.send(b'x', 0) = ENOTCONN [304]
+  a [304]
+  x.recv(99, 0) = EAGAIN [304]
+  b.error = ECONNRESET [304]
+  b.send(b'x', 0) = 1 [304]
+  b [304]
+-- sx
+  b.send(b'q', 0) = 1 [304]
+  a.connect('\x00x') = 0 [304]
+  a.recv(99, 0) = EAGAIN [304]
+  a.send(b'x', 0) = 1 [304]
+  a [304]
+  x.recv(99, 0) = (1, b'x') [304]
+  b.error = ECONNRESET [304]
+  b.send(b'x', 0) = EPERM [304]
+  b [304]
+-- sux
+  b.send(b'q', 0) = 1 [304]
+  a.connect(nothing) = 0 [304]
+  a.connect('\x00x') = 0 [304]
+  a.recv(99, 0) = EAGAIN [304]
+  a.send(b'x', 0) = 1 [304]
+  a [304]
+  x.recv(99, 0) = (1, b'x') [304]
+  b.error = ECONNRESET [304]
+  b.send(b'x', 0) = EPERM [304]
+  b [304]
+-- un
+  a.connect(nothing) = 0 [304]
+  a.connect('\x00nobody') = ECONNREFUSED [304]
+  a.recv(99, 0) = EAGAIN [304]
+  a.send(b'x', 0) = ENOTCONN [304]
+  a [304]
+  x.recv(99, 0) = EAGAIN [304]
+  b.error = 0 [304]
+  b.send(b'x', 0) = 1 [304]
+  b [304]
+-- scx
+  b.send(b'q', 0) = 1 [304]
+  b.close()
+  a.connect('\x00x') = 0 [304]
+  a.recv(99, 0) = EAGAIN [304]
+  a.send(b'x', 0) = 1 [304]
+  a [304]
+  x.recv(99, 0) = (1, b'x') [304]
+-- xsx
+  a.connect('\x00x') = 0 [304]
+  b.send(b'q', 0) = EPERM [304]
+  a.connect('\x00x') = 0 [304]
+  a.recv(99, 0) = EAGAIN [304]
+  a.send(b'x', 0) = 1 [304]
+  a [304]
+  x.recv(99, 0) = (1, b'x') [304]
+  b.error = 0 [304]
+  b.send(b'x', 0) = EPERM [304]
+  b [304]
+# a name in use
+-- l
+  l.bind('\x00n92') = 0 [314]
+  l.listen(5) = 0 [0]
+  c.connect('\x00n92') = 0 [304]
+  l.accept() = '' [0]
+  l.close()
+  y.connect('\x00n92') = ECONNREFUSED [314]
+  z.bind('\x00n92') = 0 [314]
+  z.bind('\x00n92b') = EINVAL [314]
+-- la
+  l.bind('\x00n93') = 0 [314]
+  l.listen(5) = 0 [0]
+  c.connect('\x00n93') = 0 [304]
+  l.accept() = '' [0]
+  l.close()
+  a.close()
+  y.connect('\x00n93') = ECONNREFUSED [314]
+  z.bind('\x00n93') = 0 [314]
+  z.bind('\x00n93b') = EINVAL [314]
+-- ac
+  l.bind('\x00n94') = 0 [314]
+  l.listen(5) = 0 [0]
+  c.connect('\x00n94') = 0 [304]
+  l.accept() = '' [0]
+  a.close()
+  c.close()
+  y.connect('\x00n94') = 0 [304]
+  z.bind('\x00n94') = EADDRINUSE [314]
+  z.bind('\x00n94b') = 0 [314]
+-- a
+  l.bind('\x00n95') = 0 [314]
+  l.listen(5) = 0 [0]
+  c.connect('\x00n95') = 0 [304]
+  l.accept() = '' [0]
+  a.close()
+  y.connect('\x00n95') = 0 [304]
+  z.bind('\x00n95') = EADDRINUSE [314]
+  z.bind('\x00n95b') = 0 [314]
+-- 
+  l.bind('\x00n96') = 0 [314]
+  l.listen(5) = 0 [0]
+  c.connect('\x00n96') = 0 [304]
+  l.accept() = '' [0]
+  y.connect('\x00n96') = 0 [304]
+  z.bind('\x00n96') = EADDRINUSE [314]
+  z.bind('\x00n96b') = 0 [314]
+-- c
+  l.bind('\x00n97') = 0 [314]
+  l.listen(5) = 0 [0]
+  c.connect('\x00n97') = 0 [304]
+  l.accept() = '' [0]
+  c.close()
+  y.connect('\x00n97') = 0 [304]
+  z.bind('\x00n97') = EADDRINUSE [314]
+  z.bind('\x00n97b') = 0 [314]
+-- cl
+  l.bind('\x00n98') = 0 [314]
+  l.listen(5) = 0 [0]
+  c.connect('\x00n98') = 0 [304]
+  l.accept() = '' [0]
+  c.close()
+  l.close()
+  y.connect('\x00n98') = ECONNREFUSED [314]
+  z.bind('\x00n98') = 0 [314]
+  z.bind('\x00n98b') = EINVAL [314]
+-- lc
+  l.bind('\x00n99') = 0 [314]
+  l.listen(5) = 0 [0]
+  c.connect('\x00n99') = 0 [304]
+  l.accept() = '' [0]
+  l.close()
+  c.close()
+  y.connect('\x00n99') = ECONNREFUSED [314]
+  z.bind('\x00n99') = 0 [314]
+  z.bind('\x00n99b') = EINVAL [314]
+# urgent data
+  a.send(b'abc', 1) = 3 [304]
+  b.recv(0, 0) = (0, b'') [347]
+  b.recv(1, 3) = (1, b'c') [347]
+  b.recv(1, 1) = (1, b'c') [345]
+  b.recv(1, 1) = EINVAL [345]
+  b.recv(99, 0) = (2, b'ab') [345]
+  a.send(b'X', 1) = 1 [304]
+  b.recv(5, 0) = EAGAIN [304]
+  a.send(b'Y', 1) = 1 [304]
+  a.send(b'n', 0) = 1 [304]
+  b.recv(1, 1) = (1, b'Y') [345]
+  b.recv(5, 0) = (1, b'n') [304]
+  a.send(b'x', 1) = ENOTSUP [304]
+  b.recv(1, 1) = ENOTSUP [304]
+  a.send(b'x', 1) = ENOTSUP [304]
+  b.recv(1, 1) = ENOTSUP [304]
+# reading less than there is
+-- stream
+  a.send(b'abcdef', 0) = 6 [304]
+  a.send(b'gh', 0) = 2 [304]
+  b.recv(3, 2) = (3, b'abc') [345]
+  b.recv(3, 20) = (3, b'abc') [345]
+  b.recv(99, 0) = (5, b'defgh') [304]
+  b.recv(99, 0) = EAGAIN [304]
+  a.send(b'', 0) = 0 [304]
+  b.recv(99, 0) = EAGAIN [304]
+-- dgram
+  a.send(b'abcdef', 0) = 6 [304]
+  a.send(b'gh', 0) = 2 [304]
+  b.recv(3, 2) = (3, b'abc') [345]
+  b.recv(3, 20) = (6, b'abc') [345]
+  b.recv(99, 0) = (2, b'gh') [304]
+  b.recv(99, 0) = EAGAIN [304]
+  a.send(b'', 0) = 0 [304]
+  b.recv(99, 0) = (0, b'') [304]
+-- seqpacket
+  a.send(b'abcdef', 0) = 6 [304]
+  a.send(b'gh', 0) = 2 [304]
+  b.recv(3, 2) = (3, b'abc') [345]
+  b.recv(3, 20) = (6, b'abc') [345]
+  b.recv(99, 0) = (2, b'gh') [304]
+  b.recv(99, 0) = EAGAIN [304]
+  a.send(b'', 0) = 0 [304]
+  b.recv(99, 0) = (0, b'') [304]
+# a queue that is full
+  r.bind('\x00full') = 0 [304]
+  s.connect('\x00full') = 0 [304]
+  s.send(b'x', 0) = 1 [304]
+  s.send(b'x', 0) = 1 [304]
+  s.send(b'x', 0) = 1 [304]
+  s.send(b'x', 0) = 1 [304]
+  s.send(b'x', 0) = 1 [304]
+  s.send(b'x', 0) = 1 [304]
+  s.send(b'x', 0) = 1 [304]
+  s.send(b'x', 0) = 1 [304]
+  s.send(b'x', 0) = 1 [304]
+  s.send(b'x', 0) = 1 [304]
+  s.send(b'x', 0) = 1 [0]
+  s.send(b'x', 0) = EAGAIN [0]
+  t.send(b'x', 0, '\x00full') = EAGAIN [304]
+  r.recv(99, 0) = (1, b'x') [345]
+  s [304]
+  s.send(b'x', 0) = 1 [0]
+  r.close()
+  s [304]
+  s.send(b'x', 0) = ECONNREFUSED [304]
+  s.send(b'x', 0) = ENOTCONN [304]

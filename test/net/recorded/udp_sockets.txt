@@ -1,0 +1,521 @@
+# what gives a socket its port
+-- recv
+  s.recv(99, 0) = EAGAIN [304]
+  s.names = 0.0.0.0:none ENOTCONN [304]
+-- send
+  s.send(b'x', 0) = EDESTADDRREQ [304]
+  s.names = 0.0.0.0:any ENOTCONN [304]
+-- send nothing
+  s.send(b'', 0) = EDESTADDRREQ [304]
+  s.names = 0.0.0.0:any ENOTCONN [304]
+-- listen
+  s.listen(5) = ENOTSUP [304]
+  s.names = 0.0.0.0:none ENOTCONN [304]
+-- shutdown
+  s.shutdown(2) = ENOTCONN [2355]
+  s.names = 0.0.0.0:none ENOTCONN [2355]
+-- to port 0
+  s.send(b'x', 0, 127.0.0.1:none) = EINVAL [304]
+  s.names = 0.0.0.0:any ENOTCONN [304]
+-- urgent
+  s.send(b'x', 1) = ENOTSUP [304]
+  s.names = 0.0.0.0:any ENOTCONN [304]
+-- wrong family
+  s.send(b'x', 0, '\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00') = EAFNOSUPPORT [304]
+  s.names = 0.0.0.0:any ENOTCONN [304]
+-- too big
+  s.send(70000 bytes, 0, 127.0.0.1:9) = EMSGSIZE [304]
+  s.names = 0.0.0.0:any ENOTCONN [304]
+-- broadcast
+  s.send(b'x', 0, 255.255.255.255:9) = ENETUNREACH [304]
+  s.names = 0.0.0.0:any ENOTCONN [304]
+-- no route
+  s.send(b'x', 0, 8.8.8.8:9) = ENETUNREACH [304]
+  s.names = 0.0.0.0:any ENOTCONN [304]
+-- connect
+  s.connect(127.0.0.1:9) = 0 [304]
+  s.names = 127.0.0.1:any 127.0.0.1:9 [304]
+-- connect without route
+  s.connect(8.8.8.8:9) = ENETUNREACH [304]
+  s.names = 0.0.0.0:any ENOTCONN [304]
+# nobody there
+  s.send(b'x', 0, 127.0.0.1:9) = 1 [304]
+  s.recv(99, 0) = EAGAIN [304]
+  s.names = 0.0.0.0:any ENOTCONN [304]
+  s.connect(127.0.0.1:9) = 0 [304]
+  s.send(b'x', 0, 127.0.0.1:9) = 1 [30c]
+  s.recv(99, 0) = ECONNREFUSED [304]
+  s.names = 127.0.0.1:any 127.0.0.1:9 [304]
+  s.connect(127.0.0.2:9) = 0 [304]
+  s.send(b'x', 0, 127.0.0.1:9) = 1 [304]
+  s.recv(99, 0) = EAGAIN [304]
+  s.names = 127.0.0.1:any 127.0.0.2:9 [304]
+  s.connect(127.0.0.1:none) = 0 [304]
+  s.send(b'x', 0, 127.0.0.1:9) = 1 [30c]
+  s.recv(99, 0) = ECONNREFUSED [304]
+  s.names = 127.0.0.1:any ENOTCONN [304]
+  s.send(b'x', 0, 127.0.0.2:9) = 1 [304]
+  s.recv(99, 0) = EAGAIN [304]
+  s.names = 0.0.0.0:any ENOTCONN [304]
+  s.connect(127.0.0.1:9) = 0 [304]
+  s.send(b'x', 0, 127.0.0.2:9) = 1 [304]
+  s.recv(99, 0) = EAGAIN [304]
+  s.names = 127.0.0.1:any 127.0.0.1:9 [304]
+  s.connect(127.0.0.2:9) = 0 [304]
+  s.send(b'x', 0, 127.0.0.2:9) = 1 [30c]
+  s.recv(99, 0) = ECONNREFUSED [304]
+  s.names = 127.0.0.1:any 127.0.0.2:9 [304]
+  s.connect(127.0.0.1:none) = 0 [304]
+  s.send(b'x', 0, 127.0.0.2:9) = 1 [304]
+  s.recv(99, 0) = EAGAIN [304]
+  s.names = 127.0.0.1:any ENOTCONN [304]
+  s.send(b'x', 0, 0.0.0.0:9) = 1 [304]
+  s.recv(99, 0) = EAGAIN [304]
+  s.names = 0.0.0.0:any ENOTCONN [304]
+  s.connect(127.0.0.1:9) = 0 [304]
+  s.send(b'x', 0, 0.0.0.0:9) = 1 [30c]
+  s.recv(99, 0) = ECONNREFUSED [304]
+  s.names = 127.0.0.1:any 127.0.0.1:9 [304]
+  s.connect(127.0.0.2:9) = 0 [304]
+  s.send(b'x', 0, 0.0.0.0:9) = 1 [304]
+  s.recv(99, 0) = EAGAIN [304]
+  s.names = 127.0.0.1:any 127.0.0.2:9 [304]
+  s.connect(127.0.0.1:none) = 0 [304]
+  s.send(b'x', 0, 0.0.0.0:9) = 1 [30c]
+  s.recv(99, 0) = ECONNREFUSED [304]
+  s.names = 127.0.0.1:any ENOTCONN [304]
+# an error waits for the next call
+  s.connect(127.0.0.1:9) = 0 [304]
+-- ss
+  s.send(b'x', 0) = 1 [30c]
+  s.send(b'x', 0) = ECONNREFUSED [304]
+  s.error = 0 [304]
+  s.connect(127.0.0.1:9) = 0 [304]
+-- sr
+  s.send(b'x', 0) = 1 [30c]
+  s.recv(99, 0) = ECONNREFUSED [304]
+  s.error = 0 [304]
+  s.connect(127.0.0.1:9) = 0 [304]
+-- se
+  s.send(b'x', 0) = 1 [30c]
+  s.error = ECONNREFUSED [304]
+  s.error = 0 [304]
+  s.connect(127.0.0.1:9) = 0 [304]
+-- sc
+  s.send(b'x', 0) = 1 [30c]
+  s.connect(127.0.0.1:9) = 0 [30c]
+  s.error = ECONNREFUSED [304]
+  s.connect(127.0.0.1:9) = 0 [304]
+-- sm
+  s.send(b'x', 0) = 1 [30c]
+  s.send(b'x', 8000) = ECONNREFUSED [304]
+  s.error = 0 [304]
+  s.connect(127.0.0.1:9) = 0 [304]
+-- sus
+  s.send(b'x', 0) = 1 [30c]
+  s.connect(nothing) = 0 [30c]
+  s.send(b'x', 0) = EDESTADDRREQ [30c]
+  s.error = ECONNREFUSED [304]
+  s.connect(127.0.0.1:9) = 0 [304]
+# shutdown
+-- 0 connected
+  a.send(b'1', 0) = 1 [304]
+  a.send(b'2', 0) = 1 [304]
+  b.shutdown(0) = 0 [2345]
+  b.recv(99, 0) = (1, b'1') [2345]
+  a.send(b'3', 0) = 1 [304]
+  b.recv(99, 0) = (1, b'2') [2345]
+  b.recv(99, 0) = (1, b'3') [2345]
+  b.send(b'x', 0) = 1 [2345]
+  b.connect(nothing) = 0 [2345]
+  a.send(b'4', 0) = 1 [34d]
+  b.recv(99, 0) = EAGAIN [2345]
+  b.recv(99, 0) = EAGAIN [2345]
+-- 0 not connected
+  b.connect(nothing) = 0 [304]
+  a.send(b'1', 0) = 1 [30c]
+  a.send(b'2', 0) = ECONNREFUSED [304]
+  b.shutdown(0) = ENOTCONN [2345]
+  b.recv(99, 0) = EAGAIN [2345]
+  a.send(b'3', 0) = 1 [30c]
+  b.recv(99, 0) = EAGAIN [2345]
+  b.recv(99, 0) = EAGAIN [2345]
+  b.send(b'x', 0) = EDESTADDRREQ [2345]
+  b.connect(nothing) = 0 [2345]
+  a.send(b'4', 0) = ECONNREFUSED [304]
+  b.recv(99, 0) = EAGAIN [2345]
+  b.recv(99, 0) = EAGAIN [2345]
+-- 1 connected
+  a.send(b'1', 0) = 1 [304]
+  a.send(b'2', 0) = 1 [304]
+  b.shutdown(1) = 0 [345]
+  b.recv(99, 0) = (1, b'1') [345]
+  a.send(b'3', 0) = 1 [304]
+  b.recv(99, 0) = (1, b'2') [345]
+  b.recv(99, 0) = (1, b'3') [304]
+  b.send(b'x', 0) = EPIPE [304]
+  b.connect(nothing) = 0 [304]
+  a.send(b'4', 0) = 1 [30c]
+  b.recv(99, 0) = EAGAIN [304]
+  b.recv(99, 0) = EAGAIN [304]
+-- 1 not connected
+  b.connect(nothing) = 0 [304]
+  a.send(b'1', 0) = 1 [30c]
+  a.send(b'2', 0) = ECONNREFUSED [304]
+  b.shutdown(1) = ENOTCONN [304]
+  b.recv(99, 0) = EAGAIN [304]
+  a.send(b'3', 0) = 1 [30c]
+  b.recv(99, 0) = EAGAIN [304]
+  b.recv(99, 0) = EAGAIN [304]
+  b.send(b'x', 0) = EDESTADDRREQ [304]
+  b.connect(nothing) = 0 [304]
+  a.send(b'4', 0) = ECONNREFUSED [304]
+  b.recv(99, 0) = EAGAIN [304]
+  b.recv(99, 0) = EAGAIN [304]
+-- 2 connected
+  a.send(b'1', 0) = 1 [304]
+  a.send(b'2', 0) = 1 [304]
+  b.shutdown(2) = 0 [2355]
+  b.recv(99, 0) = (1, b'1') [2355]
+  a.send(b'3', 0) = 1 [304]
+  b.recv(99, 0) = (1, b'2') [2355]
+  b.recv(99, 0) = (1, b'3') [2355]
+  b.send(b'x', 0) = EPIPE [2355]
+  b.connect(nothing) = 0 [2355]
+  a.send(b'4', 0) = 1 [30c]
+  b.recv(99, 0) = EAGAIN [2355]
+  b.recv(99, 0) = EAGAIN [2355]
+-- 2 not connected
+  b.connect(nothing) = 0 [304]
+  a.send(b'1', 0) = 1 [30c]
+  a.send(b'2', 0) = ECONNREFUSED [304]
+  b.shutdown(2) = ENOTCONN [2355]
+  b.recv(99, 0) = EAGAIN [2355]
+  a.send(b'3', 0) = 1 [30c]
+  b.recv(99, 0) = EAGAIN [2355]
+  b.recv(99, 0) = EAGAIN [2355]
+  b.send(b'x', 0) = EDESTADDRREQ [2355]
+  b.connect(nothing) = 0 [2355]
+  a.send(b'4', 0) = ECONNREFUSED [304]
+  b.recv(99, 0) = EAGAIN [2355]
+  b.recv(99, 0) = EAGAIN [2355]
+# who hears a datagram
+  v.bind(127.0.0.1:9001) = 0 [304]
+-- 127.0.0.1 127.0.0.1 none
+  a.bind(127.0.0.1:9000) = 0 [304]
+  b.bind(127.0.0.1:9000) = 0 [304]
+  v.send(b'x', 0, 127.0.0.1:9000) = 1 [304]
+  v.send(b'y', 0, 127.0.0.2:9000) = 1 [304]
+  a.recv(99, 0) = EAGAIN [304]
+  b.recv(99, 0) = (1, b'x') [304]
+  a.close()
+  b.close()
+-- 127.0.0.1 127.0.0.1 connected
+  a.bind(127.0.0.1:9000) = 0 [304]
+  b.bind(127.0.0.1:9000) = 0 [304]
+  c.bind(0.0.0.0:9000) = 0 [304]
+  c.connect(127.0.0.1:9001) = 0 [304]
+  v.send(b'x', 0, 127.0.0.1:9000) = 1 [304]
+  v.send(b'y', 0, 127.0.0.2:9000) = 1 [304]
+  a.recv(99, 0) = EAGAIN [304]
+  b.recv(99, 0) = EAGAIN [304]
+  c.recv(99, 0) = (1, b'x') [304]
+  a.close()
+  b.close()
+  c.close()
+-- 127.0.0.1 127.0.0.1 connected to another
+  a.bind(127.0.0.1:9000) = 0 [304]
+  b.bind(127.0.0.1:9000) = 0 [304]
+  c.bind(0.0.0.0:9000) = 0 [304]
+  c.connect(127.0.0.1:9002) = 0 [304]
+  v.send(b'x', 0, 127.0.0.1:9000) = 1 [304]
+  v.send(b'y', 0, 127.0.0.2:9000) = 1 [304]
+  a.recv(99, 0) = EAGAIN [304]
+  b.recv(99, 0) = (1, b'x') [304]
+  c.recv(99, 0) = EAGAIN [304]
+  a.close()
+  b.close()
+  c.close()
+-- 127.0.0.1 0.0.0.0 none
+  a.bind(127.0.0.1:9000) = 0 [304]
+  b.bind(0.0.0.0:9000) = 0 [304]
+  v.send(b'x', 0, 127.0.0.1:9000) = 1 [304]
+  v.send(b'y', 0, 127.0.0.2:9000) = 1 [304]
+  a.recv(99, 0) = (1, b'x') [304]
+  b.recv(99, 0) = (1, b'y') [304]
+  a.close()
+  b.close()
+-- 127.0.0.1 0.0.0.0 connected
+  a.bind(127.0.0.1:9000) = 0 [304]
+  b.bind(0.0.0.0:9000) = 0 [304]
+  c.bind(0.0.0.0:9000) = 0 [304]
+  c.connect(127.0.0.1:9001) = 0 [304]
+  v.send(b'x', 0, 127.0.0.1:9000) = 1 [304]
+  v.send(b'y', 0, 127.0.0.2:9000) = 1 [304]
+  a.recv(99, 0) = EAGAIN [304]
+  b.recv(99, 0) = (1, b'y') [304]
+  c.recv(99, 0) = (1, b'x') [304]
+  a.close()
+  b.close()
+  c.close()
+-- 127.0.0.1 0.0.0.0 connected to another
+  a.bind(127.0.0.1:9000) = 0 [304]
+  b.bind(0.0.0.0:9000) = 0 [304]
+  c.bind(0.0.0.0:9000) = 0 [304]
+  c.connect(127.0.0.1:9002) = 0 [304]
+  v.send(b'x', 0, 127.0.0.1:9000) = 1 [304]
+  v.send(b'y', 0, 127.0.0.2:9000) = 1 [304]
+  a.recv(99, 0) = (1, b'x') [304]
+  b.recv(99, 0) = (1, b'y') [304]
+  c.recv(99, 0) = EAGAIN [304]
+  a.close()
+  b.close()
+  c.close()
+-- 0.0.0.0 127.0.0.1 none
+  a.bind(0.0.0.0:9000) = 0 [304]
+  b.bind(127.0.0.1:9000) = 0 [304]
+  v.send(b'x', 0, 127.0.0.1:9000) = 1 [304]
+  v.send(b'y', 0, 127.0.0.2:9000) = 1 [304]
+  a.recv(99, 0) = (1, b'y') [304]
+  b.recv(99, 0) = (1, b'x') [304]
+  a.close()
+  b.close()
+-- 0.0.0.0 127.0.0.1 connected
+  a.bind(0.0.0.0:9000) = 0 [304]
+  b.bind(127.0.0.1:9000) = 0 [304]
+  c.bind(0.0.0.0:9000) = 0 [304]
+  c.connect(127.0.0.1:9001) = 0 [304]
+  v.send(b'x', 0, 127.0.0.1:9000) = 1 [304]
+  v.send(b'y', 0, 127.0.0.2:9000) = 1 [304]
+  a.recv(99, 0) = (1, b'y') [304]
+  b.recv(99, 0) = EAGAIN [304]
+  c.recv(99, 0) = (1, b'x') [304]
+  a.close()
+  b.close()
+  c.close()
+-- 0.0.0.0 127.0.0.1 connected to another
+  a.bind(0.0.0.0:9000) = 0 [304]
+  b.bind(127.0.0.1:9000) = 0 [304]
+  c.bind(0.0.0.0:9000) = 0 [304]
+  c.connect(127.0.0.1:9002) = 0 [304]
+  v.send(b'x', 0, 127.0.0.1:9000) = 1 [304]
+  v.send(b'y', 0, 127.0.0.2:9000) = 1 [304]
+  a.recv(99, 0) = (1, b'y') [304]
+  b.recv(99, 0) = (1, b'x') [304]
+  c.recv(99, 0) = EAGAIN [304]
+  a.close()
+  b.close()
+  c.close()
+-- 0.0.0.0 0.0.0.0 none
+  a.bind(0.0.0.0:9000) = 0 [304]
+  b.bind(0.0.0.0:9000) = 0 [304]
+  v.send(b'x', 0, 127.0.0.1:9000) = 1 [304]
+  v.send(b'y', 0, 127.0.0.2:9000) = 1 [304]
+  a.recv(99, 0) = EAGAIN [304]
+  b.recv(99, 0) = (1, b'x') [345]
+  a.close()
+  b.close()
+-- 0.0.0.0 0.0.0.0 connected
+  a.bind(0.0.0.0:9000) = 0 [304]
+  b.bind(0.0.0.0:9000) = 0 [304]
+  c.bind(0.0.0.0:9000) = 0 [304]
+  c.connect(127.0.0.1:9001) = 0 [304]
+  v.send(b'x', 0, 127.0.0.1:9000) = 1 [304]
+  v.send(b'y', 0, 127.0.0.2:9000) = 1 [304]
+  a.recv(99, 0) = EAGAIN [304]
+  b.recv(99, 0) = (1, b'y') [304]
+  c.recv(99, 0) = (1, b'x') [304]
+  a.close()
+  b.close()
+  c.close()
+-- 0.0.0.0 0.0.0.0 connected to another
+  a.bind(0.0.0.0:9000) = 0 [304]
+  b.bind(0.0.0.0:9000) = 0 [304]
+  c.bind(0.0.0.0:9000) = 0 [304]
+  c.connect(127.0.0.1:9002) = 0 [304]
+  v.send(b'x', 0, 127.0.0.1:9000) = 1 [304]
+  v.send(b'y', 0, 127.0.0.2:9000) = 1 [304]
+  a.recv(99, 0) = EAGAIN [304]
+  b.recv(99, 0) = (1, b'x') [345]
+  c.recv(99, 0) = EAGAIN [304]
+  a.close()
+  b.close()
+  c.close()
+# port 0 as the other end means everybody
+  u.bind(127.0.0.1:9010) = 0 [304]
+  u.connect(127.0.0.1:none) = 0 [304]
+  u.names = 127.0.0.1:9010 ENOTCONN [304]
+  v.send(b'1', 0, 127.0.0.1:9010) = 1 [304]
+  u.recv(99, 0) = (1, b'1') [304]
+  w.bind(127.0.0.2:none) = 0 [304]
+  w.send(b'2', 0, 127.0.0.1:9010) = 1 [304]
+  u.recv(99, 0) = EAGAIN [304]
+# ports after a disconnect
+-- None False
+  s.connect(nothing) = 0 [304]
+  same port True
+  s.names = 0.0.0.0:none ENOTCONN [304]
+  s.bind(127.0.0.1:9021) = 0 [304]
+  s.names = 127.0.0.1:9021 ENOTCONN [304]
+  s.close()
+-- None True
+  s.connect(127.0.0.1:9) = 0 [304]
+  s.connect(nothing) = 0 [304]
+  same port False
+  s.names = 0.0.0.0:none ENOTCONN [304]
+  s.bind(127.0.0.1:9021) = 0 [304]
+  s.names = 127.0.0.1:9021 ENOTCONN [304]
+  s.close()
+-- (0,) False
+  s.bind(127.0.0.1:none) = 0 [304]
+  s.connect(nothing) = 0 [304]
+  same port False
+  s.names = 127.0.0.1:none ENOTCONN [304]
+  s.bind(127.0.0.1:9021) = 0 [304]
+  s.names = 127.0.0.1:9021 ENOTCONN [304]
+  s.close()
+-- (0,) True
+  s.bind(127.0.0.1:none) = 0 [304]
+  s.connect(127.0.0.1:9) = 0 [304]
+  s.connect(nothing) = 0 [304]
+  same port False
+  s.names = 127.0.0.1:none ENOTCONN [304]
+  s.bind(127.0.0.1:9021) = 0 [304]
+  s.names = 127.0.0.1:9021 ENOTCONN [304]
+  s.close()
+-- (9020,) False
+  s.bind(127.0.0.1:9020) = 0 [304]
+  s.connect(nothing) = 0 [304]
+  same port True
+  s.names = 127.0.0.1:9020 ENOTCONN [304]
+  s.bind(127.0.0.1:9021) = EINVAL [304]
+  s.names = 127.0.0.1:9020 ENOTCONN [304]
+  s.close()
+-- (9020,) True
+  s.bind(127.0.0.1:9020) = 0 [304]
+  s.connect(127.0.0.1:9) = 0 [304]
+  s.connect(nothing) = 0 [304]
+  same port True
+  s.names = 127.0.0.1:9020 ENOTCONN [304]
+  s.bind(127.0.0.1:9021) = EINVAL [304]
+  s.names = 127.0.0.1:9020 ENOTCONN [304]
+  s.close()
+-- (0, '0.0.0.0') False
+  s.bind(0.0.0.0:none) = 0 [304]
+  s.connect(nothing) = 0 [304]
+  same port False
+  s.names = 0.0.0.0:none ENOTCONN [304]
+  s.bind(127.0.0.1:9021) = 0 [304]
+  s.names = 127.0.0.1:9021 ENOTCONN [304]
+  s.close()
+-- (0, '0.0.0.0') True
+  s.bind(0.0.0.0:none) = 0 [304]
+  s.connect(127.0.0.1:9) = 0 [304]
+  s.connect(nothing) = 0 [304]
+  same port False
+  s.names = 0.0.0.0:none ENOTCONN [304]
+  s.bind(127.0.0.1:9021) = 0 [304]
+  s.names = 127.0.0.1:9021 ENOTCONN [304]
+  s.close()
+-- (9020, '0.0.0.0') False
+  s.bind(0.0.0.0:9020) = 0 [304]
+  s.connect(nothing) = 0 [304]
+  same port True
+  s.names = 0.0.0.0:9020 ENOTCONN [304]
+  s.bind(127.0.0.1:9021) = EINVAL [304]
+  s.names = 0.0.0.0:9020 ENOTCONN [304]
+  s.close()
+-- (9020, '0.0.0.0') True
+  s.bind(0.0.0.0:9020) = 0 [304]
+  s.connect(127.0.0.1:9) = 0 [304]
+  s.connect(nothing) = 0 [304]
+  same port True
+  s.names = 0.0.0.0:9020 ENOTCONN [304]
+  s.bind(127.0.0.1:9021) = EINVAL [304]
+  s.names = 0.0.0.0:9020 ENOTCONN [304]
+  s.close()
+# pieces of one datagram
+  r.bind(127.0.0.1:9030) = 0 [304]
+  q.bind(127.0.0.1:9031) = 0 [304]
+-- mms
+  s.connect(127.0.0.1:9030) = 0 [304]
+  s.send(b'ab', 8000) = 2 [304]
+  s.send(b'ab', 8000) = 2 [304]
+  s.send(b'cd', 0) = 2 [304]
+  s.send(b'.', 0) = 1 [304]
+  r.recv(99, 0) = (6, b'ababcd') [345]
+  r.recv(99, 0) = (1, b'.') [304]
+  q.recv(99, 0) = EAGAIN [304]
+  q.recv(99, 0) = EAGAIN [304]
+-- mp
+  s.connect(127.0.0.1:9030) = 0 [304]
+  s.send(b'ab', 8000) = 2 [304]
+  r.recv(99, 0) = EAGAIN [304]
+  s.send(b'.', 0) = 1 [304]
+  r.recv(99, 0) = (3, b'ab.') [304]
+  r.recv(99, 0) = EAGAIN [304]
+  q.recv(99, 0) = EAGAIN [304]
+  q.recv(99, 0) = EAGAIN [304]
+-- mt
+  s.connect(127.0.0.1:9030) = 0 [304]
+  s.send(b'ab', 8000) = 2 [304]
+  s.send(b'ef', 0, 127.0.0.1:9031) = 2 [304]
+  s.send(b'.', 0) = 1 [304]
+  r.recv(99, 0) = (4, b'abef') [345]
+  r.recv(99, 0) = (1, b'.') [304]
+  q.recv(99, 0) = EAGAIN [304]
+  q.recv(99, 0) = EAGAIN [304]
+-- mc
+  s.connect(127.0.0.1:9030) = 0 [304]
+  s.send(b'ab', 8000) = 2 [304]
+  s.connect(127.0.0.1:9031) = 0 [304]
+  s.send(b'.', 0) = 1 [304]
+  r.recv(99, 0) = EAGAIN [304]
+  r.recv(99, 0) = EAGAIN [304]
+  q.recv(99, 0) = (3, b'ab.') [304]
+  q.recv(99, 0) = EAGAIN [304]
+-- mu
+  s.connect(127.0.0.1:9030) = 0 [304]
+  s.send(b'ab', 8000) = 2 [304]
+  s.connect(nothing) = 0 [304]
+  s.send(b'.', 0) = 1 [304]
+  r.recv(99, 0) = (3, b'ab.') [304]
+  r.recv(99, 0) = EAGAIN [304]
+  q.recv(99, 0) = EAGAIN [304]
+  q.recv(99, 0) = EAGAIN [304]
+-- mx
+  s.connect(127.0.0.1:9030) = 0 [304]
+  s.send(b'ab', 8000) = 2 [304]
+  s.close()
+  r.recv(99, 0) = EAGAIN [304]
+  r.recv(99, 0) = EAGAIN [304]
+  q.recv(99, 0) = EAGAIN [304]
+  q.recv(99, 0) = EAGAIN [304]
+-- mk
+  s.connect(127.0.0.1:9030) = 0 [304]
+  s.send(b'ab', 8000) = 2 [304]
+  s.send(b'.', 0) = 1 [304]
+  r.recv(99, 0) = (2, b'ab') [345]
+  r.recv(99, 0) = (1, b'.') [304]
+  q.recv(99, 0) = EAGAIN [304]
+  q.recv(99, 0) = EAGAIN [304]
+-- mbs
+  s.connect(127.0.0.1:9030) = 0 [304]
+  s.send(b'ab', 8000) = 2 [304]
+  s.send(65500 bytes, 8000) = 65500 [304]
+  s.send(b'cd', 0) = 2 [304]
+  s.send(b'.', 0) = 1 [304]
+  r.recv(99, 0) = (99, b'abxxxxxxxxxxxxxxxxxx') [345]
+  r.recv(99, 0) = (1, b'.') [304]
+  q.recv(99, 0) = EAGAIN [304]
+  q.recv(99, 0) = EAGAIN [304]
+# reading less than there is
+  a.send(b'abcdef', 0) = 6 [304]
+  b.recv(3, 2) = (3, b'abc') [345]
+  b.recv(3, 22) = (6, b'abc') [345]
+  b.recv(0, 2) = (0, b'') [345]
+  b.recv(2, 20) = (6, b'ab') [304]
+  b.recv(99, 0) = EAGAIN [304]
+  a.send(b'', 0) = 0 [304]
+  b.recv(0, 0) = (0, b'') [304]
+  b.recv(0, 0) = EAGAIN [304]

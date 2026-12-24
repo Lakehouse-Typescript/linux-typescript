@@ -59,6 +59,8 @@ export class RealKernel implements KernelServices {
     for (const a of this.alarms) if (!a.dead && a.deadline < first) first = a.deadline;
     if (first === Infinity) return;
     this.awake = setTimeout(() => this.run(), Math.max(0, Math.ceil((first - this.now()) / 1e6)));
+    // A connection in TIME_WAIT is no reason to stay. Programs that run keep the process alive.
+    this.awake.unref();
   }
   /** Do all there is to do now. */
   run(): void {
