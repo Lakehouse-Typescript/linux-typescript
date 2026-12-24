@@ -778,3 +778,33 @@ ping ('127.0.0.3', 0) sent [('0.0.0.0', 0)] 0 10 127.0.0.3:any EINVAL 127.0.0.3:
 ping ('127.0.0.3', 0) sent [('127.0.0.1', 5)] 0 10 127.0.0.3:any EINVAL 127.0.0.3:any
 ping ('127.0.0.3', 0) sent [('224.0.0.1', 0)] 0 10 127.0.0.3:any EADDRNOTAVAIL 127.0.0.3:any
 ping ('127.0.0.3', 0) sent [('127.255.255.255', 0)] 0 10 127.0.0.3:any EADDRNOTAVAIL 127.0.0.3:any
+accepted reset 127.0.0.1 0 0 127.0.0.1:any EINVAL 127.0.0.1:any EISCONN 127.0.0.1:any
+accepted reset 127.0.0.1 5 0 127.0.0.1:5 EINVAL 127.0.0.1:5 EISCONN 127.0.0.1:5
+accepted reset 127.0.0.1 same EADDRINUSE 0.0.0.0:same EINVAL 0.0.0.0:same EISCONN 0.0.0.0:same
+accepted reset 127.0.0.2 same 0 127.0.0.2:same EINVAL 127.0.0.2:same EISCONN 127.0.0.2:same
+accepted reset 0.0.0.0 0 0 0.0.0.0:any EINVAL 0.0.0.0:any EISCONN 0.0.0.0:any
+accepted reset 9.9.9.9 0 EADDRNOTAVAIL 127.0.0.1:same EINVAL 127.0.0.1:same EISCONN 127.0.0.1:same
+accepted reset before 127.0.0.1 0 0 127.0.0.1:any EINVAL 127.0.0.1:any EISCONN 127.0.0.1:any
+accepted reset before 127.0.0.1 5 0 127.0.0.1:5 EINVAL 127.0.0.1:5 EISCONN 127.0.0.1:5
+accepted reset before 127.0.0.1 same EADDRINUSE 0.0.0.0:same EINVAL 0.0.0.0:same EISCONN 0.0.0.0:same
+accepted reset before 127.0.0.2 same 0 127.0.0.2:same EINVAL 127.0.0.2:same EISCONN 127.0.0.2:same
+accepted reset before 0.0.0.0 0 0 0.0.0.0:any EINVAL 0.0.0.0:any EISCONN 0.0.0.0:any
+accepted reset before 9.9.9.9 0 EADDRNOTAVAIL 127.0.0.1:same EINVAL 127.0.0.1:same EISCONN 127.0.0.1:same
+accepted closed 127.0.0.1 0 0 127.0.0.1:any EINVAL 127.0.0.1:any EISCONN 127.0.0.1:any
+accepted closed 127.0.0.1 5 0 127.0.0.1:5 EINVAL 127.0.0.1:5 EISCONN 127.0.0.1:5
+accepted closed 127.0.0.1 same EADDRINUSE 0.0.0.0:same EINVAL 0.0.0.0:same EISCONN 0.0.0.0:same
+accepted closed 127.0.0.2 same 0 127.0.0.2:same EINVAL 127.0.0.2:same EISCONN 127.0.0.2:same
+accepted closed 0.0.0.0 0 0 0.0.0.0:any EINVAL 0.0.0.0:any EISCONN 0.0.0.0:any
+accepted closed 9.9.9.9 0 EADDRNOTAVAIL 127.0.0.1:same EINVAL 127.0.0.1:same EISCONN 127.0.0.1:same
+accepted half closed 127.0.0.1 0 EINVAL 127.0.0.1:same EINVAL 127.0.0.1:same EISCONN 127.0.0.1:same
+accepted half closed 127.0.0.1 5 EINVAL 127.0.0.1:same EINVAL 127.0.0.1:same EISCONN 127.0.0.1:same
+accepted half closed 127.0.0.1 same EINVAL 127.0.0.1:same EINVAL 127.0.0.1:same EISCONN 127.0.0.1:same
+accepted half closed 127.0.0.2 same EINVAL 127.0.0.1:same EINVAL 127.0.0.1:same EISCONN 127.0.0.1:same
+accepted half closed 0.0.0.0 0 EINVAL 127.0.0.1:same EINVAL 127.0.0.1:same EISCONN 127.0.0.1:same
+accepted half closed 9.9.9.9 0 EADDRNOTAVAIL 127.0.0.1:same EINVAL 127.0.0.1:same EISCONN 127.0.0.1:same
+accepted disconnected 127.0.0.1 0 0 127.0.0.1:any EINVAL 127.0.0.1:any EINPROGRESS 127.0.0.1:any
+accepted disconnected 127.0.0.1 5 0 127.0.0.1:5 EINVAL 127.0.0.1:5 EINPROGRESS 127.0.0.1:5
+accepted disconnected 127.0.0.1 same EADDRINUSE 0.0.0.0:same EINVAL 0.0.0.0:0 EINPROGRESS 127.0.0.1:any
+accepted disconnected 127.0.0.2 same 0 127.0.0.2:same EINVAL 127.0.0.2:same EINPROGRESS 127.0.0.2:same
+accepted disconnected 0.0.0.0 0 0 0.0.0.0:any EINVAL 0.0.0.0:any EINPROGRESS 127.0.0.1:any
+accepted disconnected 9.9.9.9 0 EADDRNOTAVAIL 127.0.0.1:same EINVAL 127.0.0.1:0 EINPROGRESS 127.0.0.1:any

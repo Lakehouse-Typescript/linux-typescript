@@ -75,3 +75,31 @@ places = [
 ]
 for title, kind, protocol in ('raw', S.SOCK_RAW, 200), ('icmp', S.SOCK_RAW, 1), ('ping', S.SOCK_DGRAM, 1):
     run(title, kind, protocol, ['nothing', 'connected', 'disconnected', 'nowhere', 'sent'], places)
+
+
+# A connection that ended leaves its accepted socket free to bind, no matter whether that was before accept(2).
+for how in 'reset', 'reset before', 'closed', 'half closed', 'disconnected':
+    for ip, port in ('127.0.0.1', 0), ('127.0.0.1', 5), ('127.0.0.1', 'same'), ('127.0.0.2', 'same'), ('0.0.0.0', 0), ('9.9.9.9', 0):
+        with S.socket() as listener, S.socket() as other:
+            listener.bind(('127.0.0.1', 0))
+            listener.listen(5)
+            same = listener.getsockname()[1]
+            other.connect(listener.getsockname())
+            if how == 'reset before':
+                other.setsockopt(S.SOL_SOCKET, S.SO_LINGER, b'\1\0\0\0' + bytes(4))
+                other.close()
+            a = listener.accept()[0]
+            a.setblocking(False)
+            if how == 'reset':
+                other.setsockopt(S.SOL_SOCKET, S.SO_LINGER, b'\1\0\0\0' + bytes(4))
+            if how == 'disconnected':
+                disconnect(a)
+            elif how != 'reset before':
+                other.close()
+            if how == 'closed':
+                a.shutdown(1)
+            out = []
+            for call in lambda: a.bind((ip, same if port == 'same' else port)), lambda: a.listen(1), lambda: a.connect(NOBODY):
+                out += [tried(call), a.getsockname()[0] + ':same' if a.getsockname()[1] == same else name(a)]
+            print('accepted', how, ip, port, *out)
+            a.close()

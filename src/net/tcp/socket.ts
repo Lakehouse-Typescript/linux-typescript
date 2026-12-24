@@ -461,7 +461,8 @@ export class TcpSocket extends InetSocket {
     this.ns.tcp.join(s);
     c.optionsChanged();
     c.ack.tuneSendBuffer();
-    if (s.state === CLOSE) this.ns.tcp.release(s);
+    // Reset before somebody accepted it.
+    if (s.state === CLOSE) s.givePortBack();
     s.pendingError = c.failure;
     return s;
   }
