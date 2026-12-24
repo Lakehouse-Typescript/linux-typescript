@@ -35,12 +35,19 @@ class Plain implements Region {
   }
 }
 
+/** Bytes of a packet, and where in them its parts begin. */
+export interface Packet {
+  bytes: Uint8Array;
+  /** What the socket is given. Headers it does not see are in front of it. */
+  data: number;
+  network: number;
+  /** -1 without one. */
+  link: number;
+}
 /** What the program gets to see. */
 export interface Input {
   context: Uint8Array;
-  packet?: Uint8Array;
-  /** Where the network header is in the packet. */
-  networkHeader?: number;
+  packet?: Packet;
 }
 /** Where maps are found by number, and their values. */
 export interface Library {
@@ -49,7 +56,11 @@ export interface Library {
   mapOfRegion(number: number): BpfMap | undefined;
 }
 
-const NO_PACKET = new Uint8Array(0);
+const NOTHING = new Uint8Array(0);
+const NO_PACKET: Packet = { bytes: NOTHING, data: 0, network: 0, link: -1 };
+/** Offsets from here on count from the network header or the link header, see "Linux Socket Filtering" in the kernel's documentation. */
+const FROM_NETWORK = -0x100000;
+const FROM_LINK = -0x200000;
 
 export class Machine {
   /** Registers, as 64-bit numbers and as halves. The host is little-endian, like the programs. */
@@ -58,9 +69,8 @@ export class Machine {
   readonly kernel: KernelServices;
   private readonly library: Library;
   private readonly stack = new Plain(STACK, new Uint8Array(STACK_SIZE * MOST_FRAMES));
-  private context = new Plain(CONTEXT, NO_PACKET);
-  packet: Uint8Array = NO_PACKET;
-  networkHeader = 0;
+  private context = new Plain(CONTEXT, NOTHING);
+  private packet = NO_PACKET;
   /** On whose behalf, if there is somebody. */
   task: Task | null = null;
   private next: Program | null = null;
@@ -90,7 +100,7 @@ export class Machine {
     return { region: this.regionAt(this.half[n * 2 + 1]!), off: this.half[n * 2]! };
   }
   read(n: number, size: number): Uint8Array {
-    if (size === 0) return NO_PACKET;
+    if (size === 0) return NOTHING;
     const { region, off } = this.place(n);
     return readBytes(region, off, size);
   }
@@ -167,13 +177,21 @@ export class Machine {
     else if (imm & FETCH) r[src] = old;
   }
 
+  /** Where `size` bytes are that a program counts from `start`, or -1. */
+  inPacket(start: 'data' | 'network' | 'link', at: number, size: number): number {
+    const { bytes, [start]: from } = this.packet;
+    return from < 0 && start === 'link' ? -1 : from + at + size > bytes.length ? -1 : from + at;
+  }
+  packetBytes(from: number, size: number): Uint8Array {
+    return this.packet.bytes.subarray(from, from + size);
+  }
+
   // ---- the program
 
   /** The result is the lower half of register 0. */
   run(program: Program, input: Input, task: Task | null): number {
     this.context = new Plain(CONTEXT, input.context);
     this.packet = input.packet ?? NO_PACKET;
-    this.networkHeader = input.networkHeader ?? 0;
     this.task = task;
     this.next = null;
     this.region = this.stack;
@@ -243,14 +261,18 @@ export class Machine {
             continue;
           }
           {
-            const at = (op >> 5 === IND ? half[src * 2]! + imm : imm) >>> 0;
+            const k = (op >> 5 === IND ? half[src * 2]! + imm : imm) | 0;
             const size = sizeOf(op);
-            if (at + size > this.packet.length) {
+            const at = k >= 0 ? this.inPacket('data', k, size)
+              : k >= FROM_NETWORK ? this.inPacket('network', k - FROM_NETWORK, size)
+              : k >= FROM_LINK ? this.inPacket('link', k - FROM_LINK, size)
+              : -1;
+            if (at < 0) {
               r[0] = 0n;
               return;
             }
             let v = 0;
-            for (let i = 0; i < size; i++) v = v * 256 + this.packet[at + i]!;
+            for (const b of this.packetBytes(at, size)) v = v * 256 + b;
             half[0] = v;
             half[1] = 0;
           }

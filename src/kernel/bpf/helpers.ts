@@ -63,16 +63,11 @@ function parse(m: Machine, signed: boolean): number {
 }
 
 /** Packet bytes for the program, or zeros and an error. */
-function packetBytes(m: Machine, start: number, n: number, sizeAt: number): number {
-  const size = m.word(sizeAt);
-  const from = start + m.word(2);
-  const { packet } = m;
-  if (m.word(2) > 0xffff || from + size > packet.length) {
-    m.write(n, new Uint8Array(size));
-    return -EFAULT;
-  }
-  m.write(n, packet.subarray(from, from + size));
-  return 0;
+function packetBytes(m: Machine, start: 'data' | 'network' | 'link'): number {
+  const size = m.word(4);
+  const from = m.word(2) > 0xffff ? -1 : m.inPacket(start, m.word(2), size);
+  m.write(3, from < 0 ? new Uint8Array(size) : m.packetBytes(from, size));
+  return from < 0 ? -EFAULT : 0;
 }
 
 export const HELPERS: Readonly<Record<number, Helper>> = {
@@ -115,11 +110,11 @@ export const HELPERS: Readonly<Record<number, Helper>> = {
       return m.task ? 0 : -EINVAL;
     },
   },
-  26: { name: 'skb_load_bytes', args: ['ctx', 'any', 'emptyMem', 'size'], returns: 'number', packet: true, run: (m) => packetBytes(m, 0, 3, 4) },
+  26: { name: 'skb_load_bytes', args: ['ctx', 'any', 'emptyMem', 'size'], returns: 'number', packet: true, run: (m) => packetBytes(m, 'data') },
   42: { name: 'get_numa_node_id', args: [], returns: 'number', run: () => 0 },
   68: {
     name: 'skb_load_bytes_relative', args: ['ctx', 'any', 'emptyMem', 'size', 'any'], returns: 'number', packet: true,
-    run: (m) => packetBytes(m, m.word(5) === 1 ? m.networkHeader : 0, 3, 4),
+    run: (m) => packetBytes(m, m.word(5) === 1 ? 'network' : 'link'),
   },
   80: { name: 'get_current_cgroup_id', args: [], returns: 'number', run: (m) => m.task?.cgroup.id ?? 0 },
   87: {

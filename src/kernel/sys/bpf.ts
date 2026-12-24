@@ -348,7 +348,7 @@ function run(t: Task, a: Attributes): number {
   view.setUint32(40, 1, true);
   let result = 0;
   for (let i = Math.max(1, a.u32(32)); i > 0; i--) {
-    result = t.kernel.bpf.run(program, { context: context.slice(), packet: inner }, t);
+    result = t.kernel.bpf.run(program, { context: context.slice(), packet: { bytes: packet, data: ETHERNET_HEAD, network: ETHERNET_HEAD, link: 0 } }, t);
     if (t.interrupted) break;
   }
   a.put32(4, result);

@@ -43,6 +43,8 @@ export class SocketProgram {
       view.setUint32(28, 0x0081, true);
     }
     view.setUint32(40, c.ifindex ?? 0, true);
-    return this.bpf.run(this.program, { context, packet: c.data, networkHeader: c.net ?? 0 });
+    const bytes = c.whole ?? c.data;
+    const data = bytes.length - c.data.length;
+    return this.bpf.run(this.program, { context, packet: { bytes, data, network: data + (c.net ?? 0), link: c.link === undefined ? -1 : data + c.link } });
   }
 }
