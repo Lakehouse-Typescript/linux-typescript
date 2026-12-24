@@ -1,7 +1,7 @@
 /** Pipes and FIFOs, see pipe(7) and fifo(7). */
 import type { TaskContext } from '../kernel/context.ts';
 import { CAP_SYS_ADMIN, CAP_SYS_RESOURCE } from '../kernel/cred.ts';
-import { EAGAIN, EBUSY, EINVAL, ENFILE, ENOTTY, ENXIO, EPERM, EPIPE, fail, RESTART_IF_ALLOWED } from '../kernel/errno.ts';
+import { EAGAIN, EBUSY, EFAULT, EINVAL, ENFILE, ENOTTY, ENXIO, EPERM, EPIPE, fail, RESTART_IF_ALLOWED } from '../kernel/errno.ts';
 import type { IoBuf } from '../kernel/iobuf.ts';
 import { SIGPIPE } from '../kernel/signals.ts';
 import { POLLERR, POLLHUP, POLLIN, POLLOUT, POLLRDNORM, POLLWRNORM, WaitQueue } from '../kernel/wait.ts';
@@ -92,17 +92,16 @@ export class Pipe {
       let got: number;
       try {
         got = buf.take(slot!.bytes.subarray(slot!.end, slot!.end + want));
+        // A chunk that ends in bad memory does not count at all.
+        if (got < want) fail(EFAULT);
       } catch (e) {
         if (fresh) spare.push(slot!.bytes);
         if (done > 0) break;
         throw e;
       }
-      if (got > 0) {
-        slot!.end += got;
-        if (fresh) this.slots.push(slot!);
-        done += got;
-      }
-      if (got < want) break;
+      slot!.end += got;
+      if (fresh) this.slots.push(slot!);
+      done += got;
     }
     if (done > 0) this.dataQueue.wake(POLLIN | POLLRDNORM);
     return done;
@@ -122,6 +121,7 @@ export class Pipe {
       let got: number;
       try {
         got = buf.put(s.bytes.subarray(s.start, s.start + want));
+        if (got < want) fail(EFAULT);
       } catch (e) {
         if (done > 0) break;
         throw e;
@@ -133,7 +133,6 @@ export class Pipe {
         this.dropFirst();
         if (packet) break;
       }
-      if (got < want) break;
     }
     if (done > 0 && (wasFull || !this.full)) this.roomQueue.wake(POLLOUT | POLLWRNORM);
     return done;
@@ -258,34 +257,37 @@ export class PipeFile extends OpenFile {
       if (pipe.fits(total, packet)) return pipe.push(buf, packet);
       return wait ? this.waitForRoom(task, buf, total, packet) : fail(EAGAIN);
     }
+    let n = 0;
     if (pipe.fits(1, packet)) {
-      const n = pipe.push(buf, packet);
+      n = pipe.push(buf, packet);
       if (n === total || !wait || (n > 0 && pipe.fits(1, packet))) return n;
     } else if (!wait) {
       return fail(EAGAIN);
     }
-    return this.waitForRoom(task, buf, total, packet);
+    return this.waitForRoom(task, buf, total, packet, n);
   }
   private broken(task: TaskContext): number {
     task.raise(SIGPIPE);
     return fail(EPIPE);
   }
-  private *waitForRoom(task: TaskContext, buf: IoBuf, total: number, packet: boolean): Blocking<number> {
+  private *waitForRoom(task: TaskContext, buf: IoBuf, total: number, packet: boolean, done = 0): Blocking<number> {
     const { pipe } = this;
-    while (buf.left > 0) {
-      const done = total - buf.left;
+    while (done < total) {
       if (pipe.readers === 0) return done > 0 ? done : this.broken(task);
       // Small writes stay in one piece.
       const need = total <= PIPE_BUF ? total : 1;
       if (pipe.fits(need, packet)) {
-        const before = buf.left;
-        pipe.push(buf, packet);
-        if (buf.left === before) break;
+        try {
+          done += pipe.push(buf, packet);
+        } catch (e) {
+          if (done === 0) throw e;
+          break;
+        }
         continue;
       }
-      if ((yield* task.sleep(pipe.roomQueue)) === 'signal') return total - buf.left > 0 ? total - buf.left : -RESTART_IF_ALLOWED;
+      if ((yield* task.sleep(pipe.roomQueue)) === 'signal') return done > 0 ? done : -RESTART_IF_ALLOWED;
     }
-    return total - buf.left;
+    return done;
   }
 
   override poll(): number {
