@@ -1,12 +1,13 @@
 /** A segment arrives: RFC 9293 3.10.7, with the hardening of RFC 5961 and timestamps of RFC 7323. */
-import { ECONNREFUSED } from '../../kernel/errno.ts';
+import { ECONNREFUSED, ECONNRESET } from '../../kernel/errno.ts';
 import { POLLIN, POLLPRI, POLLRDBAND, POLLRDNORM } from '../../kernel/wait.ts';
 import type { Packet } from '../packet.ts';
 import type { Conn } from './conn.ts';
-import { ACK, FIN, RST, SYN, URG } from './header.ts';
+import { WAIT_RTO } from './conn.ts';
+import { ACK, CWR, ECE, FIN, RST, SYN, URG } from './header.ts';
 import type { Header } from './header.ts';
 import { near } from './queues.ts';
-import { challenge, DELAY, EARLY_DELAY, pushOut, sendAck, sendReset, sendSyn } from './send.ts';
+import { challenge, DELAY, pushOut, sendAck, sendSyn, SOON } from './send.ts';
 import { CLOSE, ESTABLISHED, FIN_WAIT1, FIN_WAIT2, SYN_RECV, SYN_SENT, TIME_WAIT } from './states.ts';
 
 /** Timestamps older than this say nothing any more, RFC 7323 5.5. */
@@ -33,14 +34,22 @@ export function readSyn(c: Conn, h: Header): void {
   c.window = c.maxWindow = h.window;
   c.windowSeq = h.seq;
   c.windowAck = c.iss;
+  readEcn(c, h);
   c.optionsChanged();
   c.receiveMss = Math.min(c.mss, 536);
+}
+
+/** Congestion marks are used when the caller asks for them and the other one agrees, RFC 3168 6.1.1. */
+function readEcn(c: Conn, h: Header): void {
+  const both = h.flags & (ECE | CWR);
+  if (h.flags & ACK) c.ecnOn = c.ecnAsked && both === ECE;
+  else c.ecnOn = both === (ECE | CWR) && c.ns.sysctl.tcp_ecn !== 0;
 }
 
 export function segmentArrived(c: Conn, p: Packet, h: Header): void {
   const length = p.length - h.size;
   c.segmentsIn += packetsIn(p, length);
-  if (c.state === SYN_SENT) return answerArrived(c, p, h, length);
+  if (c.state === SYN_SENT) return answerArrived(c, p, h);
   const { in: q } = c;
   const { flags } = h;
   const now = c.now();
@@ -73,10 +82,17 @@ export function segmentArrived(c: Conn, p: Packet, h: Header): void {
       return;
     }
     if (!(flags & ACK)) {
-      // Our answer got lost.
-      if (seq === c.irs && !c.held) sendSyn(c);
+      // Either our answer got lost, or the other end has forgotten its first attempt and starts anew.
+      if (seq === c.irs) {
+        if (!c.held) sendSyn(c);
+      } else if (c.listener) {
+        c.ns.tcp.resetFor(p, h);
+        c.finish();
+      } else challenge(c);
       return;
     }
+    if (c.sackOn && c.ns.sysctl.tcp_dsack) c.duplicate = [seq, seq + 1];
+    c.ackNow = true;
     seq++;
   }
   if (!(flags & ACK)) return;
@@ -90,6 +106,7 @@ export function segmentArrived(c: Conn, p: Packet, h: Header): void {
   c.keepProbes = 0;
   // Whoever hears from the other end stops waiting for the rest of a piece.
   if (c.more && (c.out.una === c.next || flags & FIN)) c.more = false;
+  if (c.ecnOn) marks(c, p, h, length);
   if (!acknowledgement(c, h, seq, length)) return;
   if (c.state === TIME_WAIT) return;
   if (flags & URG) urgentNews(c, seq, h.urgent);
@@ -109,11 +126,27 @@ function answerOld(c: Conn, seq: number, length: number, now: number): void {
   } else if (c.answers.allow(now, 500e6)) sendAck(c);
 }
 
+/** What routers and the other end say about congestion, RFC 3168 6.1.3. */
+function marks(c: Conn, p: Packet, h: Header, length: number): void {
+  if (length > 0) {
+    if (h.flags & CWR) {
+      c.echoing = false;
+      c.ackNow = true;
+    }
+    const mark = p.tos & 3;
+    if (mark !== 0) c.ecnSeen = true;
+    if (mark === 3) c.echoing = true;
+  }
+  if (h.flags & ECE) c.ack.congestionEchoed(near(c.out.una, h.ack));
+}
+
 /** In reply to our SYN. */
-function answerArrived(c: Conn, p: Packet, h: Header, length: number): void {
+function answerArrived(c: Conn, p: Packet, h: Header): void {
   const { flags } = h;
   if (flags & ACK && near(c.next, h.ack) !== c.next) {
     if (!(flags & RST)) c.ns.tcp.resetFor(p, h);
+    // The other end remembered an old connection, and now it does not any more.
+    if (c.ack.timeouts === 0) c.waitFor(WAIT_RTO, SOON);
     return;
   }
   if (flags & RST) {
@@ -132,7 +165,6 @@ function answerArrived(c: Conn, p: Packet, h: Header, length: number): void {
   c.out.una = c.next;
   c.windowAck = c.next;
   c.established();
-  if (length > 0 || flags & FIN) text(c, p, h, h.seq + 1, length);
   c.sock.connected(c);
   pushOut(c);
   // Data that was waiting for the connection carries the acknowledgement.
@@ -172,7 +204,7 @@ function resetArrived(c: Conn): void {
   const { listener } = c;
   if (c.state === SYN_RECV) {
     if (listener) c.ns.mib.tcpExt.EmbryonicRsts++;
-    c.fail(ECONNREFUSED);
+    c.fail(ECONNRESET);
   } else c.reset();
 }
 
@@ -185,7 +217,7 @@ function acknowledgement(c: Conn, h: Header, seq: number, length: number): boole
     return false;
   }
   if (ack < una) {
-    if (ack < una - Math.max(c.maxWindow, 65535)) {
+    if (ack < Math.max(una - Math.max(c.maxWindow, 65535), c.iss + 1)) {
       challenge(c);
       return false;
     }
@@ -219,8 +251,8 @@ function urgentNews(c: Conn, seq: number, pointer: number): void {
   const { in: q } = c;
   if (c.state !== ESTABLISHED && c.state !== FIN_WAIT1 && c.state !== FIN_WAIT2) return;
   // By tradition the pointer names the byte after the urgent one.
-  const at = seq + pointer - (c.ns.sysctl.tcp_stdurg ? 0 : 1);
-  if (pointer === 0 || at < q.copied || at < q.next || at <= c.urgentAt) return;
+  const at = seq + pointer - (c.ns.sysctl.tcp_stdurg || pointer === 0 ? 0 : 1);
+  if (at < q.copied || at < q.next || at <= c.urgentAt) return;
   // A reader that stands right in front of the old urgent byte will not get it any more.
   if (c.urgentAt === q.copied && q.unread > 0 && !c.sock.oobInline) c.consumed(1);
   c.urgentAt = at;
@@ -233,12 +265,12 @@ function text(c: Conn, p: Packet, h: Header, seq: number, length: number): void 
   const { in: q, ns } = c;
   if (c.state !== ESTABLISHED && c.state !== FIN_WAIT1 && c.state !== FIN_WAIT2) return;
   let data = p.payload(h.size);
-  if (h.flags & FIN) c.finAt = seq + length;
+  if (h.flags & FIN && seq + length <= c.edge) q.endsAt(seq + length);
   if (length > 0) {
     if (c.orphan || (c.sock.deaf && c.state !== ESTABLISHED)) {
       // Nobody is left who could read it, RFC 9293 3.6.1.
       ns.mib.tcpExt.TCPAbortOnData++;
-      sendReset(c);
+      ns.tcp.resetFor(p, h);
       if (c.orphan) c.finish();
       else c.reset();
       return;
@@ -268,22 +300,29 @@ function text(c: Conn, p: Packet, h: Header, seq: number, length: number): void 
     if (seq === q.next) {
       q.append(data);
       if (q.hasEarly) {
-        q.catchUp();
+        const duplicate = q.catchUp();
+        if (duplicate && c.sackOn && ns.sysctl.tcp_dsack) c.duplicate ??= duplicate;
         c.ackNow = true;
       }
     } else {
       ns.mib.tcpExt.TCPOFOQueue++;
       const duplicate = q.insertEarly(seq, data);
-      if (duplicate && c.sackOn && ns.sysctl.tcp_dsack) c.duplicate = duplicate;
-      c.ackNow = true;
+      if (duplicate && c.sackOn && ns.sysctl.tcp_dsack) {
+        // Every report counts.
+        if (c.duplicate !== null) sendAck(c);
+        c.duplicate = duplicate;
+      }
+      // Three are enough to tell that something is missing.
+      if (c.sackOn && ++c.early > 3 && c.early - 3 <= ns.sysctl.tcp_comp_sack_nr) c.ackSoon = true;
+      else c.ackNow = true;
     }
   } else if (seq > q.next) c.ackNow = true;
   c.bytesReceived += q.next - before;
-  const fin = q.next === c.finAt && !q.ended;
+  const fin = q.next === q.endAt && !q.ended;
   if (fin) {
     q.finish();
     // Often the program closes its end at once, and one segment can say both.
-    if (c.state === ESTABLISHED && !c.ackNow && c.acked === before && data.length === 0) c.ackTimer.set(c.now() + (c.dataIn === 0 ? EARLY_DELAY : DELAY));
+    if (c.state === ESTABLISHED && !c.ackNow && c.acked === before) c.ackTimer.set(c.now() + (c.dataIn === 0 ? SOON : DELAY));
     else c.ackNow = true;
     c.finArrived();
     if (!c.orphan) c.sock.peerFinished(c);
@@ -296,7 +335,9 @@ function answer(c: Conn, now: number): void {
   if (c.state === CLOSE || c.state === TIME_WAIT) return;
   if (c.out.hasUnsent) pushOut(c);
   const pending = c.in.next - c.acked;
-  if (c.ackNow || (pending > 0 && !(c.finAt >= 0 && c.ackTimer.active) && (pending > c.receiveMss || (c.quick > 0 && !c.interactive) || c.sock.quickAck))) sendAck(c);
+  if (c.ackSoon && !c.ackNow) {
+    c.ackTimer.set(Math.min(c.ackTimer.deadline, now + Math.min(c.ack.srtt / 20, c.ns.sysctl.tcp_comp_sack_delay_ns)));
+  } else if (c.ackNow || (pending > 0 && !(c.in.endAt >= 0 && c.ackTimer.active) && (pending > c.receiveMss || (c.quick > 0 && !c.interactive) || c.sock.quickAck))) sendAck(c);
   else if (pending > 0 && !c.ackTimer.active) c.ackTimer.set(now + DELAY);
 }
 

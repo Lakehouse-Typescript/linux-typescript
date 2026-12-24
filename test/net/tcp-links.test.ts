@@ -58,7 +58,7 @@ function run(seed: number): { seconds: number; bytes: number; lost: number } | n
   const delay = pick(d, 0.0001, 0.005, 0.05, 0.3);
   const quality: Quality = {
     rate: pick(d, 1e5, 1e6, 1e7, 1e9), delay, jitter: pick(d, 0, 0, delay / 10, delay * 2), loss: bad * d(),
-    duplicate: pick(d, 0, 0, 0.1), damage: pick(d, 0, 0, 0.02), queue: pick(d, 2e4, 1e5, 1e6),
+    duplicate: pick(d, 0, 0, 0.1), damage: pick(d, 0, 0, 0.02), queue: pick(d, 2e4, 1e5, 1e6), marks: d() < 0.3,
   };
   const [a, b] = cable(w.ns, far, quality, d, pick(d, 576, 1280, 1500, 1500, 9000));
   for (const ns of [w.ns, far]) {
@@ -66,6 +66,7 @@ function run(seed: number): { seconds: number; bytes: number; lost: number } | n
     if (d() < 0.2) sysctl.tcp_sack = 0;
     if (d() < 0.2) sysctl.tcp_timestamps = 0;
     if (d() < 0.2) sysctl.tcp_window_scaling = 0;
+    if (d() < 0.3) sysctl.tcp_ecn = 1;
   }
   if (process.env.NET_DUMP) {
     for (const [name, end] of [['>', a], ['<', b]] as const) end.watch = (f) => (console.log(name, (w.kernel.now() / 1e9 - 1).toFixed(6), describe(f)), false);

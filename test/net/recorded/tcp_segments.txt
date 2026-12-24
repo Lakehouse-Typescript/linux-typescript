@@ -1,0 +1,760 @@
+# SYNs and what they are answered with
+    nothing
+    > SA seq 0 ack 1 win 64240 mss 1460
+    usual
+    > SA seq 0 ack 1 win 65160 mss 1460 sack ok echo 77 scale 7
+    without SACK
+    > SA seq 0 ack 1 win 65160 mss 1460 echo 77 scale 7
+    without stamps
+    > SA seq 0 ack 1 win 64240 mss 1460 sack ok scale 7
+    only stamps
+    > SA seq 0 ack 1 win 65160 mss 1460 echo 5
+    only scale
+    > SA seq 0 ack 1 win 64240 mss 1460 scale 7
+    mss 0
+    > SA seq 0 ack 1 win 64240 mss 1460 sack ok
+    mss 1
+    > SA seq 0 ack 1 win 64240 mss 1460 sack ok
+    mss 100
+    > SA seq 0 ack 1 win 64240 mss 1460 sack ok
+    mss 9000
+    > SA seq 0 ack 1 win 64240 mss 1460 sack ok
+    mss 65535
+    > SA seq 0 ack 1 win 64240 mss 1460 sack ok
+    scale 14
+    > SA seq 0 ack 1 win 64240 mss 1460 sack ok scale 7
+    scale 15
+    > SA seq 0 ack 1 win 64240 mss 1460 sack ok scale 7
+    scale 255
+    > SA seq 0 ack 1 win 64240 mss 1460 sack ok scale 7
+    stamp 0
+    > SA seq 0 ack 1 win 65160 mss 1460 sack ok echo 0
+    unknown
+    > SA seq 0 ack 1 win 64240 mss 1460
+    length 0
+    > SA seq 0 ack 1 win 64240 mss 1460
+    length 1
+    > SA seq 0 ack 1 win 64240 mss 1460
+    too long
+    > SA seq 0 ack 1 win 64240 mss 1460
+    short mss
+    > SA seq 0 ack 1 win 64240 mss 1460
+    long mss
+    > SA seq 0 ack 1 win 64240 mss 1460
+    end first
+    > SA seq 0 ack 1 win 64240 mss 1460
+    mss twice
+    > SA seq 0 ack 1 win 64240 mss 1460
+    SYN FIN
+    > nothing
+    SYN RST
+    > nothing
+    SYN PSH URG
+    > SA seq 0 ack 1 win 64240 mss 1460
+    SYN ECE CWR
+    > SAE seq 0 ack 1 win 64240 mss 1460
+    SYN ACK
+    > R seq ?
+    FIN
+    > nothing
+    ACK
+    > R seq ?
+    nothing
+    > nothing
+    RST
+    > nothing
+    FIN ACK
+    > R seq ?
+    all
+    > nothing
+    SYN with data
+    > SA seq 0 ack 1 win 64240 mss 1460
+    all data
+    > A seq 1 ack 6
+# a port where nobody listens
+    SYN
+    > RA seq zero ack 1
+    SYN data
+    > RA seq zero ack 4
+    SYN FIN
+    > RA seq zero ack 2
+    ACK
+    > R seq ?
+    ACK data
+    > R seq ?
+    FIN
+    > RA seq zero ack 1
+    FIN ACK
+    > R seq ?
+    nothing
+    > RA seq zero ack 0
+    RST
+    > nothing
+    RST ACK
+    > nothing
+# while we wait for the third segment
+  SYN again
+    > SA seq 0 ack 1 win 64240 mss 1460 sack ok
+    S seq 0 ack None +0
+    > SA seq 0 ack 1 win 64240 mss 1460 sack ok
+  another SYN
+    > SA seq 0 ack 1 win 64240 mss 1460 sack ok
+    S seq 50 ack None +0
+    > RA seq zero ack 51
+    S seq 0 ack None +0
+    > SA seq 0 ack 1 win 64240 mss 1460
+     seq 1 ack 1 +0
+    > nothing
+  wrong ACK
+    > SA seq 0 ack 1 win 64240 mss 1460 sack ok
+     seq 1 ack 2 +0
+    > R seq 2
+  ACK of nothing
+    > SA seq 0 ack 1 win 64240 mss 1460 sack ok
+     seq 1 ack 0 +0
+    > R seq 0
+  RST
+    > SA seq 0 ack 1 win 64240 mss 1460 sack ok
+    R seq 1 ack None +0
+    > nothing
+     seq 1 ack 1 +0
+    > R seq 1
+  RST elsewhere
+    > SA seq 0 ack 1 win 64240 mss 1460 sack ok
+    R seq 9 ack None +0
+    > A seq 1 ack 1
+     seq 1 ack 1 +0
+    > nothing
+  RST outside
+    > SA seq 0 ack 1 win 64240 mss 1460 sack ok
+    R seq 0 ack None +0
+    > nothing
+    R seq 100000 ack None +0
+    > nothing
+     seq 1 ack 1 +0
+    > nothing
+  data
+    > SA seq 0 ack 1 win 64240 mss 1460 sack ok
+     seq 1 ack 1 +5
+    > A seq 1 ack 6
+  data and FIN
+    > SA seq 0 ack 1 win 64240 mss 1460 sack ok
+    F seq 1 ack 1 +5
+    > later A seq 1 ack 7
+  data ahead
+    > SA seq 0 ack 1 win 64240 mss 1460 sack ok
+     seq 6 ack 1 +5
+    > A seq 1 ack 1 sack 6-11
+     seq 1 ack 1 +5
+    > A seq 1 ack 11
+  FIN
+    > SA seq 0 ack 1 win 64240 mss 1460 sack ok
+    F seq 1 ack 1 +0
+    > later A seq 1 ack 2
+  no ACK
+    > SA seq 0 ack 1 win 64240 mss 1460 sack ok
+     seq 1 ack None +0
+    > nothing
+  outside
+    > SA seq 0 ack 1 win 64240 mss 1460 sack ok
+     seq 100000 ack 1 +0
+    > A seq 1 ack 1
+  l.close()
+# while we connect
+  usual
+  c.connect(10.7.0.9:80) = EINPROGRESS [0]
+    > S seq 0 win 64240 mss 1460 sack ok echo 0 scale 7
+    S seq 0 ack 1 +0
+    > A seq 1 ack 1
+  c [104]
+  c.error = 0 [104]
+  c.recv(99, 0) = EAGAIN [104]
+  c.close()
+    > FA seq 1 ack 1
+  wrong ACK
+  c.connect(10.7.0.9:80) = EINPROGRESS [0]
+    > S seq 0 win 64240 mss 1460 sack ok echo 0 scale 7
+    S seq 0 ack 5 +0
+    > R seq 5
+    > S seq 0 win 64240 mss 1460 sack ok echo 0 scale 7
+  c [0]
+    S seq 0 ack 0 +0
+    > R seq 0
+  c [0]
+    S seq 0 ack 1 +0
+    > A seq 1 ack 1
+  c [104]
+  c.error = 0 [104]
+  c.recv(99, 0) = EAGAIN [104]
+  c.close()
+    > FA seq 1 ack 1
+  refused
+  c.connect(10.7.0.9:80) = EINPROGRESS [0]
+    > S seq 0 win 64240 mss 1460 sack ok echo 0 scale 7
+    R seq 0 ack 1 +0
+    > nothing
+  c [215d]
+  c.error = ECONNREFUSED [2155]
+  c.recv(99, 0) = (0, b'') [2155]
+  c.close()
+    > nothing
+  refused wrongly
+  c.connect(10.7.0.9:80) = EINPROGRESS [0]
+    > S seq 0 win 64240 mss 1460 sack ok echo 0 scale 7
+    R seq 0 ack 5 +0
+    > S seq 0 win 64240 mss 1460 sack ok echo 0 scale 7
+  c [0]
+    R seq 0 ack None +0
+    > nothing
+  c [0]
+    S seq 0 ack 1 +0
+    > A seq 1 ack 1
+  c [104]
+  c.error = 0 [104]
+  c.recv(99, 0) = EAGAIN [104]
+  c.close()
+    > FA seq 1 ack 1
+  only ACK
+  c.connect(10.7.0.9:80) = EINPROGRESS [0]
+    > S seq 0 win 64240 mss 1460 sack ok echo 0 scale 7
+     seq 0 ack 1 +0
+    > nothing
+  c [0]
+     seq 0 ack 7 +0
+    > R seq 7
+    > S seq 0 win 64240 mss 1460 sack ok echo 0 scale 7
+  c [0]
+    S seq 0 ack 1 +0
+    > A seq 1 ack 1
+  c [104]
+  c.error = 0 [104]
+  c.recv(99, 0) = EAGAIN [104]
+  c.close()
+    > FA seq 1 ack 1
+  both
+  c.connect(10.7.0.9:80) = EINPROGRESS [0]
+    > S seq 0 win 64240 mss 1460 sack ok echo 0 scale 7
+    S seq 0 ack None +0
+    > SA seq 0 ack 1 win 64240 mss 1460 sack ok echo 77 scale 7
+  c [0]
+     seq 1 ack 1 +0
+    > nothing
+  c [104]
+  c.error = 0 [104]
+  c.recv(99, 0) = EAGAIN [104]
+  c.close()
+    > FA seq 1 ack 1 echo 77
+  both, then SYN ACK
+  c.connect(10.7.0.9:80) = EINPROGRESS [0]
+    > S seq 0 win 64240 mss 1460 sack ok echo 0 scale 7
+    S seq 0 ack None +0
+    > SA seq 0 ack 1 win 64240 mss 1460 sack ok echo 77 scale 7
+  c [0]
+    S seq 0 ack 1 +0
+    > A seq 1 ack 1 echo 77 sack 0-1
+  c [104]
+  c.error = 0 [104]
+  c.recv(99, 0) = EAGAIN [104]
+  c.close()
+    > FA seq 1 ack 1 echo 77
+  both, then RST
+  c.connect(10.7.0.9:80) = EINPROGRESS [0]
+    > S seq 0 win 64240 mss 1460 sack ok echo 0 scale 7
+    S seq 0 ack None +0
+    > SA seq 0 ack 1 win 64240 mss 1460 sack ok echo 77 scale 7
+  c [0]
+    R seq 1 ack None +0
+    > nothing
+  c [215d]
+  c.error = ECONNRESET [2155]
+  c.recv(99, 0) = (0, b'') [2155]
+  c.close()
+    > nothing
+  with data
+  c.connect(10.7.0.9:80) = EINPROGRESS [0]
+    > S seq 0 win 64240 mss 1460 sack ok echo 0 scale 7
+    S seq 0 ack 1 +5
+    > A seq 1 ack 1
+  c [104]
+  c.error = 0 [104]
+  c.recv(99, 0) = EAGAIN [104]
+  c.close()
+    > FA seq 1 ack 1
+  with FIN
+  c.connect(10.7.0.9:80) = EINPROGRESS [0]
+    > S seq 0 win 64240 mss 1460 sack ok echo 0 scale 7
+    FS seq 0 ack 1 +0
+    > A seq 1 ack 1
+  c [104]
+  c.error = 0 [104]
+  c.recv(99, 0) = EAGAIN [104]
+  c.close()
+    > FA seq 1 ack 1
+  FIN
+  c.connect(10.7.0.9:80) = EINPROGRESS [0]
+    > S seq 0 win 64240 mss 1460 sack ok echo 0 scale 7
+    F seq 0 ack None +0
+    > nothing
+  c [0]
+    F seq 0 ack 1 +0
+    > nothing
+  c [0]
+  c.error = 0 [0]
+  c.recv(99, 0) = EAGAIN [0]
+  c.close()
+    > nothing
+# strange segments on a connection
+    before the window
+    > A seq 1 ack 1 sack 4294967291-4294967294
+  c.recv(99, 0) = EAGAIN [104]
+  c [104]
+  c.close()
+    > RA seq 1 ack 1
+    part of it before
+    > A seq 1 ack 4 sack 4294967294-1
+  c.recv(99, 0) = (3, b'def') [104]
+  c [104]
+  c.close()
+    > RA seq 1 ack 4
+    old and empty
+    > A seq 1 ack 1
+  c.recv(99, 0) = EAGAIN [104]
+  c [104]
+  c.close()
+    > RA seq 1 ack 1
+    behind the window
+    > A seq 1 ack 1
+  c.recv(99, 0) = EAGAIN [104]
+  c [104]
+  c.close()
+    > RA seq 1 ack 1
+    empty, behind the window
+    > A seq 1 ack 1
+  c.recv(99, 0) = EAGAIN [104]
+  c [104]
+  c.close()
+    > RA seq 1 ack 1
+    ACK of the future
+    > A seq 1 ack 1
+  c.recv(99, 0) = EAGAIN [104]
+  c [104]
+  c.close()
+    > RA seq 1 ack 1
+    data with an ACK of the future
+    > A seq 1 ack 1
+  c.recv(99, 0) = EAGAIN [104]
+  c [104]
+  c.close()
+    > RA seq 1 ack 1
+    old ACK
+    > A seq 1 ack 1
+  c.recv(99, 0) = EAGAIN [104]
+  c [104]
+  c.close()
+    > RA seq 1 ack 1
+    very old ACK
+    > A seq 1 ack 1
+  c.recv(99, 0) = EAGAIN [104]
+  c [104]
+  c.close()
+    > RA seq 1 ack 1
+    no ACK
+    > nothing
+  c.recv(99, 0) = EAGAIN [104]
+  c [104]
+  c.close()
+    > RA seq 1 ack 1
+    SYN
+    > A seq 1 ack 1
+  c.recv(99, 0) = EAGAIN [104]
+  c [104]
+  c.close()
+    > RA seq 1 ack 1
+    SYN before
+    > A seq 1 ack 1
+  c.recv(99, 0) = EAGAIN [104]
+  c [104]
+  c.close()
+    > RA seq 1 ack 1
+    SYN ACK
+    > A seq 1 ack 1
+  c.recv(99, 0) = EAGAIN [104]
+  c [104]
+  c.close()
+    > RA seq 1 ack 1
+    SYN outside
+    > A seq 1 ack 1
+  c.recv(99, 0) = EAGAIN [104]
+  c [104]
+  c.close()
+    > RA seq 1 ack 1
+    RST
+    > nothing
+  c.recv(99, 0) = ECONNRESET [2155]
+  c [2155]
+  c.close()
+    > nothing
+    RST inside
+    > A seq 1 ack 1
+  c.recv(99, 0) = EAGAIN [104]
+  c [104]
+  c.close()
+    > RA seq 1 ack 1
+    RST before
+    > nothing
+  c.recv(99, 0) = EAGAIN [104]
+  c [104]
+  c.close()
+    > RA seq 1 ack 1
+    RST outside
+    > nothing
+  c.recv(99, 0) = EAGAIN [104]
+  c [104]
+  c.close()
+    > RA seq 1 ack 1
+    RST with ACK of the future
+    > nothing
+  c.recv(99, 0) = ECONNRESET [2155]
+  c [2155]
+  c.close()
+    > nothing
+    FIN
+    > later A seq 1 ack 2
+  c.recv(99, 0) = (0, b'') [2145]
+  c [2145]
+  c.close()
+    > RA seq 1 ack 2
+    FIN inside
+    > A seq 1 ack 1 sack 3-4
+  c.recv(99, 0) = EAGAIN [104]
+  c [104]
+  c.close()
+    > RA seq 1 ack 1 sack 3-4
+    FIN with data
+    > later A seq 1 ack 5
+  c.recv(99, 0) = (3, b'abc') [2145]
+  c [2145]
+  c.close()
+    > RA seq 1 ack 5
+    FIN without ACK
+    > nothing
+  c.recv(99, 0) = EAGAIN [104]
+  c [104]
+  c.close()
+    > RA seq 1 ack 1
+    nothing set
+    > nothing
+  c.recv(99, 0) = EAGAIN [104]
+  c [104]
+  c.close()
+    > RA seq 1 ack 1
+# out of order
+    second
+    > A seq 1 ack 1 sack 6-11
+    fourth
+    > A seq 1 ack 1 sack 16-21 6-11
+    sixth
+    > A seq 1 ack 1 sack 26-31 16-21 6-11
+    third
+    > A seq 1 ack 1 sack 6-21 26-31
+    second again
+    > A seq 1 ack 1 sack 6-11 6-21 26-31
+    eighth
+    > A seq 1 ack 1 sack 36-41 6-21 26-31
+    tenth
+    > A seq 1 ack 1 sack 46-51 36-41 6-21 26-31
+  c.recv(99, 0) = EAGAIN [104]
+    first
+    > A seq 1 ack 21 sack 46-51 36-41 26-31
+  c.recv(99, 0) = (20, b'helloworld-----!!!!!') [104]
+    first again
+    > A seq 1 ack 21 sack 1-6 46-51 36-41 26-31
+    from first to fifth
+    > A seq 1 ack 31 sack 1-21 46-51 36-41
+  c.recv(99, 0) = (10, b'12345?????') [104]
+    FIN behind a hole
+    > A seq 1 ack 31 sack 46-52 36-41
+  c [104]
+    last hole
+    > A seq 1 ack 41 sack 36-41 46-52
+  c.recv(99, 0) = (10, b'0123456789') [104]
+    last hole but one
+    > A seq 1 ack 52
+  c.recv(99, 0) = (10, b'abcde,,,,,') [2145]
+  c.recv(99, 0) = (0, b'') [2145]
+  c.close()
+    > FA seq 1 ack 52
+    ACK of the FIN
+    > nothing
+    too late
+    > R seq 2
+# without SACK
+    second
+    > A seq 1 ack 1
+    first
+    > A seq 1 ack 11
+    first again
+    > A seq 1 ack 11
+  c.recv(99, 0) = (10, b'helloworld') [104]
+  c.close()
+    > RA seq 1 ack 11
+# time stamps
+    newer
+    > A seq 1 ack 2 echo 1010
+    older
+    > A seq 1 ack 2 echo 1010
+    same
+    > A seq 1 ack 3 echo 1010
+    ahead
+    > A seq 1 ack 3 echo 1010 sack 4-5
+    fills the hole
+    > A seq 1 ack 5 echo 1015
+    without stamp
+    > A seq 1 ack 6 echo 1015
+    old RST
+    > nothing
+    old FIN
+    > R seq 1
+  c.recv(99, 0) = (5, b'abcde') [215d]
+  c.close()
+    > nothing
+    around zero
+    > A seq 1 ack 2 echo 5
+  c.close()
+    > RA seq 1 ack 2 echo 5
+# urgent data
+    in the middle
+    > A seq 1 ack 6
+  c [147]
+  c.recv(99, 0) = (2, b'ab') [147]
+  c.recv(9, 1) = (1, b'c') [145]
+  c.recv(99, 0) = (2, b'de') [104]
+  c.recv(99, 0) = EAGAIN [104]
+    announced
+    > nothing
+  c [104]
+  c.recv(9, 1) = EAGAIN [104]
+    arrives
+    > A seq 1 ack 8
+  c.recv(9, 1) = (1, b'y') [145]
+  c.recv(99, 0) = (1, b'x') [104]
+  c.recv(99, 0) = EAGAIN [104]
+    pointer 0
+    > A seq 1 ack 9
+  c.recv(9, 1) = (1, b'z') [104]
+  c.recv(99, 0) = EAGAIN [104]
+  c.send(b'123', 1) = 3 [104]
+    > PAU seq 1 ack 9 +3 urgent 3
+  c.send(b'45', 0) = 2 [104]
+    > PA seq 4 ack 9 +2
+  c.close()
+    > RA seq 6 ack 9
+# what we send
+  c.send(500 bytes, 0) = 500 [104]
+    > PA seq 1 ack 1 +500
+  c.send(3500 bytes, 0) = 3500 [104]
+    > A seq 501 ack 1 +1000
+    > A seq 1501 ack 1 +1000
+    > A seq 2501 ack 1 +1000
+    > PA seq 3501 ack 1 +500
+  c.send(4500 bytes, 0) = 4500 [104]
+    > A seq 4001 ack 1 +1000
+    > A seq 5001 ack 1 +1000
+    > A seq 6001 ack 1 +1000
+    > A seq 7001 ack 1 +1000
+    > PA seq 8001 ack 1 +500
+    ACK of all but the half
+    > nothing
+  c.send(b'a', 0) = 1 [104]
+    > PA seq 8501 ack 1 +1
+  c.send(b'b', 0) = 1 [104]
+    > nothing
+  c.send(1500 bytes, 0) = 1500 [104]
+    > A seq 8502 ack 1 +1000
+    ACK of the first
+    > PA seq 9502 ack 1 +501
+    ACK of all
+    > nothing
+  c.send(1200 bytes, 0) = 1200 [104]
+    > A seq 10003 ack 1 +1000
+    > PA seq 11003 ack 1 +200
+  c.send(100 bytes, 8000) = 100 [104]
+    > nothing
+  c.send(100 bytes, 0) = 100 [104]
+    > PA seq 11203 ack 1 +200
+  c.shutdown(1) = 0 [104]
+    > FA seq 11403 ack 1
+    ACK of the FIN
+    > nothing
+    their FIN
+    > A seq 11404 ack 2
+  c.recv(99, 0) = (0, b'') [2155]
+  c.close()
+    > nothing
+    their FIN again
+    > A seq 11404 ack 2
+    SYN in TIME-WAIT
+    > A seq 11404 ack 2
+    RST in TIME-WAIT
+    > nothing
+    gone
+    > R seq 11404
+# their window
+  c.send(5000 bytes, 0) = 5000 [104]
+    > A seq 1 ack 1 +750
+    > PA seq 751 ack 1 +750
+    ACK, less left
+    > nothing
+    ACK, closed
+    > nothing
+    open by a little
+    > nothing
+    open by half a segment
+    > nothing
+    open by two
+    > A seq 1501 ack 1 +1000
+    > PA seq 2501 ack 1 +1000
+    shrunk
+    > nothing
+    ACK of all sent
+    > A seq 3501 ack 1 +1000
+    > PA seq 4501 ack 1 +500
+  c.close()
+    > RA seq 5001 ack 1
+# three duplicates
+  c.send(6000 bytes, 0) = 6000 [104]
+    > A seq 1 ack 1 +1000
+    > A seq 1001 ack 1 +1000
+    > A seq 2001 ack 1 +1000
+    > A seq 3001 ack 1 +1000
+    > A seq 4001 ack 1 +1000
+    > A seq 5001 ack 1 +1000
+    duplicate 1
+    > nothing
+    duplicate 2
+    > nothing
+    duplicate 3
+    > A seq 1 ack 1 +1000
+    duplicate 4
+    > nothing
+    duplicate 5
+    > nothing
+    partial
+    > A seq 2001 ack 1 +1000
+    all
+    > nothing
+  c.close()
+    > RA seq 6001 ack 1
+  c.send(8000 bytes, 0) = 8000 [104]
+    > A seq 1 ack 1 +1000
+    > A seq 1001 ack 1 +1000
+    > A seq 2001 ack 1 +1000
+    > A seq 3001 ack 1 +1000
+    > A seq 4001 ack 1 +1000
+    > A seq 5001 ack 1 +1000
+    > A seq 6001 ack 1 +1000
+    > A seq 7001 ack 1 +1000
+    all but the first and fifth arrived
+    > A seq 1 ack 1 +1000
+    > A seq 4001 ack 1 +1000
+    all
+    > nothing
+  c.close()
+    > RA seq 8001 ack 1
+# congestion marks
+    SYN
+    > SAE seq 0 ack 1 win 64240 mss 1460 sack ok
+    data
+    > A seq 1 ack 5
+    marked data
+    > AE seq 1 ack 9
+    more
+    > AE seq 1 ack 13
+  c.send(100 bytes, 0) = 100 [145]
+    > PAE seq 1 ack 13 +100 tos 2
+    they slowed down
+    > A seq 101 ack 17
+  c.send(100 bytes, 0) = 100 [145]
+    > PA seq 101 ack 17 +100 tos 2
+    ours was marked
+    > nothing
+  c.send(100 bytes, 0) = 100 [145]
+    > PAC seq 201 ack 17 +100 tos 2
+  c.send(100 bytes, 0) = 100 [145]
+    > PA seq 301 ack 17 +100 tos 2
+    ours was marked again
+    > nothing
+  c.send(100 bytes, 0) = 100 [145]
+    > PAC seq 401 ack 17 +100 tos 2
+    ours was marked long ago
+    > nothing
+  c.send(100 bytes, 0) = 100 [145]
+    > PA seq 501 ack 17 +100 tos 2
+  c.close()
+    > RA seq 601 ack 17
+  c.connect(10.7.0.9:80) = EINPROGRESS [0]
+    > S seq 0 win 64240 mss 1460 sack ok echo 0 scale 7
+    answer 0
+    > A seq 1 ack 1
+  c.send(100 bytes, 0) = 100 [104]
+    > PA seq 1 ack 1 +100
+  c.close()
+    > RA seq 101 ack 1
+  c.connect(10.7.0.9:80) = EINPROGRESS [0]
+    > SEC seq 0 win 64240 mss 1460 sack ok echo 0 scale 7
+    answer 0
+    > A seq 1 ack 1
+  c.send(100 bytes, 0) = 100 [104]
+    > PA seq 1 ack 1 +100
+  c.close()
+    > RA seq 101 ack 1
+  c.connect(10.7.0.9:80) = EINPROGRESS [0]
+    > SEC seq 0 win 64240 mss 1460 sack ok echo 0 scale 7
+    answer 64
+    > A seq 1 ack 1
+  c.send(100 bytes, 0) = 100 [104]
+    > PA seq 1 ack 1 +100 tos 2
+  c.close()
+    > RA seq 101 ack 1
+# how it ends
+  c [145]
+  c.close()
+    > A seq 1 ack 7
+    > RA seq 1 ack 7
+  c.close()
+    > FA seq 1 ack 1
+    data after close
+    > R seq 2
+    more
+    > R seq 2
+  c.shutdown(1) = 0 [104]
+    > FA seq 1 ack 1
+    both at once
+    > A seq 2 ack 2
+    ACK
+    > nothing
+  c.recv(99, 0) = (0, b'') [2155]
+  c.close()
+    again
+    > nothing
+    FIN
+    > later A seq 1 ack 2
+  c.recv(99, 0) = (0, b'') [2145]
+    data after FIN
+    > nothing
+  c [2145]
+  c.close()
+    > FA seq 1 ack 2
+    RST in LAST-ACK
+    > nothing
+    gone
+    > R seq 2
+  c.close()
+    > RA seq 1 ack 1
+  c.shutdown(2) = 0 [2155]
+    > FA seq 1 ack 1
+    data after shutdown
+    > R seq 2
+  c [215d]
+  c.close()
+    > nothing

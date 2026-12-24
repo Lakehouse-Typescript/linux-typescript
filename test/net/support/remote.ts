@@ -125,6 +125,8 @@ class RemoteMemory implements UserMemory {
     this.dv.setBigUint64(0, BigInt.asUintN(64, BigInt(v)), true);
     this.write(a, this.small);
   }
+  /** The program is stopped while we work, and all of its memory is there. */
+  expect(): void {}
   readString(addr: number, max = 4096): string {
     const b = new Uint8Array(max);
     const n = this.readSome(addr, b);

@@ -221,6 +221,9 @@ export class ReceiveQueue {
   private early: Early[] = [];
   private order = 0;
   earlyBytes = 0;
+  /** Where the stream stops, -1 as long as we do not know, and when we got to know. */
+  endAt = -1;
+  private endOrder = 0;
   /** The stream has ended. The FIN takes a sequence number but is no data. */
   ended = false;
   /** Someone read up to the end. Until then, `ss` counts the FIN as well. */
@@ -243,7 +246,7 @@ export class ReceiveQueue {
     return this.unread + (this.ended && !this.endSeen ? 1 : 0);
   }
   get hasEarly(): boolean {
-    return this.early.length > 0;
+    return this.early.length > 0 || this.endAt > this.next;
   }
 
   /** Data that starts exactly at `next`. */
@@ -305,25 +308,35 @@ export class ReceiveQueue {
     return duplicate;
   }
 
-  /** Early data whose turn has come. */
-  catchUp(): void {
+  endsAt(seq: number): void {
+    this.endAt = seq;
+    this.endOrder = ++this.order;
+  }
+
+  /** Early data whose turn has come. Returns the range that arrived twice, or null. */
+  catchUp(): [number, number] | null {
+    let twice: [number, number] | null = null;
     while (this.early.length > 0 && this.early[0]!.seq <= this.next) {
       const e = this.early.shift()!;
       this.earlyBytes -= e.end - e.seq;
+      if (e.seq < this.next) twice = [twice ? twice[0] : e.seq, Math.min(e.end, this.next)];
       if (e.end > this.next) this.append(e.data.subarray(this.next - e.seq));
     }
+    return twice;
   }
 
   /** The ranges to report, the most recent one first, RFC 2018 section 4. */
   blocks(max: number): number[] {
     const ranges: { from: number; to: number; order: number }[] = [];
-    for (const e of this.early) {
+    const add = (from: number, to: number, order: number): void => {
       const last = ranges.at(-1);
-      if (last && last.to === e.seq) {
-        last.to = e.end;
-        last.order = Math.max(last.order, e.order);
-      } else ranges.push({ from: e.seq, to: e.end, order: e.order });
-    }
+      if (last && last.to === from) {
+        last.to = to;
+        last.order = Math.max(last.order, order);
+      } else ranges.push({ from, to, order });
+    };
+    for (const e of this.early) add(e.seq, e.end, e.order);
+    if (this.endAt > this.next) add(this.endAt, this.endAt + 1, this.endOrder);
     ranges.sort((a, b) => b.order - a.order);
     return ranges.slice(0, max).flatMap((r) => [r.from, r.to]);
   }

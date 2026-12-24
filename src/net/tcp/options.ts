@@ -215,8 +215,8 @@ export function tcpInfo(s: TcpSocket, conn: Conn | null = s.conn): Uint8Array {
   const { ack } = conn;
   const now = conn.now();
   const mostSegments = 0x7fffffff;
-  w.u8(ack.phase).u8(Math.min(255, ack.timeouts)).u8(Math.min(255, ack.probes)).u8(ack.backoff);
-  w.u8((conn.timeOn ? 1 : 0) | (conn.sackOn ? 2 : 0) | (conn.scaleOn ? 4 : 0));
+  w.u8(ack.shownPhase).u8(Math.min(255, ack.timeouts)).u8(Math.min(255, ack.probes)).u8(ack.backoff);
+  w.u8((conn.timeOn ? 1 : 0) | (conn.sackOn ? 2 : 0) | (conn.scaleOn ? 4 : 0) | (conn.ecnOn ? 8 : 0) | (conn.ecnSeen ? 16 : 0));
   w.u8(conn.sendScale | (conn.receiveScale << 4)).u8(ack.limited ? 0 : 1);
   w.u32(micros(ack.rto())).u32(40000).u32(conn.mss).u32(conn.receiveMss);
   w.u32(ack.sentPackets).u32(ack.sackedPackets).u32(ack.lostPackets).u32(ack.resentPackets).u32(0);

@@ -76,6 +76,8 @@ export class Conn {
   peerMss = 536;
   /** End of the last segment that was smaller than a full one, for Nagle's algorithm. */
   smallEnd = 0;
+  /** End of the last segment that asked the other end to pass its data on. */
+  pushed: number;
   /** A caller promised more data (MSG_MORE). */
   more = false;
   /** First byte after urgent data, or -1. */
@@ -102,8 +104,10 @@ export class Conn {
   /** SO_TIMESTAMP of the last packet with data. */
   lastStamp = 0n;
   duplicate: [number, number] | null = null;
-  /** Where the stream of the other end stops, -1 as long as we do not know. */
-  finAt = -1;
+  /** Acknowledgements since the last progress that only reported what came too early. */
+  early = 0;
+  /** The next one of those may wait for company. */
+  ackSoon = false;
   /** Position of urgent data, or -1. */
   urgentAt = -1;
   /** Byte that MSG_OOB returns, -1 when none is waiting. */
@@ -118,6 +122,15 @@ export class Conn {
   /** Timestamp to echo, and when it came. */
   recent = 0;
   recentAt = 0;
+
+  // Explicit congestion notification, RFC 3168.
+  ecnAsked = false;
+  ecnOn = false;
+  ecnSeen = false;
+  /** A packet of the other end was marked, and it has not told us yet that it slowed down. */
+  echoing = false;
+  /** We slowed down, and the next new segment says so. */
+  slowedDown = false;
 
   readonly ack: AckState;
   congestion: Congestion;
@@ -162,6 +175,7 @@ export class Conn {
     this.iss = ns.tcp.isn.first(localIp, localPort, remoteIp, remotePort);
     this.timeOffset = ns.tcp.isn.timeOffset(localIp, remoteIp);
     this.next = this.iss;
+    this.pushed = this.iss + 1;
     this.out = new SendQueue(this.iss + 1);
     this.out.una = this.iss;
     this.in = new ReceiveQueue();

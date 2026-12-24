@@ -22,7 +22,7 @@ import { addressFamily, readInet } from '../sockaddr.ts';
 import type { OptionInput, OptionValue } from '../sockopt.ts';
 import type { Message, Socket } from '../socket.ts';
 import { Conn, WAIT_RTO } from './conn.ts';
-import { ACK, RST, SYN } from './header.ts';
+import { ACK, FIN, RST, SYN } from './header.ts';
 import type { Header } from './header.ts';
 import { Segment } from './queues.ts';
 import { getTcpOption, setTcpOption } from './options.ts';
@@ -317,7 +317,7 @@ export class TcpSocket extends InetSocket {
       ns.tcp.resetFor(p, h);
       return;
     }
-    if (!(h.flags & SYN)) return;
+    if (!(h.flags & SYN) || h.flags & FIN) return;
     if (this.full && this.gatekeeper === null) {
       tcpExt.ListenOverflows++;
       tcpExt.ListenDrops++;

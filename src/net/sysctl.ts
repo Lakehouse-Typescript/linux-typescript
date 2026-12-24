@@ -30,8 +30,8 @@ const WITHOUT_EFFECT: Record<string, string> = {
   'ipv4/inet_peer_threshold': '65664', 'ipv4/ip_autobind_reuse': '0', 'ipv4/ip_dynaddr': '0', 'ipv4/ip_early_demux': '1', 'ipv4/ip_forward_update_priority': '1',
   'ipv4/ip_forward_use_pmtu': '0', 'ipv4/ipfrag_low_thresh': '3145728', 'ipv4/ipfrag_max_dist': '64', 'ipv4/nexthop_compat_mode': '1', 'ipv4/raw_l3mdev_accept': '1',
   'ipv4/route/gc_thresh': '-1', 'ipv4/route/max_size': '2147483647', 'ipv4/route/min_adv_mss': '256',
-  'ipv4/tcp_adv_win_scale': '1', 'ipv4/tcp_app_win': '31', 'ipv4/tcp_challenge_ack_limit': '2147483647', 'ipv4/tcp_comp_sack_delay_ns': '1000000',
-  'ipv4/tcp_comp_sack_nr': '44', 'ipv4/tcp_comp_sack_slack_ns': '100000', 'ipv4/tcp_early_demux': '1', 'ipv4/tcp_ecn_fallback': '1', 'ipv4/tcp_fack': '0',
+  'ipv4/tcp_adv_win_scale': '1', 'ipv4/tcp_app_win': '31', 'ipv4/tcp_challenge_ack_limit': '2147483647',
+  'ipv4/tcp_comp_sack_slack_ns': '100000', 'ipv4/tcp_early_demux': '1', 'ipv4/tcp_fack': '0',
   'ipv4/tcp_fastopen_blackhole_timeout_sec': '0', 'ipv4/tcp_fastopen_key': '00000000-00000000-00000000-00000000', 'ipv4/tcp_frto': '2', 'ipv4/tcp_fwmark_accept': '0',
   'ipv4/tcp_invalid_ratelimit': '500', 'ipv4/tcp_l3mdev_accept': '0', 'ipv4/tcp_limit_output_bytes': '4194304', 'ipv4/tcp_low_latency': '0',
   'ipv4/tcp_max_orphans': '65536', 'ipv4/tcp_max_reordering': '300', 'ipv4/tcp_mem': '95136\t126848\t190272', 'ipv4/tcp_min_rtt_wlen': '300', 'ipv4/tcp_min_tso_segs': '2',
@@ -57,7 +57,7 @@ const CORE: Scalars<NetSettings>[] = ['somaxconn', 'rmem_default', 'rmem_max', '
 const IPV4: Scalars<NetSettings>[] = [
   'ip_default_ttl', 'ip_nonlocal_bind', 'ip_no_pmtu_disc', 'ip_unprivileged_port_start', 'ipfrag_time', 'ipfrag_high_thresh', 'icmp_echo_ignore_all',
   'icmp_echo_ignore_broadcasts', 'icmp_ratelimit', 'icmp_ratemask', 'igmp_max_memberships', 'fwmark_reflect', 'fib_multipath_hash_policy', 'tcp_window_scaling',
-  'tcp_timestamps', 'tcp_sack', 'tcp_dsack', 'tcp_ecn', 'tcp_fastopen', 'tcp_fin_timeout', 'tcp_keepalive_time', 'tcp_keepalive_intvl', 'tcp_keepalive_probes',
+  'tcp_timestamps', 'tcp_sack', 'tcp_dsack', 'tcp_comp_sack_delay_ns', 'tcp_comp_sack_nr', 'tcp_ecn', 'tcp_ecn_fallback', 'tcp_fastopen', 'tcp_fin_timeout', 'tcp_keepalive_time', 'tcp_keepalive_intvl', 'tcp_keepalive_probes',
   'tcp_syn_retries', 'tcp_syn_linear_timeouts', 'tcp_synack_retries', 'tcp_retries1', 'tcp_retries2', 'tcp_orphan_retries', 'tcp_max_syn_backlog',
   'tcp_max_tw_buckets', 'tcp_tw_reuse', 'tcp_tw_reuse_delay', 'tcp_abort_on_overflow', 'tcp_syncookies', 'tcp_stdurg', 'tcp_rfc1337', 'tcp_moderate_rcvbuf',
   'tcp_slow_start_after_idle', 'tcp_notsent_lowat', 'tcp_autocorking', 'tcp_recovery', 'tcp_early_retrans', 'tcp_reordering', 'tcp_min_snd_mss', 'tcp_base_mss',
@@ -72,7 +72,7 @@ const NETFILTER: Scalars<NetSettings>[] = [
 ];
 const RANGES: Record<string, [number, number]> = {
   somaxconn: [0, 65535], ip_default_ttl: [1, 255], ip_unprivileged_port_start: [0, 65535], tcp_syn_retries: [1, 127], tcp_retries1: [0, 255], tcp_retries2: [8, 255],
-  tcp_tw_reuse: [0, 2], tcp_min_snd_mss: [48, 65535], tcp_early_retrans: [0, 4], tcp_window_scaling: [0, 255], tcp_timestamps: [0, 255], tcp_sack: [0, 255],
+  tcp_tw_reuse: [0, 2], tcp_comp_sack_nr: [0, 255], tcp_ecn_fallback: [0, 1], tcp_min_snd_mss: [48, 65535], tcp_early_retrans: [0, 4], tcp_window_scaling: [0, 255], tcp_timestamps: [0, 255], tcp_sack: [0, 255],
   tcp_keepalive_probes: [0, 255], tcp_notsent_lowat: [0, 4294967295], rmem_max: [2304, 2147483647], wmem_max: [4608, 2147483647], rmem_default: [2304, 2147483647],
   wmem_default: [4608, 2147483647], udp_rmem_min: [4096, 2147483647], udp_wmem_min: [4096, 2147483647],
 };

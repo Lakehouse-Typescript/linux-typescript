@@ -15,6 +15,7 @@ import type { Window } from './congestion.ts';
 // Numbers of tcpi_ca_state in tcp(7).
 export const OPEN = 0;
 export const DISORDER = 1;
+export const REDUCED = 2;
 export const RECOVERY = 3;
 export const LOSS = 4;
 
@@ -74,6 +75,8 @@ export class AckState implements Window {
   /** End of the highest segment that arrived. */
   private highest = 0;
   dsacks = 0;
+  /** One reduction for congestion marks is enough until everything below is acknowledged. */
+  private slowUntil = -1;
 
   // Tail loss probe under way.
   private probeEnd = -1;
@@ -485,6 +488,20 @@ export class AckState implements Window {
     }
   }
 
+  /** A packet of ours was marked on its way. Send less, as if it had been lost, RFC 3168 6.1.2. */
+  congestionEchoed(ack: number): void {
+    const { c } = this;
+    if (this.phase >= RECOVERY || ack <= this.slowUntil || this.sentPackets === 0) return;
+    this.slowUntil = c.next;
+    this.ssthresh = this.congestion.reduce(this);
+    this.cwnd = Math.min(this.cwnd, this.ssthresh);
+    c.slowedDown = true;
+  }
+  /** As in tcp_info. */
+  get shownPhase(): number {
+    return this.phase < RECOVERY && this.c.out.una < this.slowUntil ? REDUCED : this.phase;
+  }
+
   private adjustWindow(flight: number): void {
     if (this.newly === 0) return;
     if (this.phase === RECOVERY) {
@@ -532,7 +549,7 @@ export class AckState implements Window {
     if (first === undefined) return;
     const now = c.now();
     const late = Math.max(first.sentAt + this.rto() - now, 1e6);
-    if (c.sackOn && this.phase < RECOVERY && this.probeEnd < 0 && this.backoff === 0 && this.srtt > 0) {
+    if (c.sackOn && c.ns.sysctl.tcp_early_retrans > 0 && this.phase < RECOVERY && this.probeEnd < 0 && this.backoff === 0 && this.srtt > 0) {
       // The other end may take its time to acknowledge a single packet.
       const probe = 2 * this.srtt + (this.sentPackets === 1 ? c.ns.sysctl.tcp_rto_min_us * 1e3 : 2e6);
       if (probe < late) {

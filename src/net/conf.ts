@@ -146,7 +146,12 @@ export class NetSettings {
   tcp_timestamps = 1;
   tcp_sack = 1;
   tcp_dsack = 1;
+  /** Acknowledgements that only report holes wait this long for the next one, but not more than so many of them. */
+  tcp_comp_sack_delay_ns = 1000000;
+  tcp_comp_sack_nr = 44;
+  /** 1: ask for congestion marks and accept them. 2: only accept. */
   tcp_ecn = 2;
+  tcp_ecn_fallback = 1;
   tcp_fastopen = 1;
   tcp_fin_timeout = 60;
   tcp_keepalive_time = 7200;

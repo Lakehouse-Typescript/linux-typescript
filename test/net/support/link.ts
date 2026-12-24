@@ -1,6 +1,7 @@
 /** Cables that lose, delay, repeat, reorder and damage frames, and a dice whose throws can be repeated. */
 import { NetDevice } from '../../../src/net/device.ts';
 import { makeAddress } from '../../../src/net/addresses.ts';
+import { checksum } from '../../../src/net/checksum.ts';
 import { parseIp } from '../../../src/net/addr.ts';
 import type { NetNamespace } from '../../../src/net/namespace.ts';
 import { Packet } from '../../../src/net/packet.ts';
@@ -30,6 +31,8 @@ export interface Quality {
   damage: number;
   /** Bytes that may wait for their turn. */
   queue: number;
+  /** Mark packets instead when the queue gets long. */
+  marks?: boolean;
 }
 export const GOOD: Quality = { rate: 1e9, delay: 0.001, jitter: 0, loss: 0, duplicate: 0, damage: 0, queue: 1e6 };
 
@@ -54,12 +57,27 @@ export class BadLink extends NetDevice {
     const asks = frame[13] === 6 || (frame[13] === 0xdd && frame[20] === 58);
     if ((d() < q.loss && !asks) || ((this.freeAt - now) / 1e9) * q.rate > q.queue) return void this.lost++;
     this.freeAt += (frame.length / q.rate) * 1e9;
+    if (q.marks && !asks && ((this.freeAt - now) / 1e9) * q.rate > q.queue / 3) mark(frame);
     if (d() < q.damage && !asks) frame[14 + Math.floor(d() * (frame.length - 14))]! ^= 1 << Math.floor(d() * 8);
     for (let n = d() < q.duplicate ? 2 : 1; n > 0; n--) {
       const at = this.freeAt + (q.delay + d() * q.jitter) * 1e9;
       kernel.addTimer(at, () => this.other?.up && this.other.receive(new Packet(frame.slice())));
     }
   }
+}
+
+/** Congestion experienced, RFC 3168, if both ends of the connection want to know. */
+function mark(frame: Uint8Array): void {
+  const v4 = frame[12] === 8 && frame[13] === 0;
+  const at = 15;
+  const shift = v4 ? 0 : 4;
+  if (((frame[at]! >> shift) & 3) === 0) return;
+  frame[at]! |= 3 << shift;
+  if (!v4) return;
+  frame[24] = frame[25] = 0;
+  const sum = checksum(frame, 14, 14 + (frame[14]! & 15) * 4);
+  frame[24] = sum >> 8;
+  frame[25] = sum & 255;
 }
 
 /** Join two namespaces. They get 10.9.0.1 and fd09::1 on one side, .2 on the other. */

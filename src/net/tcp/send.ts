@@ -2,7 +2,7 @@
 import { put16, put32 } from '../checksum.ts';
 import { TCP_CORK_TIME } from './timeout.ts';
 import { Packet } from '../packet.ts';
-import { ACK, FIN, PSH, RST, SYN, URG, writeSacks, writeSynOptions, writeTime } from './header.ts';
+import { ACK, CWR, ECE, FIN, PSH, RST, SYN, URG, writeSacks, writeSynOptions, writeTime } from './header.ts';
 import type { Conn } from './conn.ts';
 import { WAIT_NOTHING, WAIT_PROBE, WAIT_RTO, WAIT_WINDOW } from './conn.ts';
 import type { Segment } from './queues.ts';
@@ -10,8 +10,8 @@ import { SYN_SENT } from './states.ts';
 
 /** How long an acknowledgement may wait for company. */
 export const DELAY = 40e6;
-/** Nothing is known about the pace of the other end before its first data. */
-export const EARLY_DELAY = 4e6;
+/** Almost at once, but enough for a program that is about to do something. */
+export const SOON = 4e6;
 
 /** Move the window's edge forward if there is reason to, and express it for the header. */
 function windowField(c: Conn): number {
@@ -41,7 +41,7 @@ function header(c: Conn, flags: number, seq: number, options: number): Packet {
 }
 
 /** Hand a finished segment to IP. */
-function ship(c: Conn, p: Packet, packets: number): void {
+function ship(c: Conn, p: Packet, packets: number, capable = false): void {
   const { ns, sock } = c;
   p.unsummed = true;
   p.mark = sock.mark;
@@ -51,13 +51,16 @@ function ship(c: Conn, p: Packet, packets: number): void {
   ns.mib.tcp.OutSegs += packets;
   const path = c.currentPath();
   if (path === null) return;
+  // Routers may mark new data instead of dropping it, RFC 3168 6.1.
+  if (c.ecnOn) c.ipOut.tos = (c.ipOut.tos & 0xfc) | (capable ? 2 : 0);
   if (c.v6) ns.ip6.send(p, path, c.ipOut);
   else ns.ip4.send(p, path, c.ipOut);
 }
 
 function acknowledged(c: Conn): void {
+  if (c.acked !== c.in.next) c.early = 0;
   c.acked = c.in.next;
-  c.ackNow = false;
+  c.ackNow = c.ackSoon = false;
   c.ackTimer.clear();
   if (c.quick > 0) c.quick--;
 }
@@ -72,8 +75,8 @@ export function sendSyn(c: Conn): void {
   if (first) {
     c.receiveScale = 0;
     // Big enough for the biggest buffer that this connection may get.
-    const most = sock.receiveBufferLocked ? Math.max(sock.receiveBuffer, sysctl.rmem_max) : Math.max(sysctl.tcp_rmem[2], sysctl.rmem_max);
-    if (sysctl.tcp_window_scaling) while (c.receiveScale < 14 && most / 2 ** c.receiveScale > 65535) c.receiveScale++;
+    const buffer = sock.receiveBufferLocked ? Math.max(sock.receiveBuffer, sysctl.rmem_max) : Math.max(sysctl.tcp_rmem[2], sysctl.rmem_max);
+    if (sysctl.tcp_window_scaling) while (c.receiveScale < 14 && buffer / 2 ** c.receiveScale > 65535) c.receiveScale++;
   }
   const options = {
     mss: ns.routes.advertisedMss(c.path, c.v6 ? 60 : 40),
@@ -85,10 +88,14 @@ export function sendSyn(c: Conn): void {
   };
   if (sock.maxSegment > 0) options.mss = Math.min(options.mss, sock.maxSegment);
   const length = 4 + (options.hasTime ? 12 : options.sackOk ? 4 : 0) + (options.wscale >= 0 ? 4 : 0);
-  const p = header(c, first ? SYN : SYN | ACK, c.iss, length);
+  // Something on the way may not like the question, so do not insist, RFC 3168 6.1.1.1.
+  if (first) c.ecnAsked = sysctl.tcp_ecn === 1 && !(c.ack.timeouts > 0 && sysctl.tcp_ecn_fallback);
+  const p = header(c, first ? SYN | (c.ecnAsked ? ECE | CWR : 0) : SYN | ACK | (c.ecnOn ? ECE : 0), c.iss, length);
   writeSynOptions(p.buf, p.off + 20, options);
-  // The window of a SYN is never scaled.
-  const window = Math.min(c.windowLimit, 65535);
+  // The window of a SYN is never scaled. It is for whole segments, whose size the caller does not know yet.
+  const size = options.mss - (c.timeOn && c.listener !== null ? 12 : 0);
+  const most = Math.min(c.windowLimit, 65535);
+  const window = most - (most % Math.min(size, most));
   put16(p.buf, p.off + 14, window);
   c.edge = c.in.next + window;
   c.acked = c.in.next;
@@ -98,23 +105,24 @@ export function sendSyn(c: Conn): void {
 
 export function sendAck(c: Conn): void {
   if (c.handshaking && c.state === SYN_SENT) return;
-  const { mib } = c.ns;
-  let edges: number[] = [];
-  if (c.sackOn && (c.duplicate !== null || c.in.hasEarly)) {
-    const room = c.timeOn ? 3 : 4;
-    edges = c.duplicate ? [...c.duplicate, ...c.in.blocks(room - 1)] : c.in.blocks(room);
-    if (c.duplicate) {
-      if (c.duplicate[1] <= c.in.next) mib.tcpExt.TCPDSACKOldSent++;
-      else mib.tcpExt.TCPDSACKOfoSent++;
-    }
-  }
+  bare(c, ACK, c.next, early(c));
+}
+/** What arrived too early, or twice. */
+function early(c: Conn): number[] {
+  const { duplicate, ns, in: q } = c;
+  if (!c.sackOn || (duplicate === null && !q.hasEarly)) return [];
+  const room = c.timeOn ? 3 : 4;
+  if (duplicate === null) return q.blocks(room);
+  if (duplicate[1] <= q.next) ns.mib.tcpExt.TCPDSACKOldSent++;
+  else ns.mib.tcpExt.TCPDSACKOfoSent++;
   c.duplicate = null;
-  bare(c, ACK, c.next, edges);
+  return [...duplicate, ...q.blocks(room - 1)];
 }
 
 /** A segment without data. */
 function bare(c: Conn, flags: number, seq: number, edges: readonly number[] = []): void {
   const time = c.timeOn ? 12 : 0;
+  if (c.echoing && !(flags & RST)) flags |= ECE;
   const p = header(c, flags, seq, time + (edges.length > 0 ? 4 + edges.length * 4 : 0));
   const at = p.off + 20;
   if (time) writeTime(p.buf, at, c.stamp(), c.recent);
@@ -126,7 +134,7 @@ function bare(c: Conn, flags: number, seq: number, edges: readonly number[] = []
 
 export function sendReset(c: Conn): void {
   c.ns.mib.tcp.OutRsts++;
-  bare(c, RST | ACK, c.next);
+  bare(c, RST | ACK, c.next, early(c));
 }
 /** Asks the other end to say where it stands: a sequence number that it has seen already. */
 export function sendWindowProbe(c: Conn): void {
@@ -148,8 +156,16 @@ export function transmit(c: Conn, s: Segment): void {
   const now = c.now();
   const again = s.transmissions > 0;
   const time = c.timeOn ? 12 : 0;
-  let flags = ACK | (s.flags & FIN);
-  if (length > 0 && (c.out.isLast(s) || length >= c.maxWindow / 2)) flags |= PSH;
+  let flags = ACK | (s.flags & FIN) | (c.echoing ? ECE : 0);
+  if (length > 0 && (c.out.isLast(s) || s.end - c.pushed > c.maxWindow / 2)) {
+    flags |= PSH;
+    if (!again) c.pushed = s.end;
+  }
+  const fresh = length > 0 && !again;
+  if (fresh && c.slowedDown) {
+    c.slowedDown = false;
+    flags |= CWR;
+  }
   const p = header(c, flags, s.seq, time);
   const b = p.buf;
   const at = p.off;
@@ -176,7 +192,7 @@ export function transmit(c: Conn, s: Segment): void {
   if (now - c.lastData < DELAY) c.interactive = true;
   c.bytesSent += length;
   if (length > 0) c.dataOut += packets;
-  ship(c, p, packets);
+  ship(c, p, packets, fresh);
 }
 
 /** Whether a segment that is not full has to wait for more, RFC 9293 3.7.4. */
