@@ -21,6 +21,8 @@ export class Settings {
   panic = 0;
   threadsMax = 32768;
   unprivilegedUsernsClone = 1;
+  /** 0: everybody may load socket filters. 1 cannot be changed any more. */
+  unprivilegedBpfDisabled = 2;
   maxUserNamespaces = 32768;
   maxUserWatches = 65536;
   maxUserInstances = 128;

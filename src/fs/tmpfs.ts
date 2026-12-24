@@ -95,18 +95,18 @@ export class MemInode extends Inode {
   }
   override create(name: ByteString, mode: number, owner: Owner, rdev: number): Inode {
     this.sb.claimInode();
-    return this.add(name, new MemInode(this.sb, mode, owner, rdev));
+    return this.add(name, this.sb.make(mode, owner, rdev));
   }
   override mkdir(name: ByteString, mode: number, owner: Owner): Inode {
     this.sb.claimInode();
-    const d = new MemInode(this.sb, S_IFDIR | (mode & 0o7777), owner);
+    const d = this.sb.make(S_IFDIR | (mode & 0o7777), owner);
     d.parentIno = this.ino;
     this.nlink++;
     return this.add(name, d);
   }
   override symlink(name: ByteString, target: ByteString, owner: Owner): Inode {
     this.sb.claimInode();
-    const l = new MemInode(this.sb, S_IFLNK | 0o777, owner);
+    const l = this.sb.make(S_IFLNK | 0o777, owner);
     l.target = target;
     l.size = target.length;
     return this.add(name, l);
@@ -340,13 +340,17 @@ export class MemFs extends SuperBlock {
     this.maxPages = options.size === undefined ? 0 : Math.ceil(options.size / PAGE_SIZE);
     this.maxInodes = options.inodes ?? 0;
     this.magic = options.magic ?? 0x01021994;
-    this.root = new MemInode(this, S_IFDIR | (options.mode ?? 0o1777), { uid: options.uid ?? 0, gid: options.gid ?? 0 });
+    this.root = this.make(S_IFDIR | (options.mode ?? 0o1777), { uid: options.uid ?? 0, gid: options.gid ?? 0 });
     this.root.parentIno = this.root.ino;
     this.usedInodes = 1;
     // The tree stays even if nobody has a name of it cached.
     this.root.pin();
   }
 
+  /** Filesystems that are built on this one have their own kind of files. */
+  make(mode: number, owner: Owner, rdev = 0): MemInode {
+    return new MemInode(this, mode, owner, rdev);
+  }
   nextIno(): number {
     return ++this.lastIno;
   }

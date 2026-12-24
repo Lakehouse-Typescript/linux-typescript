@@ -70,6 +70,9 @@ This table names the document behind each part.
 | Overlay filesystem | `Documentation/filesystems/overlayfs.rst`, layouts of layers, messages and results of programs run on a real 6.18 system |
 | Mounts stacked on a root directory | programs run on a real 6.18 system |
 | Security module list and securityfs | `Documentation/userspace-api/lsm.rst`, programs run on a real 6.18 system |
+| BPF: instructions, checker, maps, helpers, bpf(2) | RFC 9669, bpf(2), bpf-helpers(7), `Documentation/bpf/`, `Documentation/userspace-api/ebpf/`, numbers and layouts from github.com/cilium/ebpf (MIT), results and messages of about 1,100 calls on a real 6.18 system. The rules for ranges of numbers are our own and were checked with random values |
+| Device rules of control groups, the bpf filesystem | cgroups(7), the kernel document "Control Group v2", bpf(2), programs run on a real 6.18 system |
+| openat2 | openat2(2), programs run on a real 6.18 system |
 | Partition tables | UEFI specification for GPT, the public MBR layout, sfdisk(8), BLKPG and BLKRRPART as seen on a real system |
 | Block device ioctls, loop devices, FIEMAP | loop(4), ioctl(2) pages, `Documentation/filesystems/fiemap.rst`, programs run on a real system |
 | /proc/kpagecount, kpageflags, kpagecgroup, pagemap | `Documentation/admin-guide/mm/pagemap.rst` |

@@ -7,6 +7,7 @@
  * groups above. A group that went over a limit is dealt with just before one of
  * its threads returns to user mode, see `settle`.
  */
+import type { Attachments } from './bpf/cgroup.ts';
 import type { OpenFile } from '../fs/vfs.ts';
 import type { UserNamespace } from './cred.ts';
 import { EAGAIN, EBADF, EBUSY, EINVAL, ENODEV, ENOENT, EOPNOTSUPP, fail } from './errno.ts';
@@ -124,6 +125,8 @@ export class Cgroup {
   readonly passes = new Set<Controller>();
   threaded = false;
   removed = false;
+  /** BPF programs that decide for the threads here. */
+  programs: Attachments | null = null;
   maxDescendants = Infinity;
   maxDepth = Infinity;
   pressure = true;
@@ -229,6 +232,7 @@ export class Cgroup {
     c.refill?.cancel();
     // What it still pays for is the parent's business now, whose numbers include it anyway.
     this.tree.withdraw(c, this);
+    c.programs?.clear();
   }
 
   // ---- controllers and threaded mode

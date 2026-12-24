@@ -1,4 +1,5 @@
 /** Calls that take a path: open(2), stat(2), rename(2), xattr(7) and the rest of section 2 about names. */
+import { demandDevice, READ, WRITE } from '../bpf/cgroup.ts';
 import { MS_NOATIME, MS_NODEV, MS_NODIRATIME, MS_NOEXEC, MS_NOSUID, MS_NOSYMFOLLOW, MS_RELATIME, ownerOfFile, PathRef } from '../../fs/mount.ts';
 import type { MountNode } from '../../fs/mount.ts';
 import { DentryNode } from '../../fs/dentry.ts';
@@ -158,6 +159,7 @@ function access(t: Task, dirfd: number, addr: number, mode: number, flags: numbe
   }
   try {
     const { inode, place } = inodeAt(t, dirfd, addr, flags);
+    if (mode !== 1) demandDevice(t, inode.mode, inode.rdev, (mode & 4 ? READ : 0) | (mode & 2 ? WRITE : 0));
     if (mode === 0) return 0;
     if (place) demand(t, place, mode);
     else if (!permitted(t, inode, mode)) fail(EACCES);

@@ -97,7 +97,9 @@ function mmap(t: Task, addr: number, length: number, prot: number, flags: number
     }
     if (flags & MAP_GROWSDOWN) fail(EINVAL);
     if (shared && file.inode instanceof MemInode) maxProt &= sealedProt(file, prot);
-    pages = file.mappable(t, shared, (prot & PROT_WRITE) !== 0, offset, size).pages;
+    const found = file.mappable(t, shared, (prot & PROT_WRITE) !== 0, offset, size);
+    pages = found.pages;
+    if (found.mayWrite === false) maxProt &= ~PROT_WRITE;
   } else if (shared && flags & MAP_GROWSDOWN) {
     fail(EINVAL);
   }

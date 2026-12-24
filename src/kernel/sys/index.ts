@@ -9,6 +9,7 @@ import { securityCalls } from '../security.ts';
 import { NR } from '../nr.ts';
 import type { SyscallName } from '../nr.ts';
 import { attributeCalls } from './attributes.ts';
+import { bpfCalls } from './bpf.ts';
 import type { Table } from './common.ts';
 import { fanotifyCalls } from './fanotify.ts';
 import { fdCalls } from './fd.ts';
@@ -29,7 +30,7 @@ import { timeCalls } from './time.ts';
 export function installSyscalls(kernel: Kernel): void {
   const tables: Table[] = [
     rwCalls, fdCalls, fanotifyCalls, pathCalls, memoryCalls, processCalls, idCalls, attributeCalls, signalCalls, timeCalls, schedCalls, systemCalls, futexCalls, mountCalls, ipcCalls, mqCalls, aioCalls, keyCalls, landlockCalls, securityCalls,
-    statmountCalls,
+    statmountCalls, bpfCalls,
     socketSyscalls as Table,
   ];
   for (const table of tables) {

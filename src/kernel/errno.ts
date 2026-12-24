@@ -131,6 +131,8 @@ export const ENOTRECOVERABLE = 131;
 export const ERFKILL = 132;
 export const EHWPOISON = 133;
 export const EWOULDBLOCK = EAGAIN;
+/** Not a number that libc knows, but bpf(2) answers with it. */
+export const ENOTSUPP = 524;
 export const ENOTSUP = EOPNOTSUPP;
 
 /**

@@ -210,7 +210,16 @@ function table(fs: ProcFs): Record<string, Sysctl> {
     'kernel/tainted': kept(0),
     'kernel/threads-max': setting('threadsMax', 20, 2 ** 29),
     'kernel/timer_migration': kept(1),
-    'kernel/unprivileged_bpf_disabled': fixed(2),
+    'kernel/unprivileged_bpf_disabled': {
+      read: () => `${s.unprivilegedBpfDisabled}\n`,
+      write: (t, v) => {
+        admin(t);
+        const n = Number(v.trim());
+        if (![0, 1, 2].includes(n)) fail(EINVAL);
+        if (s.unprivilegedBpfDisabled === 1 && n !== 1) fail(EPERM);
+        s.unprivilegedBpfDisabled = n;
+      },
+    },
     'kernel/unprivileged_userns_clone': setting('unprivilegedUsernsClone', 0, 1),
     'kernel/version': fixed(VERSION),
     'kernel/yama/ptrace_scope': guarded(number(() => s.ptraceScope, (v) => void (s.ptraceScope === 3 && v !== 3 ? fail(EINVAL) : (s.ptraceScope = v)), 0, 3)),

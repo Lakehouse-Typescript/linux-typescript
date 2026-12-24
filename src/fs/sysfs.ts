@@ -269,6 +269,7 @@ export class SysFs extends VirtualFs {
     this.sub(root, 'module');
     this.sub(root, 'power');
     this.sub(root, 'fs', 'cgroup');
+    this.sub(root, 'fs', 'bpf');
     const ext4 = this.sub(root, 'fs', 'ext4');
     attributes(this.sub(ext4, 'features'), { lazy_itable_init: 'supported', metadata_csum_seed: 'supported' });
     attributes(this.sub(root, 'kernel'), {

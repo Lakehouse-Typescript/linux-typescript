@@ -1,4 +1,5 @@
 /** The file system calls behind their numbers: what open, rename, chmod and friends do. */
+import { demandDevice, deviceAccess, MAKE } from '../kernel/bpf/cgroup.ts';
 import { PAGE_SIZE } from '../cpu/layout.ts';
 import {
   CAP_CHOWN,
@@ -364,6 +365,7 @@ export class FileOps {
       case S_IFCHR:
       case S_IFBLK:
         if (path.mount.flags & MS_NODEV || (inode.sb.userns !== null && !(inode.sb instanceof DevPts))) fail(EACCES);
+        demandDevice(t, inode.mode, inode.rdev, deviceAccess(flags));
         return this.kernel.devices.open(t, inode, path, keep | (flags & (O_NOCTTY | O_EXCL)));
       case S_IFSOCK:
         return fail(ENXIO);
@@ -461,6 +463,7 @@ export class FileOps {
     t.cred.domain?.demandCreate(slot.dir, type);
     // Overlay whiteouts (0:0) are harmless.
     if ((type === S_IFCHR || type === S_IFBLK) && !(type === S_IFCHR && rdev === 0) && !t.capable(CAP_MKNOD)) fail(EPERM);
+    if (!(type === S_IFCHR && rdev === 0)) demandDevice(t, type, rdev, MAKE);
     this.create(t, slot, type | (mode & 0o7777), type === S_IFCHR || type === S_IFBLK ? rdev : 0);
   }
 

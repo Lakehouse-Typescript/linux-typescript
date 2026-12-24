@@ -541,6 +541,8 @@ export const SEEK_HOLE = 4;
 export interface Mappable {
   /** The pages to show, or null for plain zero-filled private memory (/dev/zero). */
   pages: PageCache | null;
+  /** False when mprotect(2) must not make them writable either. */
+  mayWrite?: boolean;
 }
 
 /**
