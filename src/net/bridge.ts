@@ -11,6 +11,7 @@ import { ARPHRD_ETHER, ETH_P_8021Q, IFF_LOOPBACK, IFF_PROMISC, PACKET_HOST } fro
 import { ETH_HEADER, NetDevice, OPER_DOWN, OPER_UP, randomMac } from './device.ts';
 import type { Master } from './device.ts';
 import type { NetNamespace } from './namespace.ts';
+import { HOOK_FORWARD, HOOK_IN, HOOK_OUT, HOOK_POST, HOOK_PRE } from './nf/hooks.ts';
 import { ethertype } from './packet.ts';
 import type { Packet } from './packet.ts';
 
@@ -87,8 +88,6 @@ export class Bridge extends NetDevice implements Master {
   readonly vlans = new Map<number, VlanEntry>();
   private macChosen = false;
   private mtuChosen = false;
-  /** Lets the packet filter look at bridged IP packets (br_netfilter). Null when it does not want to. */
-  filter: ((p: Packet, from: NetDevice, to: NetDevice) => boolean) | null = null;
 
   constructor(ns: NetNamespace, name: string) {
     super(ns, name);
@@ -272,29 +271,33 @@ export class Bridge extends NetDevice implements Master {
   /** A frame came in through a port. Always taken, except when it is for nobody here. */
   private arrived(port: BridgePort, p: Packet): boolean {
     if (port.state !== PORT_FORWARDING || !this.up) return true;
-    const first = p.buf[p.mac]!;
+    let first = p.buf[p.mac]!;
     // Addresses 01:80:c2:00:00:0x are for the switch itself, never forwarded.
     if (first === 1 && p.buf[p.mac + 1] === 0x80 && p.buf[p.mac + 2] === 0xc2 && p.buf[p.mac + 3] === 0 && p.buf[p.mac + 4] === 0 && p.buf[p.mac + 5]! < 16) {
       return (this.groupForwardMask & (1 << p.buf[p.mac + 5]!)) === 0;
     }
     if (p.segmentSize === 0 && p.tail === null) p = this.owned(p);
     else p = p.copy();
+    const passed = this.filtered(HOOK_PRE, p, port, null);
+    if (passed === null) return true;
+    p = passed;
+    first = p.buf[p.mac]!;
     const vlan = this.vlanOf(p, port.vlans);
     if (vlan < 0) return true;
     if (port.learning) this.learn(p, port, vlan);
     if (first & 1) {
       this.flood(p, port, vlan);
-      this.deliver(p, vlan);
+      this.deliver(p, port, vlan);
       return true;
     }
     const mac = macKey(p.buf, p.mac);
     if (mac === macKey(this.address)) {
-      this.deliver(p, vlan);
+      this.deliver(p, port, vlan);
       return true;
     }
     const e = this.entry(mac, vlan) ?? (vlan ? this.entry(mac, 0) : undefined);
     if (!e) this.flood(p, port, vlan);
-    else if (e.local) this.deliver(p, vlan);
+    else if (e.local) this.deliver(p, port, vlan);
     else if (e.port) this.forward(p, port, e.port, vlan);
     return true;
   }
@@ -303,8 +306,16 @@ export class Bridge extends NetDevice implements Master {
     return p.copy();
   }
 
+  /** Ask the packet filter. Returns what goes on, if anything does. */
+  private filtered(hook: number, p: Packet, from: BridgePort | null, to: BridgePort | null): Packet | null {
+    const { filter } = this.ns;
+    return filter === null ? p : filter.bridge(hook, p, from?.dev ?? null, to?.dev ?? null, this);
+  }
+
   /** Hand a frame to the bridge device, as if it had come in there. */
-  private deliver(p: Packet, vlan: number): void {
+  private deliver(frame: Packet, from: BridgePort, vlan: number): void {
+    const p = this.filtered(HOOK_IN, frame, from, null);
+    if (p === null) return;
     if (vlan > 0) {
       const e = this.vlans.get(vlan);
       if (!e) return;
@@ -329,13 +340,15 @@ export class Bridge extends NetDevice implements Master {
     if (from?.isolated && to.isolated) return false;
     return vlan === 0 || to.vlans.has(vlan);
   }
-  private forward(p: Packet, from: BridgePort | null, to: BridgePort, vlan: number): void {
+  private forward(frame: Packet, from: BridgePort | null, to: BridgePort, vlan: number): void {
     if (!this.may(from, to, vlan)) return;
-    if (p.segmentSize === 0 && p.length > to.dev.mtu + 4) {
+    if (frame.segmentSize === 0 && frame.length > to.dev.mtu + 4) {
       if (from) this.stats.rxDropped++;
       return;
     }
-    if (from !== null && this.filter !== null && !this.filter(p, from.dev, to.dev)) return;
+    let p = this.filtered(from === null ? HOOK_OUT : HOOK_FORWARD, frame, from, to);
+    if (p !== null) p = this.filtered(HOOK_POST, p, null, to);
+    if (p === null) return;
     if (vlan > 0 && !to.vlans.get(vlan)!.untagged) this.tag(p, vlan);
     p.off = p.mac;
     to.dev.send(p);

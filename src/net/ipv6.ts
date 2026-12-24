@@ -86,7 +86,11 @@ export class Ipv6 {
       mib.ip6.InAddrErrors++;
       return;
     }
-    if (filter !== null && !filter.pass(HOOK_PRE, AF_INET6, p, dev, null)) return;
+    if (filter !== null) {
+      const q = filter.pass(HOOK_PRE, AF_INET6, p, dev, null);
+      if (!q) return;
+      p = q;
+    }
     this.route(p, dev, loop);
   }
 
@@ -168,7 +172,11 @@ export class Ipv6 {
     }
     p.buf[p.net + 7] = p.ttl = p.ttl - 1;
     mib.ip6.OutForwDatagrams++;
-    if (filter !== null && !filter.pass(HOOK_FORWARD, AF_INET6, p, dev, path.dev)) return;
+    if (filter !== null) {
+      const q = filter.pass(HOOK_FORWARD, AF_INET6, p, dev, path.dev);
+      if (!q) return;
+      p = q;
+    }
     this.finish(p, path);
   }
 
@@ -179,7 +187,11 @@ export class Ipv6 {
       if (!whole) return;
       p = whole;
     }
-    if (filter !== null && !filter.pass(HOOK_IN, AF_INET6, p, dev, null)) return;
+    if (filter !== null) {
+      const q = filter.pass(HOOK_IN, AF_INET6, p, dev, null);
+      if (!q) return;
+      p = q;
+    }
     p.off = p.transport;
     const { raw } = this.ns;
     const taken = raw.active && raw.receive(p, dev);
@@ -254,7 +266,9 @@ export class Ipv6 {
     if (filter !== null) {
       const before = p.dst;
       const { mark } = p;
-      if (!filter.pass(HOOK_OUT, AF_INET6, p, null, path.dev)) return -EPERM;
+      const q = filter.pass(HOOK_OUT, AF_INET6, p, null, path.dev);
+      if (!q) return -EPERM;
+      p = q;
       if (p.dst !== before || p.mark !== mark) {
         const again = this.ns.routes.output(query(p.dst, { src: p.src, tos: p.tos, mark: p.mark, protocol: p.proto }));
         if (typeof again === 'number') return again;
@@ -277,6 +291,7 @@ export class Ipv6 {
     c.protocol = ETH_P_IPV6;
     c.sock = null;
     c.flow = null;
+    c.untracked = false;
     c.unsummed = true;
     this.ns.stack.enqueue(c);
   }
@@ -286,7 +301,11 @@ export class Ipv6 {
     p.protocol = ETH_P_IPV6;
     p.off = p.net;
     if (p.ttl === 0) return 0;
-    if (filter !== null && !filter.pass(HOOK_POST, AF_INET6, p, null, path.dev)) return -EPERM;
+    if (filter !== null) {
+      const q = filter.pass(HOOK_POST, AF_INET6, p, null, path.dev);
+      if (!q) return -EPERM;
+      p = q;
+    }
     mib.ip6.OutOctets += p.length;
     mib.ip6.OutTransmits++;
     if (p.length > path.mtu) {

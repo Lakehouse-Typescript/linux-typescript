@@ -12,6 +12,7 @@ import { count } from './mib.ts';
 import type { NetNamespace } from './namespace.ts';
 import { skipExtensions } from './offload.ts';
 import { checkSum, Packet } from './packet.ts';
+import { CT_RELATED } from './nf/flow.ts';
 import { query } from './routing.ts';
 
 export const ICMP6_UNREACHABLE = 1;
@@ -130,7 +131,8 @@ export class Icmp6 {
     put32(r.buf, r.off + 4, info);
     r.buf.set(p.buf.subarray(p.net, p.net + quote), r.off + 8);
     r.flow = p.flow;
-    r.related = p.flow !== null;
+    r.flowReply = !p.flowReply;
+    r.flowState = p.flow === null ? 0 : CT_RELATED;
     this.transmit(r, own, src, oif, -1);
   }
   private mayTell(to: Ip6): boolean {

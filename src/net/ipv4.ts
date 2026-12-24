@@ -77,7 +77,11 @@ export class Ipv4 {
       return;
     }
     const { filter } = this.ns;
-    if (filter !== null && !filter.pass(HOOK_PRE, AF_INET, p, dev, null)) return;
+    if (filter !== null) {
+      const q = filter.pass(HOOK_PRE, AF_INET, p, dev, null);
+      if (!q) return;
+      p = q;
+    }
     this.route(p, dev);
   }
 
@@ -195,7 +199,11 @@ export class Ipv4 {
     p.buf[p.net + 8] = p.ttl = p.ttl - 1;
     adjust(p.buf, p.net + 10, -0x100);
     mib.ip.ForwDatagrams++;
-    if (filter !== null && !filter.pass(HOOK_FORWARD, AF_INET, p, dev, path.dev)) return;
+    if (filter !== null) {
+      const q = filter.pass(HOOK_FORWARD, AF_INET, p, dev, path.dev);
+      if (!q) return;
+      p = q;
+    }
     this.finish(p, path);
   }
   private sameLink(a: Ip4, b: Ip4, dev: NetDevice): boolean {
@@ -211,7 +219,11 @@ export class Ipv4 {
       p = whole;
     }
     const { filter } = this.ns;
-    if (filter !== null && !filter.pass(HOOK_IN, AF_INET, p, dev, null)) return;
+    if (filter !== null) {
+      const q = filter.pass(HOOK_IN, AF_INET, p, dev, null);
+      if (!q) return;
+      p = q;
+    }
     p.off = p.transport;
     this.dispatch(p, dev, type);
   }
@@ -288,7 +300,9 @@ export class Ipv4 {
     if (filter !== null) {
       const before = p.dst;
       const { mark } = p;
-      if (!filter.pass(HOOK_OUT, AF_INET, p, null, path.dev)) return -EPERM;
+      const q = filter.pass(HOOK_OUT, AF_INET, p, null, path.dev);
+      if (!q) return -EPERM;
+      p = q;
       if (p.dst !== before || p.mark !== mark) {
         // The filter changed something that routing depends on.
         const again = this.ns.routes.output(query(p.dst, { src: p.src, tos: p.tos, mark: p.mark, protocol: p.proto }));
@@ -316,6 +330,7 @@ export class Ipv4 {
     c.dev = path.dev;
     c.sock = null;
     c.flow = null;
+    c.untracked = false;
     c.unsummed = true;
     this.ns.stack.enqueue(c);
   }
@@ -326,7 +341,11 @@ export class Ipv4 {
     p.off = p.net;
     // Multicast with TTL 0 stays on this machine.
     if (p.ttl === 0) return 0;
-    if (filter !== null && !filter.pass(HOOK_POST, AF_INET, p, null, path.dev)) return -EPERM;
+    if (filter !== null) {
+      const q = filter.pass(HOOK_POST, AF_INET, p, null, path.dev);
+      if (!q) return -EPERM;
+      p = q;
+    }
     mib.ipExt.OutOctets += p.length;
     mib.ip.OutTransmits++;
     if (p.length > path.mtu) {

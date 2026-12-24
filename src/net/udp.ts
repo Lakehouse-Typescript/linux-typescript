@@ -494,7 +494,7 @@ export class UdpTable {
       this.deliverToMany(p, dev, sport, dport);
       return;
     }
-    const s = this.find(p.src, sport, p.dst, dport, dev);
+    const s = (p.steered as UdpSocket | null) ?? this.find(p.src, sport, p.dst, dport, dev);
     if (s) {
       s.deliver(p);
       return;

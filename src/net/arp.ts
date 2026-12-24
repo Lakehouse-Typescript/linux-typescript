@@ -9,14 +9,13 @@ import { RT_SCOPE_HOST, RT_SCOPE_LINK, RTN_UNICAST } from './fib.ts';
 import type { NetNamespace } from './namespace.ts';
 import { NUD_PROBE, NUD_REACHABLE, NUD_STALE } from './neighbour.ts';
 import type { Neighbour } from './neighbour.ts';
-import { HOOK_ARP_IN, HOOK_ARP_OUT } from './nf/hooks.ts';
+import { HOOK_ARP_IN, HOOK_ARP_OUT, NFPROTO_ARP } from './nf/hooks.ts';
 import { Packet } from './packet.ts';
 import { query } from './routing.ts';
 
 const REQUEST = 1;
 const REPLY = 2;
 const SIZE = 28;
-const AF_ARP = 3;
 
 export class Arp {
   private readonly ns: NetNamespace;
@@ -57,7 +56,7 @@ export class Arp {
     writeIp(b, at + 24, target);
     p.net = at;
     const { filter } = this.ns;
-    if (filter !== null && !filter.pass(HOOK_ARP_OUT, AF_ARP, p, null, dev)) return;
+    if (filter !== null && !filter.pass(HOOK_ARP_OUT, NFPROTO_ARP, p, null, dev)) return;
     dev.frame(p, ETH_P_ARP, to);
     dev.send(p);
   }
@@ -70,7 +69,7 @@ export class Arp {
     if (p.length < SIZE || get16(b, at) !== 1 || get16(b, at + 2) !== 0x0800 || b[at + 4] !== 6 || b[at + 5] !== 4) return;
     if (p.kind > 2) return;
     const { filter } = this.ns;
-    if (filter !== null && !filter.pass(HOOK_ARP_IN, AF_ARP, p, dev, null)) return;
+    if (filter !== null && !filter.pass(HOOK_ARP_IN, NFPROTO_ARP, p, dev, null)) return;
     const operation = get16(b, at + 6);
     if (operation !== REQUEST && operation !== REPLY) return;
     const mac = b.slice(at + 8, at + 14);

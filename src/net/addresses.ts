@@ -116,6 +116,7 @@ export class Addresses {
   }
 
   remove4(dev: NetDevice, a: Address): void {
+    this.ns.filter?.forget(dev);
     const list = dev.addresses4;
     const gone = [a];
     if (!(a.flags & IFA_F_SECONDARY)) {
@@ -216,6 +217,7 @@ export class Addresses {
   }
 
   remove6(dev: NetDevice, a: Address): void {
+    this.ns.filter?.forget(dev);
     const list = dev.addresses6;
     list.splice(list.indexOf(a), 1);
     this.leaveSolicited(dev, a);

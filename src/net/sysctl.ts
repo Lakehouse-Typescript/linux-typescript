@@ -46,9 +46,8 @@ const WITHOUT_EFFECT: Record<string, string> = {
   'ipv6/max_hbh_opts_number': '8', 'ipv6/mld_max_msf': '64', 'ipv6/mld_qrv': '2', 'ipv6/route/gc_elasticity': '9', 'ipv6/route/gc_interval': '30',
   'ipv6/route/gc_min_interval': '0', 'ipv6/route/gc_thresh': '1024', 'ipv6/route/gc_timeout': '60', 'ipv6/route/max_size': '2147483647',
   'ipv6/route/min_adv_mss': '1220', 'ipv6/route/mtu_expires': '600', 'ipv6/xfrm6_gc_thresh': '32768',
-  'netfilter/nf_conntrack_checksum': '1', 'netfilter/nf_conntrack_events': '2', 'netfilter/nf_conntrack_expect_max': '4096', 'netfilter/nf_conntrack_helper': '0',
-  'netfilter/nf_conntrack_log_invalid': '0', 'netfilter/nf_conntrack_tcp_ignore_invalid_rst': '0', 'netfilter/nf_conntrack_tcp_max_retrans': '3',
-  'netfilter/nf_conntrack_timestamp': '0',
+  'netfilter/nf_conntrack_events': '2', 'netfilter/nf_conntrack_expect_max': '4096', 'netfilter/nf_conntrack_helper': '0',
+  'netfilter/nf_conntrack_log_invalid': '0', 'netfilter/nf_conntrack_tcp_ignore_invalid_rst': '0',
 };
 
 type Scalars<T> = { [K in keyof T]: T[K] extends number ? K : never }[keyof T] & string;
@@ -69,7 +68,7 @@ const NETFILTER: Scalars<NetSettings>[] = [
   'nf_conntrack_udp_timeout_stream', 'nf_conntrack_tcp_timeout_syn_sent', 'nf_conntrack_tcp_timeout_syn_recv', 'nf_conntrack_tcp_timeout_established',
   'nf_conntrack_tcp_timeout_fin_wait', 'nf_conntrack_tcp_timeout_close_wait', 'nf_conntrack_tcp_timeout_last_ack', 'nf_conntrack_tcp_timeout_time_wait',
   'nf_conntrack_tcp_timeout_close', 'nf_conntrack_tcp_timeout_max_retrans', 'nf_conntrack_tcp_timeout_unacknowledged', 'nf_conntrack_tcp_loose',
-  'nf_conntrack_tcp_be_liberal', 'nf_conntrack_acct',
+  'nf_conntrack_tcp_be_liberal', 'nf_conntrack_acct', 'nf_conntrack_timestamp', 'nf_conntrack_checksum', 'nf_conntrack_tcp_max_retrans',
 ];
 const RANGES: Record<string, [number, number]> = {
   somaxconn: [0, 65535], ip_default_ttl: [1, 255], ip_unprivileged_port_start: [0, 65535], tcp_syn_retries: [1, 127], tcp_retries1: [0, 255], tcp_retries2: [8, 255],

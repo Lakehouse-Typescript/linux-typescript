@@ -10,6 +10,8 @@ import { SYN_SENT } from './states.ts';
 
 /** How long an acknowledgement may wait for company. */
 export const DELAY = 40e6;
+/** Nothing is known about the pace of the other end before its first data. */
+export const EARLY_DELAY = 4e6;
 
 /** Move the window's edge forward if there is reason to, and express it for the header. */
 function windowField(c: Conn): number {

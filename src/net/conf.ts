@@ -210,4 +210,7 @@ export class NetSettings {
   nf_conntrack_tcp_loose = 1;
   nf_conntrack_tcp_be_liberal = 0;
   nf_conntrack_acct = 0;
+  nf_conntrack_timestamp = 0;
+  nf_conntrack_checksum = 1;
+  nf_conntrack_tcp_max_retrans = 3;
 }

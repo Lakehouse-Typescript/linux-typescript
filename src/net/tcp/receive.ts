@@ -6,7 +6,7 @@ import type { Conn } from './conn.ts';
 import { ACK, FIN, RST, SYN, URG } from './header.ts';
 import type { Header } from './header.ts';
 import { near } from './queues.ts';
-import { challenge, DELAY, pushOut, sendAck, sendReset, sendSyn } from './send.ts';
+import { challenge, DELAY, EARLY_DELAY, pushOut, sendAck, sendReset, sendSyn } from './send.ts';
 import { CLOSE, ESTABLISHED, FIN_WAIT1, FIN_WAIT2, SYN_RECV, SYN_SENT, TIME_WAIT } from './states.ts';
 
 /** Timestamps older than this say nothing any more, RFC 7323 5.5. */
@@ -271,7 +271,9 @@ function text(c: Conn, p: Packet, h: Header, seq: number, length: number): void 
   const fin = q.next === c.finAt && !q.ended;
   if (fin) {
     q.finish();
-    c.ackNow = true;
+    // Often the program closes its end at once, and one segment can say both.
+    if (c.state === ESTABLISHED && !c.ackNow && c.acked === before && data.length === 0) c.ackTimer.set(c.now() + (c.dataIn === 0 ? EARLY_DELAY : DELAY));
+    else c.ackNow = true;
     c.finArrived();
     if (!c.orphan) c.sock.peerFinished(c);
   }
@@ -283,7 +285,7 @@ function answer(c: Conn, now: number): void {
   if (c.state === CLOSE || c.state === TIME_WAIT) return;
   if (c.out.hasUnsent) pushOut(c);
   const pending = c.in.next - c.acked;
-  if (c.ackNow || (pending > 0 && (pending > c.receiveMss || (c.quick > 0 && !c.interactive) || c.sock.quickAck))) sendAck(c);
+  if (c.ackNow || (pending > 0 && !(c.finAt >= 0 && c.ackTimer.active) && (pending > c.receiveMss || (c.quick > 0 && !c.interactive) || c.sock.quickAck))) sendAck(c);
   else if (pending > 0 && !c.ackTimer.active) c.ackTimer.set(now + DELAY);
 }
 

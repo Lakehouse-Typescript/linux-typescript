@@ -247,7 +247,7 @@ export class Conn {
     if (this.listener !== null || sock.receiveBufferLocked || !this.ns.sysctl.tcp_moderate_rcvbuf) return;
     const now = this.now();
     if (now - this.tuneAt < Math.max(this.ack.srtt, 1000)) return;
-    const taken = this.in.copied - this.tuneCopied;
+    const taken = this.tuneAt === 0 ? 0 : this.in.copied - this.tuneCopied;
     this.tuneAt = now;
     this.tuneCopied = this.in.copied;
     const wanted = Math.min(taken * 4, this.ns.sysctl.tcp_rmem[2]);

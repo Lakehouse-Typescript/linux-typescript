@@ -7,6 +7,7 @@ import * as C from '../constants.ts';
 import type { NetDevice } from '../device.ts';
 import type { IcmpNotice } from '../icmp.ts';
 import type { NetNamespace } from '../namespace.ts';
+import { CT_RELATED } from '../nf/flow.ts';
 import { checkSum, Packet } from '../packet.ts';
 import { reservedPorts } from '../ports.ts';
 import { query } from '../routing.ts';
@@ -178,13 +179,17 @@ export class TcpTable {
     if (list.length === 0) this.listeners.delete(port);
   }
   private listenerFor(p: Packet, h: Header, dev: NetDevice): TcpSocket | null {
+    return this.listenerAt(p.dst, h.dport, dev, spread(p.src, h.sport, h.dport));
+  }
+  /** Who listens at an address. Several can share it, and `choice` picks one. */
+  listenerAt(ip: Ip, port: number, dev: NetDevice, choice = 0): TcpSocket | null {
     let best = -1;
     let found: TcpSocket[] = [];
-    for (const s of this.listeners.get(h.dport) ?? this.listeners.get(0) ?? []) {
-      if (!s.accepts(p.dst) && s.gatekeeper === null) continue;
+    for (const s of this.listeners.get(port) ?? this.listeners.get(0) ?? []) {
+      if (!s.accepts(ip) && s.gatekeeper === null) continue;
       let score = s.family === C.AF_INET ? 1 : 0;
       if (!isAny(s.localIp)) {
-        if (s.localIp !== p.dst) continue;
+        if (s.localIp !== ip) continue;
         score += 4;
       }
       if (s.boundDevice !== 0) {
@@ -198,8 +203,7 @@ export class TcpTable {
       }
       found.push(s);
     }
-    if (found.length <= 1) return found[0] ?? null;
-    return found[spread(p.src, h.sport, h.dport) % found.length]!;
+    return found[choice % found.length] ?? null;
   }
 
   // ---- segments
@@ -233,7 +237,7 @@ export class TcpTable {
       c.finish();
       c = null;
     }
-    const s = c?.sock ?? this.listenerFor(p, h, dev);
+    const s = c?.sock ?? (p.steered as TcpSocket | null) ?? this.listenerFor(p, h, dev);
     if (s === null) {
       if (!(h.flags & RST)) this.resetFor(p, h);
       return;
@@ -253,10 +257,28 @@ export class TcpTable {
     return near(c.in.next, h.seq) > c.in.next;
   }
 
+  /** Who would get this segment, for the packet filter. */
+  receiver(p: Packet, dev: NetDevice): { sock: TcpSocket | null; whole: boolean } {
+    const h = new Header();
+    if (p.end - p.transport < 20) p.flatten();
+    if (!h.read(p.buf, p.transport, p.end)) return { sock: null, whole: false };
+    const c = this.find(p.dst, h.dport, p.src, h.sport, dev.index);
+    if (c) return { sock: c.sock, whole: c.state !== TIME_WAIT && c.listener === null };
+    return { sock: this.listenerFor(p, h, dev), whole: true };
+  }
+  /** The packet filter refuses a segment in the name of its receiver. */
+  refuse(p: Packet): void {
+    const h = new Header();
+    if (p.end - p.transport < 20) p.flatten();
+    p.off = p.transport;
+    if (h.read(p.buf, p.transport, p.end)) this.resetFor(p, h, true);
+    p.off = p.net;
+  }
+
   /** Nobody expects this segment. Tell its sender, RFC 9293 3.10.7.1. */
-  resetFor(p: Packet, h: Header): void {
+  resetFor(p: Packet, h: Header, always = false): void {
     const { ns } = this;
-    if (h.flags & RST || !(ns.routes.isLocal(p.dst) || this.listeners.has(0))) return;
+    if (h.flags & RST || !(always || ns.routes.isLocal(p.dst) || this.listeners.has(0))) return;
     const path = ns.routes.output(query(p.src, { src: p.dst, protocol: C.IPPROTO_TCP, sport: h.dport, dport: h.sport, oif: typeof p.src === 'string' && p.src.startsWith('\xfe') ? p.dev!.index : 0 }));
     if (typeof path === 'number') return;
     const r = Packet.make(20);
@@ -275,6 +297,11 @@ export class TcpTable {
     }
     r.unsummed = true;
     if (ns.sysctl.fwmark_reflect) r.mark = p.mark;
+    if (always && p.flow !== null) {
+      r.flow = p.flow;
+      r.flowReply = !p.flowReply;
+      r.flowState = CT_RELATED;
+    }
     ns.mib.tcp.OutRsts++;
     ns.mib.tcp.OutSegs++;
     const o = { protocol: C.IPPROTO_TCP, ttl: ns.routes.hopLimit(path), tos: 0, dontFragment: true };

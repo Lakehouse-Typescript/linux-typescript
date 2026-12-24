@@ -91,8 +91,10 @@ export interface Protocol {
   readonly deaf?: boolean;
   /** One datagram of a program. */
   request(r: Request): Answer;
-  /** Takes whole datagrams instead, for protocols with batches. */
-  batch?(sock: NetlinkSocket, task: TaskContext, data: Uint8Array): void;
+  /** Sees whole datagrams first, for protocols with batches. Returns false for one that is nothing special. */
+  batch?(sock: NetlinkSocket, task: TaskContext, data: Uint8Array): boolean;
+  /** A socket is gone. */
+  closed?(sock: NetlinkSocket): void;
   /** Someone joined or left a group. */
   membership?(ns: NetNamespace): void;
 }
@@ -238,10 +240,7 @@ export class NetlinkSocket extends Socket {
   }
 
   private toKernel(task: TaskContext, data: Uint8Array): void {
-    if (this.kind.batch) {
-      this.kind.batch(this, task, data);
-      return;
-    }
+    if (this.kind.batch?.(this, task, data)) return;
     this.each(data, (type, flags, seq, pid, message) => this.handle(task, type, flags, seq, pid, message));
   }
   /** Take a datagram apart. */
@@ -427,6 +426,7 @@ export class NetlinkSocket extends Socket {
     this.groups.clear();
     this.hub.remove(this);
     this.regrouped();
+    this.kind.closed?.(this);
   }
 }
 

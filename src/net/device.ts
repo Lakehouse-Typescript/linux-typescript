@@ -220,6 +220,11 @@ export abstract class NetDevice {
       return;
     }
     p.dev = this;
+    if (this.ns.filter?.seesDevices) {
+      const q = this.ns.filter.passDevice(true, p, this);
+      if (q === null) return;
+      p = q;
+    }
     if (this.ns.taps.active) this.ns.taps.sent(p, this);
     if (!this.offloads) {
       if (p.segmentSize > 0 && p.length - (this.framed ? ETH_HEADER : 0) > this.mtu) {
@@ -438,7 +443,10 @@ export function leaveHost(p: Packet): void {
   p.sock = null;
   p.flow = null;
   p.flowReply = false;
+  p.flowState = 0;
+  p.steered = null;
   p.untracked = false;
+  p.zone = 0;
   p.mark = 0;
   p.priority = 0;
   p.stamp = 0n;

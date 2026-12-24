@@ -97,6 +97,8 @@ export abstract class Socket extends OpenFile {
   readonly creator: { uid: number; gid: number };
   private cookieValue = 0;
   closed = false;
+  /** Whatever it sends from now on is no longer on behalf of a program. */
+  ownerless = false;
 
   // Options, see socket(7).
   debug = false;
@@ -272,6 +274,7 @@ export abstract class Socket extends OpenFile {
   protected override release(): void {
     this.closed = true;
     this.shut();
+    this.ownerless = true;
     this.ns.sockets.delete(this);
     this.ns.drop();
   }

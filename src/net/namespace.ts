@@ -228,6 +228,7 @@ export class NetNamespace {
       dev.upChanged();
     } else {
       dev.flags &= ~IFF_UP;
+      this.filter?.forget(dev);
       this.addresses.down(dev);
       this.ip4.neighbours.flush(dev, false);
       this.ip6.neighbours.flush(dev, false);
@@ -279,6 +280,11 @@ export class NetNamespace {
     if (dev === this.lo) stats.rxBytes += p.length;
     if (p.kind === PACKET_MULTICAST) stats.rxMulticast++;
     if (this.taps.active) this.taps.received(p, dev, true);
+    if (this.filter?.seesDevices) {
+      const q = this.filter.passDevice(false, p, dev);
+      if (q === null) return;
+      p = q;
+    }
     if (p.protocol === ETH_P_8021Q && dev.uppers.size > 0 && Vlan.accept(p, dev)) return;
     if (dev.intercept !== null && dev.intercept(p)) return;
     if (this.taps.active) this.taps.received(p, dev, false);

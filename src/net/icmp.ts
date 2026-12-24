@@ -11,6 +11,7 @@ import { RTN_BROADCAST, RTN_LOCAL, RTN_MULTICAST } from './fib.ts';
 import { count } from './mib.ts';
 import type { NetNamespace } from './namespace.ts';
 import { Packet } from './packet.ts';
+import { CT_RELATED } from './nf/flow.ts';
 import { query } from './routing.ts';
 
 export const ICMP_ECHOREPLY = 0;
@@ -204,7 +205,8 @@ export class Icmp4 {
     mib.icmp.OutMsgs++;
     count(mib.icmpOut, type);
     r.flow = p.flow;
-    r.related = p.flow !== null;
+    r.flowReply = !p.flowReply;
+    r.flowState = p.flow === null ? 0 : CT_RELATED;
     ip4.send(r, path, { protocol: IPPROTO_ICMP, ttl: routes.hopLimit(path), tos: (p.tos & 0x1e) | 0xc0, dontFragment: false });
   }
 

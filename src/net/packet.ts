@@ -3,7 +3,7 @@ import type { Ip } from './addr.ts';
 import { fold, get16, put16, sum } from './checksum.ts';
 import { ETH_P_IP, PACKET_HOST } from './constants.ts';
 import type { NetDevice } from './device.ts';
-import type { Flow } from './nf/conntrack.ts';
+import type { Flow } from './nf/flow.ts';
 import type { Socket } from './socket.ts';
 
 /** Room kept in front of the first header, so that lower layers can add theirs without copying. */
@@ -45,9 +45,16 @@ export class Packet {
   /** Connection tracking, see nf/conntrack.ts. */
   flow: Flow | null = null;
   flowReply = false;
+  /** One of the CT_ bits, what the packet means to `flow`. */
+  flowState = 0;
   untracked = false;
-  /** An ICMP error about the connection in `flow`. */
-  related = false;
+  /** Connections in different zones have nothing to do with each other. */
+  zone = 0;
+  /** The table of connections had no room. */
+  dropped = false;
+  /** Socket that gets the packet although it is for someone else (transparent proxies). */
+  steered: Socket | null = null;
+  /** `nft monitor trace` wants to know about it. */
   trace = false;
   /** A copy of our own multicast or broadcast, which skips the link layer. */
   looped = false;
@@ -142,7 +149,8 @@ export class Packet {
     p.flow = this.flow;
     p.flowReply = this.flowReply;
     p.untracked = this.untracked;
-    p.related = this.related;
+    p.flowState = this.flowState;
+    p.zone = this.zone;
     p.trace = this.trace;
     p.looped = this.looped;
     p.mayFragment = this.mayFragment;
