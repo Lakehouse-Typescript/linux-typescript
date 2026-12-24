@@ -160,9 +160,11 @@ function openingAck(c: Conn, p: Packet, h: Header, length: number): boolean {
   c.maxWindow = Math.max(c.maxWindow, c.window);
   c.established();
   if (listener !== null) listener.completed(c);
-  else if (c.sock.mute) c.finish();
-  else c.sock.connected(c);
-  return c.state === ESTABLISHED;
+  else {
+    c.sock.connected(c);
+    if (c.sock.mute) c.finishSending();
+  }
+  return c.state !== CLOSE;
 }
 
 function resetArrived(c: Conn): void {

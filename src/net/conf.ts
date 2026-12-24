@@ -156,6 +156,8 @@ export class NetSettings {
   tcp_max_syn_backlog = 1024;
   tcp_max_tw_buckets = 65536;
   tcp_tw_reuse = 2;
+  /** Milliseconds. */
+  tcp_tw_reuse_delay = 1000;
   tcp_abort_on_overflow = 0;
   tcp_syncookies = 1;
   tcp_stdurg = 0;

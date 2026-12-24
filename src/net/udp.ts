@@ -540,8 +540,9 @@ export class UdpTable {
 }
 
 /** Whether two bound addresses can both match the same packet. */
-export function overlap(a: InetSocket, aIp: Ip, b: InetSocket, bIp: Ip): boolean {
-  const any6 = (s: InetSocket, ip: Ip): boolean => ip === ANY6 && !s.v6only && s.family === C.AF_INET6;
+type Reach = Pick<InetSocket, 'family' | 'v6only'>;
+export function overlap(a: Reach, aIp: Ip, b: Reach, bIp: Ip): boolean {
+  const any6 = (s: Reach, ip: Ip): boolean => ip === ANY6 && !s.v6only && s.family === C.AF_INET6;
   if (typeof aIp === typeof bIp) return aIp === bIp || isAny(aIp) || isAny(bIp);
   return any6(a, aIp) || any6(b, bIp);
 }

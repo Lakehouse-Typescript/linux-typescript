@@ -129,7 +129,6 @@ export class TcpSocket extends InetSocket {
     const e = this.readBind(task, address);
     if (isMulticast(e.ip) || (typeof e.ip === 'number' && e.ip !== 0 && this.ns.routes.addressType(e.ip) === RTN_BROADCAST)) fail(EADDRNOTAVAIL);
     if (this.state !== CLOSE || (this.localPort !== 0 && !this.portGone)) fail(EINVAL);
-    if (this.conn?.state === TIME_WAIT) this.conn.finish();
     if (e.port === 0 && this.bindWithoutPort) {
       this.forgetPort();
       this.localIp = e.ip;
@@ -183,7 +182,7 @@ export class TcpSocket extends InetSocket {
   private outcome(): number | null {
     const { conn } = this;
     if (conn !== null && conn.handshaking) return null;
-    if (conn !== null && conn.state !== CLOSE && !this.pendingError) {
+    if (this.state !== CLOSE && !this.pendingError) {
       this.progress = CONNECTED;
       return 0;
     }
@@ -234,14 +233,13 @@ export class TcpSocket extends InetSocket {
     if (conn) {
       const alive = conn.state !== CLOSE && conn.state !== TIME_WAIT && conn.state !== SYN_SENT;
       if (alive) sendReset(conn);
-      conn.finish();
+      if (conn.state !== TIME_WAIT) conn.finish();
       if (alive) this.setError(ECONNRESET);
       this.conn = null;
     }
     this.progress = IDLE;
     this.remoteIp = null;
     this.remotePort = 0;
-    this.givePortBack();
     this.readShut = this.writeShut = false;
     if (!this.ipByUser) this.localIp = this.family === C.AF_INET6 ? ANY6 : 0;
   }
@@ -251,7 +249,7 @@ export class TcpSocket extends InetSocket {
     if (this.portAsked || this.localPort === 0 || this.portGone) return;
     this.portByUser = false;
     this.portGone = true;
-    if (this.conn?.state !== TIME_WAIT) this.ns.tcp.release(this);
+    this.ns.tcp.release(this);
   }
   private forgetPort(): void {
     if (this.portGone) this.localPort = 0;
@@ -371,6 +369,7 @@ export class TcpSocket extends InetSocket {
   completed(c: Conn): void {
     this.opening.delete(c);
     this.ready.push(c);
+    c.options = this.bequeath();
     if (this.bequest & 2) c.finishSending();
     this.ns.mib.tcp.PassiveOpens++;
     this.incoming.wake(READABLE);
@@ -397,7 +396,7 @@ export class TcpSocket extends InetSocket {
   /** Give a connection its own socket. It inherits the options of the listener. */
   adopt(task: TaskContext | null, c: Conn): TcpSocket {
     const s = new TcpSocket(task, this.ns, this.family);
-    s.inherit(this);
+    Object.assign(s, c.options);
     s.localIp = c.localIp;
     s.localPort = c.localPort;
     s.remoteIp = c.remoteIp;
@@ -415,12 +414,15 @@ export class TcpSocket extends InetSocket {
     this.ns.tcp.join(s);
     c.optionsChanged();
     c.ack.tuneSendBuffer();
-    if (c.state === CLOSE) this.ns.tcp.release(s);
+    if (s.state === CLOSE) this.ns.tcp.release(s);
     s.pendingError = c.failure;
     return s;
   }
-  private inherit(from: TcpSocket): void {
-    for (const name of INHERITED) (this as Record<string, unknown>)[name] = (from as unknown as Record<string, unknown>)[name];
+  /** The options that new connections start with. Kept until one of them changes. */
+  private legacy: Record<string, unknown> | null = null;
+  private bequeath(): Record<string, unknown> {
+    const mine = this as unknown as Record<string, unknown>;
+    return (this.legacy ??= Object.fromEntries(INHERITED.map((name) => [name, mine[name]])));
   }
 
   // ---- news from the connection
@@ -443,13 +445,12 @@ export class TcpSocket extends InetSocket {
   }
   /** The connection has reached its end, or TIME_WAIT. */
   ended(c: Conn): void {
-    if (c.listener !== null) {
-      this.opening.delete(c);
-      return;
+    if (c.listener !== null) this.opening.delete(c);
+    else if (this.closed) this.ns.tcp.release(this);
+    else if (c === this.conn) {
+      this.givePortBack();
+      this.wakeAll();
     }
-    if (c.state === CLOSE && (this.closed || this.portGone)) this.ns.tcp.release(this);
-    if (!this.closed) this.givePortBack();
-    if (!this.closed) this.wakeAll();
   }
 
   // ---- sending
@@ -718,17 +719,17 @@ export class TcpSocket extends InetSocket {
     this.leaveAll();
     if (this.accepting) this.stopListening();
     const { conn } = this;
-    if (conn === null || conn.state === CLOSE) {
+    if (conn === null || this.state === CLOSE) {
       this.ns.tcp.release(this);
       return;
     }
     const { tcpExt } = this.ns.mib;
     if (conn.state === SYN_SENT) conn.finish();
-    else if (conn.in.unread > 0 && conn.state !== TIME_WAIT) {
+    else if (conn.in.unread > 0) {
       // The other end must learn that its data was not read, RFC 2525 2.17.
       tcpExt.TCPAbortOnClose++;
       conn.abort();
-    } else if (this.linger === 0 && conn.state !== TIME_WAIT) {
+    } else if (this.linger === 0) {
       tcpExt.TCPAbortOnData++;
       conn.abort();
     } else conn.release();
@@ -789,6 +790,7 @@ export class TcpSocket extends InetSocket {
     this.conn?.optionsChanged();
   }
   override setOption(task: TaskContext, level: number, name: number, value: OptionInput): void {
+    this.legacy = null;
     super.setOption(task, level, name, value);
     if (level !== C.SOL_SOCKET || name !== C.SO_KEEPALIVE || !this.conn) return;
     if (this.keepAlive) this.conn.startKeepAlive();

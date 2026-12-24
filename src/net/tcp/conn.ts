@@ -52,6 +52,8 @@ export class Conn {
   softError = 0;
   /** Why it ended, for a program that has not accepted it yet. */
   failure = 0;
+  /** Those of the listener when the connection was made, for the socket that accept(2) will return. */
+  options: Record<string, unknown> | null = null;
   /** No program holds this end any more. */
   orphan = false;
 

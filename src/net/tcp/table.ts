@@ -20,6 +20,9 @@ import { lateSegment, segmentArrived } from './receive.ts';
 import type { TcpSocket } from './socket.ts';
 import { CLOSE, SYN_SENT, TIME_WAIT } from './states.ts';
 
+/** What keeps a port busy: a socket, or a connection in TIME_WAIT, which does not need its socket any more. */
+type PortHolder = Pick<TcpSocket, 'localIp' | 'boundDevice' | 'reuseAddress' | 'reusePort' | 'listening' | 'portByUser' | 'creator' | 'family' | 'v6only'>;
+
 const portsKey = (local: number, remote: number): number => (local << 16) | remote;
 
 export class TcpTable {
@@ -28,9 +31,9 @@ export class TcpTable {
   private readonly conns = new Map<number, Conn[]>();
   private readonly listeners = new Map<number, TcpSocket[]>();
   /** Sockets by local port, for bind(2). */
-  private readonly ports = new Map<number, Set<TcpSocket>>();
+  private readonly ports = new Map<number, Set<PortHolder>>();
   private readonly header = new Header();
-  private readonly timeWaits = new Set<Conn>();
+  private readonly timeWaits = new Map<Conn, PortHolder>();
 
   constructor(ns: NetNamespace) {
     this.ns = ns;
@@ -55,7 +58,11 @@ export class TcpTable {
     else this.conns.set(key, [c]);
   }
   remove(c: Conn): void {
-    this.timeWaits.delete(c);
+    const holder = this.timeWaits.get(c);
+    if (holder) {
+      this.timeWaits.delete(c);
+      this.free(c.localPort, holder);
+    }
     const key = portsKey(c.localPort, c.remotePort);
     const list = this.conns.get(key);
     if (!list) return;
@@ -72,7 +79,10 @@ export class TcpTable {
     return null;
   }
   keepTimeWait(c: Conn): void {
-    this.timeWaits.add(c);
+    const { boundDevice, reuseAddress, reusePort, portByUser, creator, family, v6only } = c.sock;
+    const holder = { localIp: c.localIp, listening: false, boundDevice, reuseAddress, reusePort, portByUser, creator, family, v6only };
+    this.timeWaits.set(c, holder);
+    this.keep(c.localPort, holder);
     if (this.timeWaits.size <= this.ns.sysctl.tcp_max_tw_buckets) return;
     this.ns.mib.tcpExt.TCPTimeWaitOverflow++;
     c.finish();
@@ -80,17 +90,23 @@ export class TcpTable {
 
   // ---- ports
 
-  private hold(port: number, s: TcpSocket): void {
-    s.localPort = port;
+  private keep(port: number, s: PortHolder): void {
     const set = this.ports.get(port);
     if (set) set.add(s);
     else this.ports.set(port, new Set([s]));
   }
-  release(s: TcpSocket): void {
-    const set = this.ports.get(s.localPort);
+  private free(port: number, s: PortHolder): void {
+    const set = this.ports.get(port);
     if (!set) return;
     set.delete(s);
-    if (set.size === 0) this.ports.delete(s.localPort);
+    if (set.size === 0) this.ports.delete(port);
+  }
+  private hold(port: number, s: TcpSocket): void {
+    s.localPort = port;
+    this.keep(port, s);
+  }
+  release(s: TcpSocket): void {
+    this.free(s.localPort, s);
   }
   /** An accepted connection keeps the port of its listener busy. */
   join(s: TcpSocket): void {
@@ -115,7 +131,7 @@ export class TcpTable {
   /** A port for an outgoing connection only has to make the connection unique. */
   claimForConnect(s: TcpSocket, localIp: Ip, remoteIp: Ip, remotePort: number): void {
     if (s.localPort !== 0) {
-      if (!this.unique(localIp, s.localPort, remoteIp, remotePort)) fail(EADDRNOTAVAIL);
+      if (!this.unique(localIp, s.localPort, remoteIp, remotePort, true)) fail(EADDRNOTAVAIL);
       this.hold(s.localPort, s);
       return;
     }
@@ -126,14 +142,18 @@ export class TcpTable {
     };
     this.hold(this.pick(s, alone) || this.pick(s, shared) || fail(EADDRNOTAVAIL), s);
   }
-  private unique(localIp: Ip, localPort: number, remoteIp: Ip, remotePort: number): boolean {
+  private unique(localIp: Ip, localPort: number, remoteIp: Ip, remotePort: number, wanted = false): boolean {
     const c = this.find(localIp, localPort, remoteIp, remotePort);
     if (!c) return true;
     if (c.state !== TIME_WAIT) return false;
     // Timestamps tell packets of the old connection from those of the new one, RFC 6191.
-    const { tcp_tw_reuse } = this.ns.sysctl;
-    const loop = this.ns.routes.localDevice(remoteIp) !== null;
-    if (!c.timeOn || !(tcp_tw_reuse === 1 || (tcp_tw_reuse === 2 && loop)) || this.ns.kernel.now() - c.recentAt < 1e9) return false;
+    const { tcp_tw_reuse, tcp_tw_reuse_delay, tcp_timestamps } = this.ns.sysctl;
+    if (!c.timeOn || !tcp_timestamps) return false;
+    if (!wanted) {
+      // Nobody insists on this port, there may be better ones.
+      const loop = this.ns.routes.localDevice(remoteIp) !== null;
+      if (!(tcp_tw_reuse === 1 || (tcp_tw_reuse === 2 && loop)) || this.ns.kernel.now() - c.recentAt < tcp_tw_reuse_delay * 1e6) return false;
+    }
     this.ns.mib.tcpExt.TWRecycled++;
     c.finish();
     return true;
@@ -154,12 +174,9 @@ export class TcpTable {
 
   // ---- listeners
 
-  /** SO_REUSEADDR allowed the bind, but only one of the sockets may listen. */
+  /** The bind was allowed, but something else may have come to the port since, or it was SO_REUSEADDR and only one may listen. */
   demandListen(s: TcpSocket): void {
-    if (s.localPort === 0 || !this.conflict(s, s.localIp, s.localPort)) return;
-    for (const o of this.ports.get(s.localPort)!) {
-      if (o !== s && o.listening && overlap(s, s.localIp, o, o.localIp) && !(s.reusePort && o.reusePort)) fail(EADDRINUSE);
-    }
+    if (s.localPort !== 0 && this.conflict(s, s.localIp, s.localPort)) fail(EADDRINUSE);
   }
   listen(s: TcpSocket): void {
     if (s.localPort === 0) this.claim(s, s.localIp, 0);
