@@ -1,3 +1,4 @@
+import type { TaskContext } from './context.ts';
 import type { PhysMem } from '../mm/phys.ts';
 
 export interface Timer {
@@ -12,6 +13,8 @@ export interface Timer {
  */
 export interface KernelServices {
   readonly phys: PhysMem;
+  /** The thread whose system call is running, if any. Filesystems ask who may use reserved space. */
+  currentTask?(): TaskContext | null;
   /** Nanoseconds since boot, never goes back. Exact for more than 100 days. */
   now(): number;
   /** Nanoseconds since 1970. */
