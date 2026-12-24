@@ -2,12 +2,12 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { decode, disassemble } from '../../src/cpu/decode.ts';
 import {
-  EXIT_BREAK, EXIT_ECALL, EXIT_FAULT, EXIT_FUEL, EXIT_ILLEGAL, EXIT_STEP, PTE_DIRTY, STATE_FAULT_ACCESS, STATE_FAULT_ADDR, STATE_FAULT_MISALIGNED, STATE_SAVE_BYTES, STATE_RES_ADDR,
+  EXIT_BREAK, EXIT_ECALL, EXIT_FAULT, EXIT_FUEL, EXIT_ILLEGAL, EXIT_STEP, PTE_DIRTY, STATE_FAULT_ACCESS, STATE_FAULT_ADDR, STATE_FAULT_MISALIGNED, STATE_INSTRET, STATE_SAVE_BYTES, STATE_RES_ADDR,
 } from '../../src/cpu/layout.ts';
 import { HOT_LIMIT } from '../../src/cpu/private.ts';
 import type { CpuOptions } from '../../src/cpu/types.ts';
 import { Machine, R, W, X } from './support/machine.ts';
-import { BUDGET, DATA, DATA_PAGES, POINTERS, type Program, type ProgramOptions, randomProgram } from './support/program.ts';
+import { BUDGET, DATA, DATA_PAGES, POINTERS, type Program, type ProgramOptions, randomProgram, variant } from './support/program.ts';
 import { Random } from './support/random.ts';
 import { double, integer } from './support/values.ts';
 
@@ -18,6 +18,8 @@ const ONLY = process.env['CPU_SEED'];
 /** One thread in its own address space. */
 interface Thread {
   readonly root: number;
+  readonly program: Program;
+  readonly codeFrames: number[];
   readonly codeAt: number;
   readonly dataAt: number;
   readonly dataFrames: number[];
@@ -33,11 +35,15 @@ const CODE_AT = [0x3ff000, 0x15fffe000];
 type PageKind = 'ready' | 'lazy' | 'copy' | 'readonly' | 'absent';
 
 interface Setup {
-  readonly program: Program;
+  /** One for each thread. The same program is only loaded once. */
+  readonly programs: Program[];
+  /** Both threads have their code at the same address. */
+  readonly sameAddress: boolean;
   readonly pages: PageKind[];
   readonly x: bigint[][];
   readonly f: bigint[];
   readonly starts: number[];
+  /** Tracks flags from the start, so that they can be compared. */
   readonly precise: boolean;
   readonly lazyCode: boolean;
 }
@@ -47,21 +53,40 @@ class Engine {
   readonly m: Machine;
   /** Decides about time slices and needless flushes. These must not change anything. */
   private readonly noise: Random;
+  /** Used again for every program, as a kernel does with its frames. */
+  private readonly codeFrames: number[][];
+  private readonly dataFrames: number[];
   constructor(name: string, options: CpuOptions, seed: number, hotLimit?: number) {
     this.name = name;
     this.m = new Machine(options, 24);
     this.noise = new Random(seed);
+    this.codeFrames = [0, 1].map(() => Array.from({ length: 16 }, () => this.m.frame()));
+    this.dataFrames = Array.from({ length: 2 * DATA_PAGES }, () => this.m.frame());
     if (hotLimit !== undefined) this.m.i32[HOT_LIMIT >> 2] = hotLimit;
   }
 
   run(setup: Setup): Thread[] {
-    const { m } = this;
-    const { program, pages } = setup;
-    const codeFrames = Array.from({ length: Math.ceil(program.code.length / 4096) }, () => m.frame());
-    codeFrames.forEach((frame, i) => m.u8.set(program.code.subarray(i * 4096, (i + 1) * 4096), frame * 4096));
+    const { m, noise } = this;
+    const { programs, pages } = setup;
+    const loaded = programs.map(({ code }, n) => {
+      const frames = this.codeFrames[programs.indexOf(programs[n]!)]!.slice(0, Math.ceil(code.length / 4096));
+      // Half of the time the way the kernel does it, half of the time like a program that writes code.
+      const kernel = noise.chance(0.5);
+      frames.forEach((frame, i) => {
+        if (kernel && m.cpu.codeFrames[frame]) m.cpu.dropCode(frame);
+        m.u8.fill(0, frame * 4096, frame * 4096 + 4096);
+        m.u8.set(code.subarray(i * 4096, (i + 1) * 4096), frame * 4096);
+      });
+      if (!kernel) m.cpu.syncInstructionCache();
+      return frames;
+    });
     const threads = setup.starts.map((start, n): Thread => {
       const root = m.newRoot();
-      const thread: Thread = { root, codeAt: CODE_AT[n]!, dataAt: DATA_AT[n]!, dataFrames: pages.map(() => m.frame()), state: new Uint8Array(STATE_SAVE_BYTES), events: [], done: false };
+      const program = programs[n]!;
+      const codeFrames = loaded[n]!;
+      const thread: Thread = {
+        root, program, codeFrames, codeAt: CODE_AT[setup.sameAddress ? 0 : n]!, dataAt: DATA_AT[n]!, dataFrames: pages.map((_, i) => this.dataFrames[n * DATA_PAGES + i]!), state: new Uint8Array(STATE_SAVE_BYTES), events: [], done: false,
+      };
       thread.dataFrames.forEach((frame, i) => {
         const fill = new Random(i + n * 100);
         for (let at = 0; at < 4096; at += 8) m.view.setBigUint64(frame * 4096 + at, fill.u64(), true);
@@ -83,13 +108,12 @@ class Engine {
       m.cpu.saveState(thread.state);
       return thread;
     });
-    m.cpu.syncInstructionCache();
 
     let current: Thread = threads[0]!;
     m.onFault = (va, access) => {
-      const inCode = Math.floor((va - current.codeAt) / 4096);
-      if (codeFrames[inCode] !== undefined && setup.lazyCode) {
-        m.map(va, R | W | X, codeFrames[inCode], current.root);
+      const code = current.codeFrames[Math.floor((va - current.codeAt) / 4096)];
+      if (code !== undefined && setup.lazyCode) {
+        m.map(va, R | W | X, code, current.root);
         return true;
       }
       const i = Math.floor((va - current.dataAt) / 4096);
@@ -116,17 +140,18 @@ class Engine {
         if (threads.length > 1) m.cpu.setPageTable(thread.root);
         else if (slices === 0) m.cpu.setPageTable(thread.root);
         m.cpu.loadState(thread.state);
-        this.slice(thread, setup, codeFrames);
+        this.slice(thread, setup.precise);
         m.cpu.saveState(thread.state);
       }
     }
     return threads;
   }
 
-  private slice(thread: Thread, { program, precise }: Setup, codeFrames: number[]): void {
+  private slice(thread: Thread, precise: boolean): void {
     const { m, noise } = this;
+    const { program } = thread;
     const reason = noise.chance(0.02) ? m.cpu.step() : m.cpu.run(noise.chance(0.3) ? noise.range(1, 60) : 100000);
-    if (noise.chance(0.02)) m.cpu.dropCode(noise.pick(codeFrames));
+    if (noise.chance(0.02)) m.cpu.dropCode(noise.pick(thread.codeFrames));
     if (noise.chance(0.02)) m.cpu.flushAll();
     if (reason === EXIT_FUEL || reason === EXIT_STEP) return;
     const state = Array.from({ length: 32 }, (_, i) => `${BigInt.asUintN(64, m.x(i)).toString(16)} ${m.f(i).toString(16)}`).join(' ');
@@ -155,14 +180,16 @@ class Engine {
 }
 
 function setUp(r: Random, options: ProgramOptions, threads: number): Setup {
-  const program = randomProgram(r, options);
+  const first = randomProgram(r, options);
+  const programs = threads === 1 ? [first] : [first, r.chance(0.3) ? first : variant(r, first)];
   return {
-    program,
+    programs,
+    sameAddress: r.chance(0.5),
     pages: Array.from({ length: DATA_PAGES }, () => r.pick<PageKind>(['ready', 'ready', 'ready', 'ready', 'lazy', 'copy', 'readonly', 'absent'])),
     x: Array.from({ length: threads }, () => Array.from({ length: 32 }, () => integer(r))),
     f: Array.from({ length: 32 }, () => (r.chance(0.3) ? 0xffffffff00000000n | (r.u64() & 0xffffffffn) : double(r))),
-    starts: Array.from({ length: threads }, () => r.pick(program.starts)),
-    precise: options.modes,
+    starts: programs.map((p) => r.pick(p.starts)),
+    precise: options.modes === 'all',
     lazyCode: r.chance(0.3),
   };
 }
@@ -196,7 +223,7 @@ function compare(seed: number, programs: number, options: (r: Random) => Program
         const wanted = expected![t]!.events;
         const at = events.findIndex((event, k) => event !== wanted[k]);
         if (at < 0 && events.length === wanted.length) return;
-        if (process.env['CPU_LIST']) console.log(listing(setup.program));
+        if (process.env['CPU_LIST']) console.log(listing(setup.programs[t]!));
         assert.fail(`seed ${seed}, program ${n}, thread ${t}, ${JSON.stringify(chosen)}: ${engines[i + 1]!.name} differs at event ${at}\n got ${events[at]}\nwant ${wanted[at]}\nafter ${wanted[at - 1]}`);
       }),
     );
@@ -204,11 +231,12 @@ function compare(seed: number, programs: number, options: (r: Random) => Program
 }
 
 const suites: [string, (r: Random) => ProgramOptions, number][] = [
-  ['integer programs', (r) => ({ blocks: r.range(1, 30), float: false, modes: false, patches: false }), 1],
-  ['fast floating point programs', (r) => ({ blocks: r.range(1, 30), float: true, modes: false, patches: false }), 1],
-  ['programs that use flags and rounding modes', (r) => ({ blocks: r.range(1, 30), float: true, modes: true, patches: false }), 1],
-  ['programs that change themselves', (r) => ({ blocks: r.range(5, 30), float: r.chance(0.3), modes: false, patches: true }), 1],
-  ['large programs in two address spaces', (r) => ({ blocks: r.range(41, 150), float: r.chance(0.3), modes: false, patches: false }), 2],
+  ['integer programs', (r) => ({ blocks: r.range(1, 30), float: false, modes: 'none', patches: false }), 1],
+  ['fast floating point programs', (r) => ({ blocks: r.range(1, 30), float: true, modes: 'none', patches: false }), 1],
+  ['programs that use flags and rounding modes', (r) => ({ blocks: r.range(1, 30), float: true, modes: 'all', patches: false }), 1],
+  ['programs that use rounding modes', (r) => ({ blocks: r.range(1, 30), float: true, modes: 'rounding', patches: false }), 1],
+  ['programs that change themselves', (r) => ({ blocks: r.range(5, 30), float: r.chance(0.3), modes: 'none', patches: true }), 1],
+  ['large programs in two address spaces', (r) => ({ blocks: r.range(41, 150), float: r.chance(0.3), modes: 'none', patches: false }), 2],
 ];
 suites.forEach(([name, options, threads], suite) => {
   test(`${name} do the same compiled and interpreted`, () => {
@@ -219,4 +247,56 @@ suites.forEach(([name, options, threads], suite) => {
     const base = suite * 1e6 + Number(process.env['CPU_FROM'] ?? 0);
     for (let i = 0; i < 6 * FUZZ; i++) compare(base + i, 8, options, threads);
   });
+});
+
+test('a time slice ends between two instructions with everything in place', () => {
+  const r = new Random(77 + Number(process.env['CPU_FROM'] ?? 0));
+  const compiled = new Machine({ compileEagerly: true });
+  const stepped = new Machine({ interpretOnly: true });
+  const machines = [compiled, stepped];
+  for (const m of machines) {
+    m.mapRange(CODE_AT[0]!, CODE_AT[0]! + 0x10000);
+    // Pointers may move a little outside of the data. Here that is mapped as well.
+    m.mapRange(DATA_AT[1]! - 0x100000, DATA_AT[1]! + 0x100000, R | W);
+  }
+  for (let n = 0; n < 10 * FUZZ; n++) {
+    const program = randomProgram(r, { blocks: r.range(1, 30), float: r.chance(0.5), modes: 'none', patches: false });
+    const x = Array.from({ length: 32 }, () => integer(r));
+    const start = r.pick(program.starts);
+    for (const m of machines) {
+      m.reset();
+      m.write(CODE_AT[0]!, program.code);
+      m.cpu.syncInstructionCache();
+      x.forEach((v, i) => m.setX(i, v));
+      m.setX(DATA, DATA_AT[1]!);
+      for (const p of POINTERS) m.setX(p, DATA_AT[1]! + 256);
+      m.setX(1, CODE_AT[0]! + program.end);
+      m.setX(BUDGET, 60);
+      m.pc = CODE_AT[0]! + start;
+    }
+    const check = (when: string): void => {
+      const where = `program ${n}, ${when}`;
+      assert.equal(compiled.pc, stepped.pc, where);
+      for (let i = 0; i < 32; i++) {
+        assert.equal(compiled.x(i), stepped.x(i), `x${i} in ${where}`);
+        assert.equal(compiled.f(i), stepped.f(i), `f${i} in ${where}`);
+      }
+    };
+    for (let events = 0; events < 300 && compiled.pc !== CODE_AT[0]! + program.end; ) {
+      const before = compiled.view.getFloat64(STATE_INSTRET, true);
+      const reason = compiled.cpu.run(r.range(1, 150));
+      if (reason === EXIT_FUEL) {
+        for (let left = compiled.view.getFloat64(STATE_INSTRET, true) - before; left > 0; left--) assert.equal(stepped.cpu.step(), EXIT_STEP);
+        check('end of a slice');
+        continue;
+      }
+      let other;
+      while ((other = stepped.cpu.step()) === EXIT_STEP);
+      assert.equal(reason, other);
+      check(`exit ${reason}`);
+      events++;
+      const low = compiled.view.getUint16(compiled.phys(compiled.pc), true);
+      for (const m of machines) m.pc += (low & 3) === 3 ? 4 : 2;
+    }
+  }
 });

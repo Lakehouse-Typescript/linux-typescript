@@ -21,7 +21,7 @@ const SCRATCH = 30;
 const PLACE = 27;
 /** What is left of the way the program may go. */
 export const BUDGET = 31;
-const VALUES = [5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15];
+const ALL_VALUES = [5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15];
 
 export interface Program {
   /** The code, to be placed at the start of a page. */
@@ -30,12 +30,14 @@ export interface Program {
   readonly starts: number[];
   /** Offset of the ecall that ends it. */
   readonly end: number;
+  /** Offsets of plain integer instructions, which can be exchanged for others. */
+  readonly plain: number[];
 }
 export interface ProgramOptions {
   readonly blocks: number;
   readonly float: boolean;
-  /** Reads flags and sets rounding modes. */
-  readonly modes: boolean;
+  /** Sets rounding modes, or reads and writes flags as well. */
+  readonly modes: 'none' | 'rounding' | 'all';
   readonly patches: boolean;
 }
 
@@ -54,7 +56,25 @@ const ATOMICS = OP_INFO.filter((row) => row.kind === 'atomic');
 const FLOAT = OP_INFO.filter((row) => row.kind === 'farith' || row.kind === 'fmove');
 const BRANCHES = ['beq', 'bne', 'blt', 'bge', 'bltu', 'bgeu'] as const;
 
+function randomAlu(r: Random, value: () => number, result: () => number): number {
+  const { name, regs, imm } = r.pick(ALU);
+  if (name === 'lui' || name === 'auipc') return encode[name](result(), r.int32() & ~0xfff);
+  if (!imm) return regs[2] === '-' ? encode[name](result(), value()) : encode[name](result(), value(), value());
+  const isShift = /^(sll|srl|sra|b|ror)/.test(name);
+  return encode[name](result(), value(), isShift ? r.range(0, /w$/.test(name) ? 32 : 64) : r.range(-2048, 2048));
+}
+
+/** The same program with some instructions exchanged. All jumps stay where they are. */
+export function variant(r: Random, program: Program): Program {
+  const code = program.code.slice();
+  const any = (): number => r.pick(ALL_VALUES);
+  for (const at of program.plain) if (r.chance(0.3)) new DataView(code.buffer).setUint32(at, randomAlu(r, any, any), true);
+  return { ...program, code };
+}
+
 export function randomProgram(r: Random, options: ProgramOptions): Program {
+  /** With few registers, values are overwritten more often than used. */
+  const VALUES = ALL_VALUES.slice(r.range(0, 8));
   const items: Item[] = [];
   const labels: Item[] = [];
   const add = (size: number, emit: (at: number) => number): Item => {
@@ -73,13 +93,8 @@ export function randomProgram(r: Random, options: ProgramOptions): Program {
   const result = (): number => (r.chance(0.04) ? 0 : r.pick(VALUES));
   const freg = (): number => r.range(0, r.chance(0.8) ? 6 : 32);
 
-  const alu = (): number => {
-    const { name, regs, imm } = r.pick(ALU);
-    if (name === 'lui' || name === 'auipc') return encode[name](result(), r.int32() & ~0xfff);
-    if (!imm) return regs[2] === '-' ? encode[name](result(), value()) : encode[name](result(), value(), value());
-    const isShift = /^(sll|srl|sra|b|ror)/.test(name);
-    return encode[name](result(), value(), isShift ? r.range(0, /w$/.test(name) ? 32 : 64) : r.range(-2048, 2048));
-  };
+  const alu = (): number => randomAlu(r, value, result);
+  const plain: Item[] = [];
   /** Compressed instructions, written out by hand: c.addi, c.li, c.mv, c.add, c.sub, c.addiw, c.andi. */
   const compressed = (): number => {
     const [d, s, n] = [r.pick(VALUES), r.pick(VALUES), r.range(0, 32)];
@@ -128,6 +143,7 @@ export function randomProgram(r: Random, options: ProgramOptions): Program {
     put(encode[name](...operands, ...mode));
   };
   const csr = (): void => {
+    if (options.modes === 'rounding') return put(asm.csrrwi(result(), r.pick([0, 0, 0, 1, 2, 3, 4]), 2));
     const name = r.pick(['csrrw', 'csrrs', 'csrrc', 'csrrwi', 'csrrsi', 'csrrci'] as const);
     const source = name.endsWith('i') ? r.range(0, 32) : r.chance(0.4) ? 0 : value();
     put(encode[name](result(), source, r.pick([1, 2, 3])));
@@ -143,16 +159,23 @@ export function randomProgram(r: Random, options: ProgramOptions): Program {
     put(asm.fence_i());
   };
   const something = (): void => {
+    if (options.patches && r.chance(0.15)) {
+      if (r.chance(0.3)) patch();
+      else patchable.push(add(4, () => asm.addi(5, 5, 1)));
+      return;
+    }
+    if (options.modes !== 'none' && r.chance(0.06)) return csr();
     const pick = r.range(0, 100);
-    if (pick < 40) put(alu());
-    else if (pick < 50) put(compressed());
+    if (pick < 40) {
+      const word = alu();
+      plain.push(add(4, () => word));
+    } else if (pick < 50) put(compressed());
     else if (pick < 72) memory();
     else if (pick < 78) move();
-    else if (pick < 83) atomic();
-    else if (pick < 97) options.float ? float() : put(alu());
-    else if (pick < 98) options.modes ? csr() : put(asm.csrrs(result(), 0, 2));
-    else if (pick < 99) options.patches ? patch() : put(asm.fence());
-    else if (options.patches) patchable.push(add(4, () => asm.addi(5, 5, 1)));
+    else if (pick < 84) atomic();
+    else if (pick < 98) options.float ? float() : put(alu());
+    else if (pick < 99) put(asm.csrrs(result(), 0, 2));
+    else put(asm.fence());
   };
 
   const jump = (to: Item): void => void add(4, (at) => asm.jal(0, to.at - at));
@@ -236,5 +259,5 @@ export function randomProgram(r: Random, options: ProgramOptions): Program {
   }
   const code = new Uint8Array(size! + 4);
   for (const { at, size: bytes, emit } of items) if (bytes === 2 || bytes === 4) for (let w = emit(at), i = 0; i < bytes; i++) code[at + i] = w >>> (8 * i);
-  return { code, starts: labels.map((l) => l.at), end: end.at };
+  return { code, starts: labels.map((l) => l.at), end: end.at, plain: plain.map((item) => item.at) };
 }
