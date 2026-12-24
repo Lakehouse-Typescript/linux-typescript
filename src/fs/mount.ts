@@ -387,24 +387,65 @@ function hook(tree: MountNode, on: MountNode, at: DentryNode, quiet = false): vo
   on.namespace?.changed();
 }
 
+/**
+ * What else goes when `gone`, a mount or a whole tree, is unmounted: the mounts
+ * at the same places below mounts that hear about it. See "propagate_umount.txt"
+ * in the kernel's documents, whose names for the rules are used here.
+ */
+function followers(gone: ReadonlySet<MountNode>): Set<MountNode> {
+  const more = new Set<MountNode>();
+  for (const m of gone) {
+    for (const r of m.parent!.receivers()) {
+      const c = r.children.get(m.mountpoint!);
+      if (c && !gone.has(c)) more.add(c);
+    }
+  }
+  const goes = (m: MountNode): boolean => gone.has(m) || more.has(m);
+  const goesWhole = (m: MountNode): boolean => goes(m) && [...m.children.values()].every(goesWhole);
+  const without = (keep: (m: MountNode) => boolean): void => {
+    for (let before = -1; before !== more.size; ) {
+      before = more.size;
+      for (const m of more) if (keep(m)) more.delete(m);
+    }
+  };
+  // Non-shifting: nothing may stay that is mounted strictly inside. What covers a mount comes down to its place.
+  without((m) => [...m.children].some(([at, c]) => at !== m.root && !goesWhole(c)));
+  // Non-revealing: a locked mount only goes together with its parent.
+  without((m) => m.locked && !goes(m.parent!));
+  return more;
+}
+
 /** Take a mount (with everything below) out of the tree, here and where it propagated to. */
 export function detachMount(m: MountNode, lazy: boolean): void {
-  const parent = m.parent;
-  const at = m.mountpoint;
-  if (!parent || !at) return fail(EINVAL);
+  if (!m.parent || !m.mountpoint) return fail(EINVAL);
   if (!lazy && (m.children.size > 0 || m.busy)) fail(EBUSY);
   const ns = m.namespace;
-  const others = parent.receivers().map((r) => r.children.get(at)).filter((c) => c !== undefined && c.root === m.root);
-  if (!lazy && others.some((c) => c!.busy)) fail(EBUSY);
-  removeTree(m);
-  for (const c of others) if (lazy || c!.children.size === 0) removeTree(c!);
+  const gone = new Set(m.subtree());
+  const others = followers(gone);
+  if (!lazy && [...others].some((c) => c.busy)) fail(EBUSY);
+  const down: { m: MountNode; on: MountNode; at: DentryNode }[] = [];
+  for (const c of others) {
+    const above = c.children.get(c.root);
+    if (!above || others.has(above) || gone.has(above)) continue;
+    let bottom = c;
+    while (others.has(bottom.parent!) || gone.has(bottom.parent!)) bottom = bottom.parent!;
+    down.push({ m: above, on: bottom.parent!, at: bottom.mountpoint! });
+    above.unhook();
+  }
+  takeOut([...gone].reverse());
+  const depth = (x: MountNode): number => (x.parent ? 1 + depth(x.parent) : 0);
+  takeOut([...others].map((c) => ({ c, d: depth(c) })).sort((a, b) => b.d - a.d).map(({ c }) => c));
+  for (const { m: above, on, at } of down) above.placeOn(on, at);
   ns?.changed();
 }
 
 /** Take a tree of mounts apart. Also for trees that were never attached. */
 export function removeTree(top: MountNode): void {
   // From the leaves up, so that nothing hangs in the air in between.
-  for (const m of [...top.subtree()].reverse()) {
+  takeOut([...top.subtree()].reverse());
+}
+function takeOut(mounts: MountNode[]): void {
+  for (const m of mounts) {
     const ns = m.namespace;
     m.setPeers(null);
     m.setMaster(null);
