@@ -41,7 +41,7 @@ export function ownerOf(a: AnyNamespace): UserNamespace {
 
 export const nsTitle = (a: AnyNamespace): string => `${a.kind}:[${a.ns.inum}]`;
 
-class NsInode extends HiddenInode {
+export class NsInode extends HiddenInode {
   readonly target: AnyNamespace;
   constructor(sb: HiddenFs, target: AnyNamespace, now: bigint) {
     super(sb, S_IFREG | 0o444, now, target.ns.inum);

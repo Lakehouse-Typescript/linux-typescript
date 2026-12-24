@@ -7,6 +7,7 @@ import type { Kernel } from '../kernel.ts';
 import { NR } from '../nr.ts';
 import type { SyscallName } from '../nr.ts';
 import type { Table } from './common.ts';
+import { fanotifyCalls } from './fanotify.ts';
 import { fdCalls } from './fd.ts';
 import { futexCalls } from './futex.ts';
 import { idCalls } from './ids.ts';
@@ -23,7 +24,7 @@ import { timeCalls } from './time.ts';
 
 export function installSyscalls(kernel: Kernel): void {
   const tables: Table[] = [
-    rwCalls, fdCalls, pathCalls, memoryCalls, processCalls, idCalls, signalCalls, timeCalls, schedCalls, systemCalls, futexCalls, mountCalls, ipcCalls, mqCalls, aioCalls, keyCalls,
+    rwCalls, fdCalls, fanotifyCalls, pathCalls, memoryCalls, processCalls, idCalls, signalCalls, timeCalls, schedCalls, systemCalls, futexCalls, mountCalls, ipcCalls, mqCalls, aioCalls, keyCalls,
     socketSyscalls as Table,
   ];
   for (const table of tables) {

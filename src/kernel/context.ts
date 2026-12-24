@@ -32,6 +32,8 @@ export interface TaskContext extends Sleeper {
   /** Thread id and process id in the initial namespace. */
   readonly tid: number;
   readonly pid: number;
+  /** Name of the thread, for those who like to know who changed something. */
+  readonly comm?: ByteString;
   readonly mem: UserMemory;
   readonly cred: Cred;
   readonly files: FileTable;

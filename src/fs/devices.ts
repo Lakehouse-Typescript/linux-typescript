@@ -3,7 +3,7 @@ import { PAGE_SIZE } from '../cpu/layout.ts';
 import type { TaskContext } from '../kernel/context.ts';
 import { CAP_SYS_ADMIN, CAP_SYSLOG } from '../kernel/cred.ts';
 import {
-  EACCES, EAGAIN, EBADF, EBUSY, EEXIST, EINVAL, EIO, ENOSPC, ENOTTY, ENXIO, EPERM, EPIPE, ENODEV, fail,
+  EACCES, EAGAIN, EBADF, EBUSY, EEXIST, EINVAL, EIO, ENOSPC, ENOTTY, ENXIO, EPERM, EPIPE, ENODEV, ESPIPE, fail,
   RESTART_IF_ALLOWED,
 } from '../kernel/errno.ts';
 import { KernelBuf } from '../kernel/iobuf.ts';
@@ -46,7 +46,7 @@ class MemoryDevice extends OpenFile {
     this.minor = minor;
   }
   override get seekable(): boolean {
-    return this.minor !== 8 && this.minor !== 9;
+    return true;
   }
   override seek(): number {
     return (this.pos = 0);
@@ -151,7 +151,7 @@ class LogDevice extends OpenFile {
     return true;
   }
   override seek(_t: TaskContext, offset: number, whence: number): number {
-    if (offset !== 0) fail(EINVAL);
+    if (offset !== 0) fail(ESPIPE);
     const { logRecords } = this.kernel;
     if (whence === SEEK_SET) this.next = logRecords[0]?.sequence ?? 0;
     else if (whence === SEEK_END) this.next = (logRecords[logRecords.length - 1]?.sequence ?? -1) + 1;
@@ -771,7 +771,10 @@ export class Devices {
       fs = over?.sb instanceof DevPts ? over.sb : fail(ENODEV);
     }
     const pty: Pty = (fs as DevPts).open(t);
-    return new PtyMaster(this.kernel, inode, path, flags & ~(O_NOCTTY | O_CLOEXEC), pty);
+    const master = new PtyMaster(this.kernel, inode, path, flags & ~(O_NOCTTY | O_CLOEXEC), pty);
+    // All terminals share this name, so what goes on there means nothing to those who watch it.
+    master.quiet = true;
+    return master;
   }
 
   /** One user less. A loop device that was told to may go now. */

@@ -127,7 +127,6 @@ function mmap(t: Task, addr: number, length: number, prot: number, flags: number
   }
   if (flags & MAP_LOCKED && !space.lockFuture) space.update(start, start + size, (v) => (v.locked = true));
   if (flags & MAP_LOCKED || (flags & MAP_POPULATE && !(flags & MAP_NONBLOCK))) space.populate(start, start + size, false);
-  if (own) t.kernel.filesystems.touched(own, false);
   return start;
 }
 
@@ -440,7 +439,16 @@ const MCL_FUTURE = 2;
 const MCL_ONFAULT = 4;
 
 export const memoryCalls: Table = {
-  mmap: (t, addr, length, prot, flags, fd, offset) => mmap(t, addr, length, prot, flags | 0, fd | 0, offset),
+  mmap: (t, addr, length, prot, flags, fd, offset) => {
+    const go = (): number => mmap(t, addr, length, prot, flags | 0, fd | 0, offset);
+    if (t.kernel.files.notifier.marks.asking === 0 || flags & MAP_ANONYMOUS) return go();
+    const asked = t.kernel.files.guard(t, t.files.get(fd | 0), false, offset, length);
+    if (!asked) return go();
+    return (function* () {
+      yield* asked;
+      return go();
+    })();
+  },
   munmap: (t, addr, length) => {
     if (length <= 0 || addr % PAGE_SIZE !== 0) fail(EINVAL);
     const { start, end } = range(addr, length);

@@ -68,6 +68,8 @@ export interface InitOptions {
 export function createKernel(options: BootOptions): Kernel {
   const kernel = new Kernel(options);
   kernel.settings = new Settings();
+  // One percent of the memory, at about 1100 bytes for a marked file.
+  kernel.settings.fanotifyUserMarks = Math.min(1048576, Math.max(8192, Math.floor((kernel.phys.total * PAGE_SIZE) / 100 / 1100)));
   kernel.initUserns = new UserNamespace(null, 0, 0, kernel.newInum());
   kernel.initPidns = new PidNamespace(null, kernel.newInum(), kernel.initUserns);
   kernel.log(5, `Linux version ${RELEASE} ${VERSION}`);
@@ -76,7 +78,7 @@ export function createKernel(options: BootOptions): Kernel {
   kernel.futexes = new Futexes();
   kernel.vdso = new Vdso();
   kernel.filesystems = new FileSystems(kernel);
-  const notifier = new Notifier();
+  const notifier = new Notifier(kernel);
   kernel.files = new FileOps(kernel, notifier);
   kernel.devices = new Devices(kernel);
   kernel.filesystems.register(new ProcType(kernel));

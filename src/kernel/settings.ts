@@ -25,6 +25,10 @@ export class Settings {
   maxUserWatches = 65536;
   maxUserInstances = 128;
   maxQueuedEvents = 16384;
+  fanotifyQueuedEvents = 16384;
+  fanotifyUserGroups = 128;
+  /** Set at boot, from the size of the memory. */
+  fanotifyUserMarks = 8192;
   schedRtRuntime = 950000;
   schedRtPeriod = 1000000;
   schedRrTimeslice = 100;

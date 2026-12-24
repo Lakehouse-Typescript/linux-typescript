@@ -132,8 +132,10 @@ export abstract class Inode {
   /** State that common code attaches: file locks, watches, a bound socket, a FIFO's pipe. */
   readonly attached = new Map<symbol, unknown>();
   private pins = 0;
-  /** Told when the only pin left is the one of the watcher itself, see inotify.ts. */
-  onIdle: (() => void) | null = null;
+  /** Pins of those who only watch, see inotify.ts and fanotify.ts. They do not keep a deleted file alive. */
+  watchPins = 0;
+  /** Watchers were told that the file is gone. */
+  departed = false;
 
   constructor(sb: SuperBlock, ino: number, mode: number) {
     this.sb = sb;
@@ -146,8 +148,10 @@ export abstract class Inode {
     this.pins++;
   }
   unpin(): void {
-    if (--this.pins === 0) this.sb.release(this);
-    else if (this.pins === 1) this.onIdle?.();
+    const left = --this.pins;
+    if (left > this.watchPins) return;
+    this.sb.keeper?.unused(this);
+    if (left === 0) this.sb.release(this);
   }
   get pinned(): boolean {
     return this.pins > 0;
@@ -308,6 +312,12 @@ export interface Keeper {
   fileClosed(file: OpenFile): void;
   /** The last mount is gone. */
   unmounted(sb: SuperBlock): void;
+  /** One of several mounts is gone. */
+  mountGone(mount: Mount): void;
+  /** Nobody but watchers uses this file any more. */
+  unused(inode: Inode): void;
+  /** Stored data is damaged or cannot be reached. `inode` is the file it was found with. */
+  damaged(sb: SuperBlock, errno: number, inode: Inode | null): void;
 }
 
 /** A mounted filesystem instance. */
@@ -436,6 +446,8 @@ export abstract class OpenFile {
   ownerSignal = 0;
   /** The open that made this also made the file. */
   created = false;
+  /** What happens through this file is not reported: a listener looks at what it was told about. */
+  quiet = false;
 
   constructor(inode: Inode, path: Path | null, flags: number) {
     this.inode = inode;

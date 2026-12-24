@@ -12,7 +12,7 @@ import { AddressSpace, pageDown, pageUp } from '../mm/address-space.ts';
 import { PROT_EXEC, PROT_READ, PROT_WRITE } from '../mm/vma.ts';
 import { CAPS_ALL, CAPS_NONE } from './cred.ts';
 import type { CapSet, Cred } from './cred.ts';
-import { E2BIG, EACCES, ELIBBAD, ELOOP, ENODATA, ENOENT, ENOEXEC, ENOMEM, ENOTDIR, EOPNOTSUPP, Errno, ETXTBSY, fail } from './errno.ts';
+import { E2BIG, EACCES, ELIBBAD, ELOOP, ENODATA, ENOENT, ENOEXEC, ENOMEM, ENOTDIR, EOPNOTSUPP, Errno, fail } from './errno.ts';
 import { ET_DYN, ET_EXEC, parseElf, PF_R, PF_W, PF_X, PT_GNU_STACK, PT_INTERP, PT_LOAD, PT_PHDR } from './elf.ts';
 import type { ElfHeader } from './elf.ts';
 import { RLIMIT_NOFILE, RLIMIT_STACK } from './limits.ts';
@@ -48,8 +48,10 @@ const STACK_TOP = TASK_SIZE - PAGE_SIZE;
 const MIN_GAP = 128 << 20;
 const MAX_GAP = Math.floor((TASK_SIZE / 6) * 5);
 
+type Reader = (offset: number, length: number) => Uint8Array;
+
 /** Reads a program file through the page cache. */
-export function reader(inode: Inode): (offset: number, length: number) => Uint8Array {
+export function reader(inode: Inode): Reader {
   const cache = inode.pages ?? fail(EACCES);
   return (offset, length) => {
     const n = Math.max(0, Math.min(length, inode.size - offset));
@@ -85,14 +87,36 @@ export interface ExecRequest {
 
 export class Exec {
   /** Open and check a file that is to be run. */
-  private open(t: Task, place: Place): Program {
+  private *open(t: Task, place: Place): Blocking<Program> {
     const { inode } = place.dentry;
     if (isDir(inode.mode) || !isReg(inode.mode)) fail(EACCES);
     if (place.mount.flags & MS_NOEXEC) fail(EACCES);
     demand(t, place, MAY_EXEC);
-    if (t.kernel.files.writers(inode) > 0) fail(ETXTBSY);
-    const file = t.kernel.files.openForExec(t, place);
+    const file = yield* t.kernel.files.openForExec(t, place);
     return { place, inode, file };
+  }
+  /** The kernel reads the headers for the program, and those who watch the file see that. */
+  private *readable(t: Task, program: Program, at: number, length: number): Blocking<Reader> {
+    const { files, filesystems } = t.kernel;
+    if (files.notifier.total > 0) {
+      const asked = files.guard(t, program.file, true, at, length);
+      if (asked) yield* asked;
+      filesystems.touched(program.file, false);
+    }
+    return reader(program.inode);
+  }
+  /** Ask before the segments of a program are mapped. */
+  private *mappable(t: Task, program: Program, elf: ElfHeader): Blocking<void> {
+    if (t.kernel.files.notifier.marks.asking === 0) return;
+    const parts = elf.segments.filter((s) => s.type === PT_LOAD && s.fileSize > 0);
+    if (parts.length === 0) return;
+    // A program that can go anywhere first gets its whole range, to find a place.
+    const end = Math.max(...parts.map((s) => s.vaddr + s.memSize));
+    for (const [i, s] of parts.entries()) {
+      const length = i === 0 && elf.type !== ET_EXEC ? end - pageDown(s.vaddr) : s.fileSize;
+      const asked = t.kernel.files.guard(t, program.file, false, s.offset, length);
+      if (asked) yield* asked;
+    }
   }
 
   *run(t: Task, request: ExecRequest): Blocking<number> {
@@ -111,13 +135,14 @@ export class Exec {
       if (request.follow === false && (place.dentry.inode.mode & 0o170000) === 0o120000) fail(ELOOP);
     }
 
-    let program = this.open(t, place);
+    let program = yield* this.open(t, place);
+    let script: Program | null = null;
     let interpreterName = execName;
     if (argv.length === 0) argv = [''];
     try {
       // Follow #! lines until there is a real program.
       for (let depth = 0; ; depth++) {
-        const read = reader(program.inode);
+        const read = yield* this.readable(t, program, 0, SHEBANG_MAX);
         const head = read(0, SHEBANG_MAX);
         const misc = kernel.filesystems.miscFormat(head, interpreterName);
         if (!misc && !(head[0] === 0x23 && head[1] === 0x21)) break;
@@ -134,22 +159,26 @@ export class Exec {
         }
         argv = [interpreter, ...extra, interpreterName, ...argv.slice(1)];
         interpreterName = interpreter;
-        const next = this.open(t, walk(t, interpreter));
-        program.file.drop();
+        const next = yield* this.open(t, walk(t, interpreter));
+        script?.file.drop();
+        script = program;
         program = next;
       }
 
-      const read = reader(program.inode);
+      const read = yield* this.readable(t, program, 64, 56);
+      script?.file.drop();
+      script = null;
       const elf = parseElf(read);
       const interp = elf.segments.find((s) => s.type === PT_INTERP);
       let loader: Program | null = null;
       let loaderElf: ElfHeader | null = null;
       if (interp) {
         if (interp.fileSize < 2 || interp.fileSize > 4096) fail(ENOEXEC);
+        yield* this.readable(t, program, interp.offset, interp.fileSize);
         const name = cString(read(interp.offset, interp.fileSize));
-        loader = this.open(t, walk(t, name));
+        loader = yield* this.open(t, walk(t, name));
         try {
-          loaderElf = parseElf(reader(loader.inode));
+          loaderElf = parseElf(yield* this.readable(t, loader, 0, 64));
         } catch (e) {
           loader.file.drop();
           throw e instanceof Errno && e.errno === ENOEXEC ? new Errno(ELIBBAD) : e;
@@ -158,6 +187,8 @@ export class Exec {
       try {
         const cred = this.credentials(t, program);
         this.checkSize(t, argv, envp, execName);
+        yield* this.mappable(t, program, elf);
+        if (loader) yield* this.mappable(t, loader, loaderElf!);
         const space = new AddressSpace(kernel);
         const personality = cred.secure ? t.personality & ~PER_CLEAR_ON_SETID : t.personality;
         let start: { entry: number; sp: number };
@@ -181,6 +212,7 @@ export class Exec {
       if (t.tracing) yield* t.tracing.execStop(t);
       return 0;
     } finally {
+      script?.file.drop();
       program.file.drop();
     }
   }

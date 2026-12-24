@@ -19,7 +19,7 @@ import { IN_ACCESS, IN_CLOSE_NOWRITE, IN_CLOSE_WRITE, IN_MODIFY, IN_UNMOUNT } fr
 import { FileLocks } from './locks.ts';
 import { MountNode, MS_NODEV, PathRef } from './mount.ts';
 import { NsFs } from './nsfs.ts';
-import { DirectoryFile, RegularFile } from './regular.ts';
+import { RegularFile } from './regular.ts';
 import { MemFs, memoryFile, TmpFsType } from './tmpfs.ts';
 import type { MemInode } from './tmpfs.ts';
 import { makeDev, O_ASYNC, O_PATH, O_RDWR, S_IFBLK, S_IFMT } from './vfs.ts';
@@ -199,9 +199,20 @@ export class FileSystems implements Keeper {
     if (file.flags & O_ASYNC) this.onAsyncClosed?.(file);
     if (file.flags & O_PATH) return;
     if (file.inode.attached.size > 0) this.locks.fileGone(file);
-    if (this.kernel.files.notifier.total > 0 && file.path) {
-      this.kernel.files.notifier.event(file.path.dentry as DentryNode, file.writable ? IN_CLOSE_WRITE : IN_CLOSE_NOWRITE);
+    if (this.kernel.files.notifier.total > 0 && file.path && !file.quiet) {
+      this.kernel.files.notifier.event(file.path.dentry as DentryNode, file.writable ? IN_CLOSE_WRITE : IN_CLOSE_NOWRITE, file.path.mount as MountNode);
     }
+  }
+  unused(inode: Inode): void {
+    // Files of the kernel itself come and go before there is anyone to watch.
+    const notifier = this.kernel.files?.notifier;
+    if (notifier && notifier.total > 0) notifier.unused(inode);
+  }
+  mountGone(mount: MountNode): void {
+    this.kernel.files.notifier.marks.forget(mount, 'mount');
+  }
+  damaged(sb: SuperBlock, errno: number, inode: Inode | null): void {
+    this.kernel.files.notifier.marks.failed(sb, errno, inode);
   }
   unmounted(sb: SuperBlock): void {
     this.writeOut(sb);
@@ -209,6 +220,7 @@ export class FileSystems implements Keeper {
     if (top) {
       const { notifier } = this.kernel.files;
       if (notifier.total > 0) {
+        notifier.marks.forgetFilesystem(sb);
         const visit = (d: DentryNode): void => {
           notifier.lost(d.inode, IN_UNMOUNT);
           if (d.children) for (const c of d.children.values()) visit(c);
@@ -234,9 +246,7 @@ export class FileSystems implements Keeper {
   /** Reads and writes, for those who watch. */
   touched(file: OpenFile, wrote: boolean): void {
     const { notifier } = this.kernel.files;
-    if (notifier.total > 0 && file.path && (file instanceof RegularFile || file instanceof DirectoryFile)) {
-      notifier.event(file.path.dentry as DentryNode, wrote ? IN_MODIFY : IN_ACCESS);
-    }
+    if (notifier.total > 0 && file.path && !file.quiet) notifier.event(file.path.dentry as DentryNode, wrote ? IN_MODIFY : IN_ACCESS, file.path.mount as MountNode);
   }
 
   // -------------------------------------------------------------------------

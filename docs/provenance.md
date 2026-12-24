@@ -31,6 +31,7 @@ This table names the document behind each part.
 | Pipes, FIFOs, splice | pipe(7), fifo(7), splice(2), tee(2), vmsplice(2) |
 | File locks and leases | fcntl(2), flock(2) |
 | inotify, directory notices | inotify(7), fcntl(2) |
+| fanotify | fanotify(7), fanotify_init(2), fanotify_mark(2) of man-pages 6.17, constants from sys/fanotify.h of musl, probe programs run on a real system |
 | Memory: address spaces, faults, mapping calls | mmap(2), mremap(2), mprotect(2), madvise(2), mlock(2), brk(2), proc(5) on overcommit |
 | Processes, threads, waiting | clone(2), clone3 in clone(2), _exit(2), wait(2), credentials(7), pthreads(7), set_robust_list(2), pidfd_open(2) |
 | Program start | execve(2), elf(5), getauxval(3), vdso(7), System V ABI for ELF, RISC-V ELF psABI, the document on binfmt_misc |

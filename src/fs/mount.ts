@@ -112,6 +112,7 @@ export class MountNode implements Mount {
   private maybeFree(): void {
     if (!this.dead || this.pins > 0) return;
     this.dead = false;
+    this.sb.keeper?.mountGone(this);
     this.root.unpin();
     if (--this.sb.mounts > 0) return;
     if (this.sb.keeper) this.sb.keeper.unmounted(this.sb);
@@ -235,6 +236,8 @@ export class MountNamespace {
   limit = 100000;
   /** Holds one tree of mounts that is not part of any file tree yet, see fsmount(2) and open_tree(2). */
   detached = false;
+  /** Told about every mount that comes or goes, for fanotify(7). */
+  onMount: ((m: MountNode, what: 'comes' | 'goes' | 'moves') => void) | null = null;
 
   constructor(inum: number, userns: UserNamespace) {
     this.inum = inum;
@@ -300,7 +303,7 @@ export class MountNamespace {
 }
 
 /** Put a tree of new mounts on `at`, and copies of it wherever the mount below propagates to. */
-export function attachMount(tree: MountNode, on: MountNode, at: DentryNode): void {
+export function attachMount(tree: MountNode, on: MountNode, at: DentryNode, moved = false): void {
   const ns = on.namespace;
   if (!ns) return fail(EINVAL);
   if (isDir(at.inode.mode) !== isDir(tree.root.inode.mode)) fail(ENOTDIR);
@@ -331,12 +334,12 @@ export function attachMount(tree: MountNode, on: MountNode, at: DentryNode): voi
     if (target.namespace!.userns !== ns.userns) for (const m of copy.subtree()) m.locked = true;
     hook(copy, target, at);
   }
-  hook(tree, on, at);
+  hook(tree, on, at, moved);
   ns.changed();
 }
 
 /** Mount `tree` on a directory. What was mounted there before ends up on top of it, out of sight of new lookups only if it was hidden before. */
-function hook(tree: MountNode, on: MountNode, at: DentryNode): void {
+function hook(tree: MountNode, on: MountNode, at: DentryNode, quiet = false): void {
   const before = on.children.get(at);
   if (before) {
     before.unhook();
@@ -345,7 +348,10 @@ function hook(tree: MountNode, on: MountNode, at: DentryNode): void {
   } else {
     tree.placeOn(on, at);
   }
-  for (const m of tree.subtree()) m.namespace = on.namespace;
+  for (const m of tree.subtree()) {
+    m.namespace = on.namespace;
+    if (!quiet) on.namespace?.onMount?.(m, 'comes');
+  }
   on.namespace?.changed();
 }
 
@@ -372,6 +378,7 @@ export function removeTree(top: MountNode): void {
     m.setMaster(null);
     m.unhook();
     m.namespace = null;
+    ns?.onMount?.(m, 'goes');
     m.retire();
     ns?.changed();
   }
@@ -386,7 +393,8 @@ export function moveMount(m: MountNode, on: MountNode, at: DentryNode): void {
   if (isDir(at.inode.mode) !== isDir(m.root.inode.mode)) fail(ENOTDIR);
   for (let up: MountNode | null = on; up; up = up.parent) if (up === m) fail(ELOOP);
   m.unhook();
-  attachMount(m, on, at);
+  attachMount(m, on, at, true);
+  m.namespace.onMount?.(m, 'moves');
 }
 
 /** Change how a mount propagates. `type` is one of MS_SHARED, MS_SLAVE, MS_PRIVATE, MS_UNBINDABLE. */

@@ -5,7 +5,7 @@ import { PipeFile } from '../../fs/pipe.ts';
 import { DirectoryFile } from '../../fs/regular.ts';
 import { FALLOC_FL_COLLAPSE_RANGE, FALLOC_FL_INSERT_RANGE, FALLOC_FL_KEEP_SIZE, FALLOC_FL_PUNCH_HOLE, FALLOC_FL_UNSHARE_RANGE, FALLOC_FL_ZERO_RANGE } from '../../fs/tmpfs.ts';
 import {
-  isDir, isReg, O_APPEND, O_DSYNC, O_PATH, O_SYNC, S_IFBLK, S_IFIFO, S_IFMT, SEEK_CUR, SEEK_HOLE,
+  isDir, isReg, O_APPEND, O_DSYNC, O_PATH, O_SYNC, S_IFBLK, S_IFIFO, S_IFMT, SEEK_HOLE,
 } from '../../fs/vfs.ts';
 import type { OpenFile } from '../../fs/vfs.ts';
 import { StructWriter } from '../../lib/struct.ts';
@@ -97,6 +97,17 @@ function held(f: OpenFile, r: Maybe<number>): Maybe<number> {
   })();
 }
 
+/** Do something with a file once those who guard it agree, see fanotify(7). */
+function guarded(t: Task, f: OpenFile, reads: boolean, at: number | null, length: number, go: () => Maybe<number>): Maybe<number> {
+  if (t.kernel.files.notifier.marks.asking === 0) return held(f, go());
+  const asked = t.kernel.files.guard(t, f, reads, at ?? f.pos, length);
+  if (!asked) return held(f, go());
+  return held(f, (function* () {
+    yield* asked;
+    return yield* settle(go());
+  })());
+}
+
 const position = (at: number): number => (at < 0 ? fail(EINVAL) : at);
 
 function vectored(t: Task, fd: number, vecs: number, count: number, at: number | null, flags: number, write: boolean): Maybe<number> {
@@ -112,14 +123,14 @@ export function transfer(t: Task, f: OpenFile, buf: UserBuf, at: number | null, 
   const noWait = (flags & RWF_NOWAIT) !== 0;
   if (!write) {
     if (flags & (RWF_APPEND | RWF_NOAPPEND)) fail(EOPNOTSUPP);
-    return held(f, readFile(t, f, buf, at, noWait));
+    return guarded(t, f, true, at, buf.left, () => readFile(t, f, buf, at, noWait));
   }
   const before = f.flags;
   let extra = 0;
   if (flags & RWF_DSYNC) extra |= O_DSYNC;
   if (flags & RWF_SYNC) extra |= O_SYNC;
   if (flags & RWF_APPEND) extra |= O_APPEND;
-  if (extra === 0 && !(flags & RWF_NOAPPEND)) return held(f, writeFile(t, f, buf, at, noWait));
+  if (extra === 0 && !(flags & RWF_NOAPPEND)) return guarded(t, f, false, at, buf.left, () => writeFile(t, f, buf, at, noWait));
   f.flags = (f.flags & (flags & RWF_NOAPPEND ? ~O_APPEND : ~0)) | extra;
   try {
     return held(f, writeFile(t, f, buf, at, noWait));
@@ -178,6 +189,16 @@ function* pump(t: Task, from: OpenFile, to: OpenFile, state: { from: number | nu
   return done;
 }
 
+/** Ask those who guard one of two files that take part in a copy. */
+function* bothAllowed(t: Task, from: OpenFile, to: OpenFile, state: { from: number | null; to: number | null }, length: number): Blocking<void> {
+  const { files } = t.kernel;
+  if (files.notifier.marks.asking === 0) return;
+  const first = files.guard(t, from, true, state.from ?? from.pos, length);
+  if (first) yield* first;
+  const second = files.guard(t, to, false, state.to ?? to.pos, length);
+  if (second) yield* second;
+}
+
 function* sendfile(t: Task, outFd: number, inFd: number, offset: number, count: number): Blocking<number> {
   const from = t.files.get(inFd);
   const to = t.files.get(outFd);
@@ -193,6 +214,7 @@ function* sendfile(t: Task, outFd: number, inFd: number, offset: number, count: 
   from.hold();
   to.hold();
   try {
+    yield* bothAllowed(t, from, to, state, Math.min(count, MAX_RW));
     return yield* pump(t, from, to, state, Math.min(count, MAX_RW), false);
   } finally {
     if (start !== null) t.mem.writeU64(offset, state.from!);
@@ -225,6 +247,7 @@ function* copyFileRange(t: Task, inFd: number, inOffset: number, outFd: number, 
   if (b >= to.inode.sb.maxFileSize && length > 0) return -EFBIG;
   if (n === 0) return 0;
   const state = { from: a, to: b };
+  yield* bothAllowed(t, from, to, state, n);
   const done = yield* pump(t, from, to, state, n, false);
   if (done > 0) {
     if (inOffset === 0) from.pos = a + done;
@@ -276,6 +299,7 @@ function* splice(t: Task, inFd: number, inOffset: number, outFd: number, outOffs
   from.hold();
   to.hold();
   try {
+    yield* bothAllowed(t, from, to, state, most);
     return yield* pump(t, from, to, state, most, noWait);
   } finally {
     if (start !== null) t.mem.writeU64(inOffset, state.from!);
@@ -411,7 +435,7 @@ function fallocate(t: Task, fd: number, mode: number, offset: number, length: nu
   inode.allocate(mode, offset, length);
   t.kernel.files.beforeWrite(t, inode);
   t.kernel.files.touchTimes(inode, true);
-  if (f.path) t.kernel.files.notifier.event(placeOf(f).dentry, IN_MODIFY);
+  t.kernel.filesystems.touched(f, true);
   return 0;
 }
 
@@ -424,22 +448,27 @@ export const rwCalls: Table = {
   read: (t, fd, addr, n) => {
     const f = t.files.get(fd | 0);
     if (!f.readable) fail(EBADF);
-    return held(f, readFile(t, f, span(t, addr, n)));
+    const buf = span(t, addr, n);
+    return guarded(t, f, true, null, buf.left, () => readFile(t, f, buf));
   },
   write: (t, fd, addr, n) => {
     const f = t.files.get(fd | 0);
     if (!f.writable) fail(EBADF);
-    return held(f, writeFile(t, f, span(t, addr, n)));
+    const buf = span(t, addr, n);
+    return guarded(t, f, false, null, buf.left, () => writeFile(t, f, buf));
   },
   pread64: (t, fd, addr, n, at) => {
     const from = position(at);
     const f = t.files.get(fd | 0);
-    return held(f, readFile(t, f, span(t, addr, n), from));
+    if (!f.readable) fail(EBADF);
+    const buf = span(t, addr, n);
+    return guarded(t, f, true, from, buf.left, () => readFile(t, f, buf, from));
   },
   pwrite64: (t, fd, addr, n, at) => {
     const to = position(at);
     const f = t.files.get(fd | 0);
-    return held(f, writeFile(t, f, span(t, addr, n), to));
+    const buf = span(t, addr, n);
+    return guarded(t, f, false, to, buf.left, () => writeFile(t, f, buf, to));
   },
   readv: (t, fd, vecs, count) => vectored(t, fd | 0, vecs, count | 0, null, 0, false),
   writev: (t, fd, vecs, count) => vectored(t, fd | 0, vecs, count | 0, null, 0, true),
@@ -451,7 +480,6 @@ export const rwCalls: Table = {
   lseek: (t, fd, offset, whence) => {
     const f = t.files.get(fd | 0);
     if (whence < 0 || whence > SEEK_HOLE) fail(EINVAL);
-    if (!f.seekable && whence === SEEK_CUR && offset === 0) fail(ESPIPE);
     return f.seek(t, offset, whence);
   },
   sendfile: (t, out, from, offset, count) => sendfile(t, out | 0, from | 0, offset, count),
@@ -459,17 +487,19 @@ export const rwCalls: Table = {
   splice: (t, from, inOffset, to, outOffset, length, flags) => splice(t, from | 0, inOffset, to | 0, outOffset, length, flags),
   tee: (t, from, to, length, flags) => tee(t, from | 0, to | 0, length, flags),
   vmsplice: (t, fd, vecs, count, flags) => vmsplice(t, fd | 0, vecs, count, flags),
-  getdents64: (t, fd, addr, count) => getdents(t, fd | 0, addr, count),
+  getdents64: (t, fd, addr, count) => guarded(t, t.files.get(fd | 0), true, 0, 0, () => getdents(t, fd | 0, addr, count)),
 
-  fallocate: (t, fd, mode, offset, length) => fallocate(t, fd | 0, mode | 0, offset, length),
+  fallocate: (t, fd, mode, offset, length) => guarded(t, t.files.get(fd | 0), false, Math.max(0, offset), Math.max(0, length), () => fallocate(t, fd | 0, mode | 0, offset, length)),
   ftruncate: (t, fd, size) => {
     if (size < 0) fail(EINVAL);
     const f = t.files.get(fd | 0);
     if (!f.writable || !isReg(f.inode.mode)) fail(EINVAL);
     if (f.inode.attributes & FS_APPEND_FL) fail(EPERM);
-    t.kernel.files.setSize(t, f.inode, size);
-    if (f.path) t.kernel.files.notifier.event(placeOf(f).dentry, IN_MODIFY);
-    return 0;
+    return guarded(t, f, false, size, 0, () => {
+      t.kernel.files.setSize(t, f.inode, size);
+      if (f.path) t.kernel.files.notifier.event(placeOf(f).dentry, IN_MODIFY);
+      return 0;
+    });
   },
   fsync: (t, fd) => syncFile(t, fd | 0, false),
   fdatasync: (t, fd) => syncFile(t, fd | 0, true),

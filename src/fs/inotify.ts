@@ -10,6 +10,8 @@ import { StructWriter } from '../lib/struct.ts';
 import { AnonFile } from './anon.ts';
 import type { DentryNode } from './dentry.ts';
 import { FIONREAD } from './pipe.ts';
+import { ENTRY_EVENTS, FAN_DELETE_SELF, FAN_OPEN_EXEC, FAN_MOVE_SELF, FAN_RENAME, FanotifyMarks } from './fanotify.ts';
+import type { MountNode } from './mount.ts';
 import { isDir } from './vfs.ts';
 import type { Inode, OpenFile } from './vfs.ts';
 
@@ -38,6 +40,8 @@ export const IN_ONESHOT = 0x80000000;
 export const IN_ALL_EVENTS = 0xfff;
 /** Not for programs: a rename that stays in its directory. */
 export const IN_SAME_DIR = 0x100000;
+/** The low bits of an event mean the same in inotify(7) and fanotify(7), which knows one more: a program was started. */
+const SHARED_EVENTS = 0x1fff;
 
 /** Who gets the events of a watch. */
 interface Listener {
@@ -55,12 +59,27 @@ interface Watch {
 
 const watchList = Symbol('inotify watches');
 
+/** What an event says about the name it happened under. */
+interface Named {
+  readonly name: ByteString;
+  readonly parent: { inode: Inode } | null;
+  readonly inode: Inode;
+  readonly gone?: boolean;
+}
+
 /** Passes what happens in the file tree to those who watch. */
 export class Notifier {
   private lastCookie = 0;
-  /** Watches in the whole system. Nothing is done while there are none. */
+  /** Watches and marks in the whole system. Nothing is done while there are none. */
   total = 0;
+  /** The marks of fanotify(7). */
+  readonly marks: FanotifyMarks;
   readonly perUser = new Map<number, { instances: number; watches: number }>();
+
+  constructor(kernel: Kernel) {
+    this.marks = new FanotifyMarks(kernel);
+    this.marks.onCount = (by) => void (this.total += by);
+  }
 
   newCookie(): number {
     return (this.lastCookie = (this.lastCookie + 1) >>> 0);
@@ -70,9 +89,17 @@ export class Notifier {
     return inode.attached.get(watchList) as Watch[] | undefined;
   }
 
-  /** Something happened to the file behind a name: its own watchers and those of its directory hear about it. */
-  event(d: { name: ByteString; parent: { inode: Inode } | null; inode: Inode; gone?: boolean }, mask: number): void {
+  /**
+   * Something happened to the file behind a name: its own watchers and those of
+   * its directory hear about it. `mount` is given when an open file did it.
+   */
+  event(d: Named, mask: number, mount: MountNode | null = null): void {
     if (this.total === 0) return;
+    if (this.marks.count > 0) {
+      this.marks.happened({
+        mask: mask & SHARED_EVENTS, inode: d.inode, dir: d.parent?.inode ?? null, name: d.name, path: mount && { mount, dentry: d as DentryNode },
+      });
+    }
     const isEntry = (mask & (IN_CREATE | IN_DELETE | IN_MOVED_FROM | IN_MOVED_TO)) !== 0;
     const dir = isDir(d.inode.mode) ? IN_ISDIR : 0;
     if (d.parent) this.tell(d.parent.inode, mask | dir, 0, d.name, d.gone === true);
@@ -80,13 +107,39 @@ export class Notifier {
   }
   /** Only for watchers of the file itself. */
   inodeEvent(inode: Inode, mask: number): void {
-    if (this.total > 0) this.tell(inode, mask | (isDir(inode.mode) ? IN_ISDIR : 0), 0, '', false);
+    if (this.total === 0) return;
+    this.toMarks(mask & SHARED_EVENTS, inode, null, '');
+    this.tell(inode, mask | (isDir(inode.mode) ? IN_ISDIR : 0), 0, '', false);
   }
   nameEvent(dir: DentryNode, name: ByteString, inode: Inode, mask: number, cookie: number): void {
-    if (this.total > 0) this.tell(dir.inode, mask | (isDir(inode.mode) ? IN_ISDIR : 0), cookie, name, false);
+    if (this.total === 0) return;
+    this.toMarks(mask & ENTRY_EVENTS, inode, dir.inode, name);
+    this.tell(dir.inode, mask | (isDir(inode.mode) ? IN_ISDIR : 0), cookie, name, false);
+  }
+  /** A name is about to change. The two halves follow as events of their own. */
+  renamed(dir: DentryNode, name: ByteString, newDir: DentryNode, newName: ByteString, inode: Inode): void {
+    if (this.marks.count > 0) this.marks.happened({ mask: FAN_RENAME, inode, dir: dir.inode, name, path: null, newDir: newDir.inode, newName });
   }
   moved(inode: Inode): void {
-    if (this.total > 0) this.tell(inode, IN_MOVE_SELF, 0, '', false);
+    if (this.total === 0) return;
+    this.toMarks(FAN_MOVE_SELF, inode, null, '');
+    this.tell(inode, IN_MOVE_SELF, 0, '', false);
+  }
+  private toMarks(mask: number, inode: Inode, dir: Inode | null, name: ByteString): void {
+    if (this.marks.count > 0 && mask !== 0) this.marks.happened({ mask, inode, dir, name, path: null });
+  }
+  /** Only watchers hold on to this file. */
+  unused(inode: Inode): void {
+    if (inode.nlink === 0 || (isDir(inode.mode) && inode.nlink < 2)) {
+      if (inode.departed) return;
+      inode.departed = true;
+      this.toMarks(FAN_DELETE_SELF, inode, null, '');
+      this.marks.forget(inode, 'inode');
+      this.lost(inode, IN_DELETE_SELF);
+    } else if (!inode.pinned && !inode.sb.type.nodev) {
+      // It leaves memory, and marks that do not hold it go with it.
+      this.marks.forget(inode, 'inode');
+    }
   }
 
   private tell(inode: Inode, mask: number, cookie: number, name: ByteString, unlinked: boolean): void {
@@ -96,7 +149,7 @@ export class Notifier {
       if ((w.mask & mask & IN_ALL_EVENTS) === 0) continue;
       if (unlinked && w.mask & IN_EXCL_UNLINK) continue;
       if (w.instance.wants?.(mask) === false) continue;
-      w.instance.queue(w.wd, mask & ~IN_SAME_DIR, cookie, name);
+      w.instance.queue(w.wd, mask & ~(IN_SAME_DIR | FAN_OPEN_EXEC), cookie, name);
       if (w.mask & IN_ONESHOT) w.instance.forget(w, true);
     }
   }
@@ -106,10 +159,8 @@ export class Notifier {
     let list = this.watches(inode);
     if (!list) {
       inode.attached.set(watchList, (list = []));
+      inode.watchPins++;
       inode.pin();
-      inode.onIdle = () => {
-        if (inode.nlink === 0 || (isDir(inode.mode) && inode.nlink < 2)) this.lost(inode, IN_DELETE_SELF);
-      };
     }
     list.push(w);
     this.total++;
@@ -123,7 +174,7 @@ export class Notifier {
     this.total--;
     if (list!.length === 0) {
       inode.attached.delete(watchList);
-      inode.onIdle = null;
+      inode.watchPins--;
       inode.unpin();
     }
   }

@@ -2,6 +2,7 @@
 import { MS_NOATIME, MS_NODEV, MS_NODIRATIME, MS_NOEXEC, MS_NOSUID, MS_NOSYMFOLLOW, MS_RELATIME, PathRef } from '../../fs/mount.ts';
 import type { MountNode } from '../../fs/mount.ts';
 import { DentryNode } from '../../fs/dentry.ts';
+import { fileHandle, HANDLE_SIZE, HANDLE_TYPE } from '../../fs/handle.ts';
 import type { TimeChange } from '../../fs/ops.ts';
 import {
   devMajor, devMinor, FS_APPEND_FL, FS_IMMUTABLE_FL, FS_NODUMP_FL, isDir, isLink, O_CLOEXEC, O_CREAT, O_LARGEFILE, O_PATH, O_TMPFILE, O_TRUNC, S_IFBLK, S_IFCHR, S_IFMT,
@@ -272,8 +273,6 @@ function withXattrArgs(t: Task, addr: number, size: number): { value: number; si
 // File handles, see open_by_handle_at(2)
 // ---------------------------------------------------------------------------
 
-const HANDLE_SIZE = 12;
-
 function nameToHandle(t: Task, dirfd: number, addr: number, handle: number, mountId: number, flags: number): number {
   checkFlags(flags, AT_SYMLINK_FOLLOW | AT_EMPTY_PATH | 0x201);
   const room = t.mem.readU32(handle);
@@ -287,7 +286,7 @@ function nameToHandle(t: Task, dirfd: number, addr: number, handle: number, moun
     t.mem.writeU32(handle, HANDLE_SIZE);
     return fail(EOVERFLOW);
   }
-  t.mem.write(handle, new StructWriter(8 + HANDLE_SIZE).u32(HANDLE_SIZE).u32(1).u64(inode.ino).u32(inode.generation).bytes);
+  t.mem.write(handle, new StructWriter(8 + HANDLE_SIZE).u32(HANDLE_SIZE).u32(HANDLE_TYPE).raw(fileHandle(inode)).bytes);
   return 0;
 }
 
@@ -297,7 +296,7 @@ function openByHandle(t: Task, mountFd: number, handle: number, flags: number): 
   if (!t.kernel.files.mayOpenByHandle(t)) fail(EPERM);
   const on = mountFd === AT_FDCWD ? t.fs.cwd : placeOf(t.files.get(mountFd, true));
   const r = new StructReader(t.mem.read(handle, 8 + size));
-  if (r.at(4).i32() !== 1 || size !== HANDLE_SIZE) fail(ESTALE);
+  if (r.at(4).i32() !== HANDLE_TYPE || size !== HANDLE_SIZE) fail(ESTALE);
   const ino = r.u64();
   const generation = r.u32();
   const { sb } = on.mount;
@@ -427,8 +426,17 @@ export const pathCalls: Table = {
   utimensat: (t, dirfd, path, times, flags) => utimensat(t, dirfd | 0, path, times, flags | 0),
   truncate: (t, path, size) => {
     if (size < 0) fail(EINVAL);
-    t.kernel.files.truncate(t, walk(t, pathArg(t, path)), size);
-    return 0;
+    const place = walk(t, pathArg(t, path));
+    const asked = t.kernel.files.guardPlace(t, place, false, size, 0);
+    if (!asked) {
+      t.kernel.files.truncate(t, place, size);
+      return 0;
+    }
+    return (function* () {
+      yield* asked;
+      t.kernel.files.truncate(t, place, size);
+      return 0;
+    })();
   },
   umask: (t, mask) => {
     const old = t.fs.umask;

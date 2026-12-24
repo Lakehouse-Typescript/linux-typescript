@@ -5,7 +5,7 @@ import { namespaceOf, openNamespace } from '../fs/nsfs.ts';
 import { O_RDWR } from '../fs/vfs.ts';
 import type { TaskContext } from './context.ts';
 import { StructWriter } from '../lib/struct.ts';
-import { EINVAL, ENOTTY, ESRCH, fail } from './errno.ts';
+import { EINVAL, ENOTTY, ESPIPE, ESRCH, fail } from './errno.ts';
 import type { Pid } from './pid.ts';
 import type { Task } from './task.ts';
 import { POLLHUP, POLLIN, POLLRDNORM } from './wait.ts';
@@ -40,6 +40,9 @@ export class PidFile extends AnonFile {
     super(pidFs, inodeOf(pidFs, pid, t.kernel.realtime()), '[pidfd]', O_RDWR | flags);
     this.pid = pid;
     this.thread = thread;
+  }
+  override seek(): number {
+    return fail(ESPIPE);
   }
   get ended(): boolean {
     const { pid } = this;

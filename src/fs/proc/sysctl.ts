@@ -199,6 +199,9 @@ function table(fs: ProcFs): Record<string, Sysctl> {
     'fs/file-nr': { read: () => `${kernel.filesystems.openFiles}\t0\t${s.fileMax}\n`, mode: 0o444 },
     'fs/inode-nr': fixed('0\t0'),
     'fs/inode-state': fixed('0\t0\t0\t0\t0\t0\t0'),
+    'fs/fanotify/max_queued_events': setting('fanotifyQueuedEvents'),
+    'fs/fanotify/max_user_groups': setting('fanotifyUserGroups'),
+    'fs/fanotify/max_user_marks': setting('fanotifyUserMarks'),
     'fs/inotify/max_queued_events': setting('maxQueuedEvents'),
     'fs/inotify/max_user_instances': setting('maxUserInstances'),
     'fs/inotify/max_user_watches': setting('maxUserWatches'),
@@ -266,6 +269,8 @@ function table(fs: ProcFs): Record<string, Sysctl> {
     'vm/zone_reclaim_mode': kept(0),
   };
   for (const kind of ['cgroup', 'ipc', 'mnt', 'net', 'pid', 'time', 'uts']) out[`user/max_${kind}_namespaces`] = kept(kernel.settings.maxUserNamespaces);
+  out['user/max_fanotify_groups'] = setting('fanotifyUserGroups');
+  out['user/max_fanotify_marks'] = setting('fanotifyUserMarks');
   out['user/max_inotify_instances'] = setting('maxUserInstances');
   out['user/max_inotify_watches'] = setting('maxUserWatches');
   return out;

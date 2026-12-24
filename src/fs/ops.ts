@@ -1,4 +1,5 @@
 /** The file system calls behind their numbers: what open, rename, chmod and friends do. */
+import { PAGE_SIZE } from '../cpu/layout.ts';
 import {
   CAP_CHOWN,
   CAP_DAC_READ_SEARCH,
@@ -35,15 +36,17 @@ import type { Kernel } from '../kernel/kernel.ts';
 import { RLIMIT_FSIZE } from '../kernel/limits.ts';
 import { SIGXFSZ } from '../kernel/signals.ts';
 import type { Task } from '../kernel/task.ts';
-import { after, isBlocking } from '../kernel/wait.ts';
-import type { Maybe } from '../kernel/wait.ts';
+import { after, isBlocking, settle } from '../kernel/wait.ts';
+import type { Blocking, Maybe } from '../kernel/wait.ts';
 import type { ByteString } from '../lib/bytes.ts';
 import { ACL_ACCESS, ACL_DEFAULT, aclMode, chmodAcl, forgetAcl, formatAcl, inheritAcl, isMinimal, parseAcl, validateAcl } from './acl.ts';
 import { DentryNode } from './dentry.ts';
+import { FAN_ACCESS_PERM, FAN_OPEN_EXEC, FAN_OPEN_EXEC_PERM, FAN_OPEN_PERM, FAN_PRE_ACCESS } from './fanotify.ts';
+import type { Happening } from './fanotify.ts';
 import { MS_NOATIME, MS_NODEV, MS_NODIRATIME, MS_RELATIME, PathRef } from './mount.ts';
 import type { MountNode } from './mount.ts';
 import type { Notifier } from './inotify.ts';
-import { IN_ATTRIB, IN_CREATE, IN_DELETE, IN_MOVED_FROM, IN_MOVED_TO, IN_OPEN, IN_SAME_DIR } from './inotify.ts';
+import { IN_ATTRIB, IN_CREATE, IN_DELETE, IN_MODIFY, IN_MOVED_FROM, IN_MOVED_TO, IN_OPEN, IN_SAME_DIR } from './inotify.ts';
 import { openFifo } from './pipe.ts';
 import { DevPts } from '../tty/pty.ts';
 import { countWriter, DirectoryFile, PathFile, RegularFile, writersOf } from './regular.ts';
@@ -63,6 +66,7 @@ import {
   O_NOATIME,
   O_NOCTTY,
   O_NOFOLLOW,
+  O_NONBLOCK,
   O_PATH,
   O_RDONLY,
   O_TMPFILE,
@@ -123,10 +127,79 @@ export class FileOps {
     return writersOf(inode);
   }
 
-  /** Keep a running program from being written to. */
-  openForExec(_t: Task, place: Place): OpenFile {
+  /** Open a program that is to be started. It cannot be written to while it runs. */
+  *openForExec(t: Task, place: Place): Blocking<OpenFile> {
     const { inode } = place.dentry;
-    return new ExecFile(inode, new PathRef(place.mount, place.dentry), O_RDONLY);
+    const { marks } = this.notifier;
+    let provided = false;
+    if (marks.asking > 0) {
+      for (const what of [FAN_OPEN_EXEC_PERM, FAN_OPEN_PERM]) {
+        const asked = marks.ask(t, this.happening(place, what));
+        if (asked) yield* asked;
+      }
+      // Whoever fills files in as they are used has to be able to write to this one.
+      provided = marks.providesContent(this.happening(place, FAN_PRE_ACCESS));
+    }
+    if (!provided && writersOf(inode) > 0) fail(ETXTBSY);
+    const path = new PathRef(place.mount, place.dentry);
+    const file = provided ? new RegularFile(inode, path, O_RDONLY) : new ExecFile(inode, path, O_RDONLY);
+    this.notifier.event(place.dentry, IN_OPEN | FAN_OPEN_EXEC, place.mount);
+    return file;
+  }
+
+  private happening(place: Place, mask: number): Happening {
+    const { mount, dentry } = place;
+    return { mask, inode: dentry.inode, dir: dentry.parent?.inode ?? null, name: dentry.name, path: { mount, dentry } };
+  }
+
+  /**
+   * Ask those who guard a file before it is used, see fanotify(7). `reads` is
+   * false for a change of the content or a mapping. Null when nobody guards it,
+   * which is nearly always.
+   */
+  guard(t: Task, f: OpenFile, reads: boolean, at: number, length: number): Blocking<void> | null {
+    const { marks } = this.notifier;
+    if (marks.asking === 0 || !f.path || f.quiet) return null;
+    return this.guardPlace(t, f.path as PathRef, reads, at, length);
+  }
+  guardPlace(t: Task, place: Place, reads: boolean, at: number, length: number): Blocking<void> | null {
+    const { marks } = this.notifier;
+    if (marks.asking === 0) return null;
+    let content: Blocking<void> | null = null;
+    if (isReg(place.dentry.inode.mode)) {
+      const start = Math.floor(at / PAGE_SIZE) * PAGE_SIZE;
+      const end = Math.ceil((at + length) / PAGE_SIZE) * PAGE_SIZE;
+      content = marks.ask(t, { ...this.happening(place, FAN_PRE_ACCESS), range: { offset: start, count: end - start } });
+    }
+    const access = reads ? marks.ask(t, this.happening(place, FAN_ACCESS_PERM)) : null;
+    if (!content || !access) return content ?? access;
+    return (function* () {
+      yield* content;
+      yield* access;
+    })();
+  }
+
+  /** For a listener that was told about this file: nobody hears about what it does with it. */
+  openQuietly(t: Task, place: Place, flags: number): OpenFile {
+    const { inode } = place.dentry;
+    const accessMode = flags & O_ACCMODE;
+    if (isDir(inode.mode) && accessMode !== O_RDONLY) fail(EISDIR);
+    if (accessMode !== O_RDONLY) {
+      if (isReg(inode.mode) && writersOf(inode) < 0) fail(ETXTBSY);
+      if (place.mount.readOnly) fail(EROFS);
+    }
+    const path = new PathRef(place.mount, place.dentry);
+    try {
+      // Nothing that a listener opens may keep it waiting.
+      const file = this.openInode(t, path, flags | O_NONBLOCK);
+      if (isBlocking(file)) return fail(ENXIO);
+      file.flags = (file.flags & ~O_NONBLOCK) | (flags & O_NONBLOCK);
+      file.quiet = true;
+      return file;
+    } catch (e) {
+      path.release();
+      throw e;
+    }
   }
 
   open(t: Task, path: ByteString, flags: number, mode: number, options: WalkOptions = {}): Maybe<OpenFile> {
@@ -196,7 +269,32 @@ export class FileOps {
     }
     if (flags & O_NOATIME && t.cred.fsuid !== inode.uid && !t.capableOver(CAP_FOWNER, inode)) fail(EPERM);
     if (wantsWrite && isReg(mode) && writersOf(inode) < 0) fail(ETXTBSY);
+    if (this.notifier.marks.asking > 0) {
+      const asked = this.notifier.marks.ask(t, this.happening(place, FAN_OPEN_PERM));
+      if (asked) {
+        const { mount, dentry } = place;
+        const held = new PathRef(mount, dentry);
+        const go = (): Maybe<OpenFile> => this.openAllowed(t, held, flags, created);
+        return (function* () {
+          try {
+            yield* asked;
+            return yield* settle(go());
+          } finally {
+            held.release();
+          }
+        })();
+      }
+    }
+    return this.openAllowed(t, place, flags, created);
+  }
 
+  private openAllowed(t: Task, place: Place, flags: number, created: boolean): Maybe<OpenFile> {
+    const opened = (file: OpenFile): OpenFile => {
+      if (file.quiet || this.notifier.total === 0) return file;
+      this.notifier.event(place.dentry, IN_OPEN, place.mount);
+      if (flags & O_TRUNC && !created && isReg(place.dentry.inode.mode)) this.notifier.event(place.dentry, IN_MODIFY);
+      return file;
+    };
     // The new file takes this reference over. When there is no new file it has to go again.
     const path = new PathRef(place.mount, place.dentry);
     let made: Maybe<OpenFile>;
@@ -206,13 +304,13 @@ export class FileOps {
       path.release();
       throw e;
     }
-    if (!isBlocking(made)) return made;
+    if (!isBlocking(made)) return opened(made);
     const waiting = made;
     return (function* () {
       let file: OpenFile | null = null;
       try {
         file = yield* waiting;
-        return file;
+        return opened(file);
       } finally {
         if (!file) path.release();
       }
@@ -232,7 +330,6 @@ export class FileOps {
         const finish = (): OpenFile => {
           if (flags & O_TRUNC && inode.size > 0) this.setSize(t, inode, 0);
           else if (flags & O_TRUNC) this.touchTimes(inode, true);
-          this.notifier.event(path.dentry, IN_OPEN);
           return new RegularFile(inode, path, keep);
         };
         if (!leases) return finish();
@@ -242,7 +339,6 @@ export class FileOps {
         })();
       }
       case 0o040000:
-        this.notifier.event(path.dentry, IN_OPEN);
         return new DirectoryFile(inode, path, keep);
       case S_IFIFO:
         return openFifo(t, inode, path, keep);
@@ -268,7 +364,9 @@ export class FileOps {
     const d = new DentryNode(`#${file.ino}`, dir.dentry, file);
     const ref = new PathRef(dir.mount, d);
     d.forget();
-    return new RegularFile(file, ref, flags & ~(O_TMPFILE | O_EXCL | O_TRUNC | 0o2000000));
+    const opened = new RegularFile(file, ref, flags & ~(O_TMPFILE | O_EXCL | O_TRUNC | 0o2000000));
+    this.notifier.event(d, IN_OPEN, dir.mount);
+    return opened;
   }
 
   // -------------------------------------------------------------------------
@@ -487,6 +585,7 @@ export class FileOps {
     if (flags & RENAME_WHITEOUT) from_.inode.create(a.name, S_IFCHR, { uid: t.cred.fsuid, gid: t.cred.fsgid }, 0);
     const cookie = this.notifier.newCookie();
     const inPlace = from_ === to_ ? IN_SAME_DIR : 0;
+    this.notifier.renamed(from_, a.name, to_, b.name, source.inode);
     this.notifier.nameEvent(from_, a.name, source.inode, IN_MOVED_FROM | inPlace, cookie);
     if (exchange) {
       target!.moveTo(from_, a.name);
@@ -505,6 +604,13 @@ export class FileOps {
     if (to_ !== from_) this.touchTimes(to_.inode, true);
     this.notifier.nameEvent(to_, b.name, source.inode, IN_MOVED_TO | inPlace, cookie);
     this.notifier.moved(source.inode);
+    if (exchange) {
+      const back = this.notifier.newCookie();
+      this.notifier.renamed(to_, b.name, from_, a.name, target!.inode);
+      this.notifier.nameEvent(to_, b.name, target!.inode, IN_MOVED_FROM | inPlace, back);
+      this.notifier.nameEvent(from_, a.name, target!.inode, IN_MOVED_TO | inPlace, back);
+      this.notifier.moved(target!.inode);
+    }
   }
 
   // -------------------------------------------------------------------------

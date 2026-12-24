@@ -1,6 +1,7 @@
 /** Files without a place in any directory: pipes, event counters, namespaces and the like. */
 import { Inode, OpenFile, SuperBlock } from './vfs.ts';
 import type { FileSystemType, StatFs } from './vfs.ts';
+import type { TaskContext } from '../kernel/context.ts';
 import { EINVAL, fail } from '../kernel/errno.ts';
 
 class HiddenType implements FileSystemType {
@@ -57,5 +58,9 @@ export abstract class AnonFile extends OpenFile {
   }
   override get spliceable(): boolean {
     return false;
+  }
+  /** There is no position, but asking for one is no error. */
+  override seek(_task: TaskContext, _offset: number, _whence: number): number {
+    return 0;
   }
 }

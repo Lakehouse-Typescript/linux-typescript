@@ -16,7 +16,7 @@ import type { Limit } from './limits.ts';
 import type { Namespaces } from './namespaces.ts';
 import type { Pid } from './pid.ts';
 import type { Timer } from './services.ts';
-import { ALL_SIGNALS, PendingSignals, SI_KERNEL, SIG_DFL, SIGKILL, UNBLOCKABLE } from './signals.ts';
+import { ALL_SIGNALS, defaultAction, PendingSignals, SI_KERNEL, SIG_DFL, SIGKILL, UNBLOCKABLE } from './signals.ts';
 import type { SigAction, SigInfo, SigSet } from './signals.ts';
 import type { Tracing } from './ptrace.ts';
 import type { TaskKeys } from './keys.ts';
@@ -528,6 +528,13 @@ export class Task implements TaskContext, HeapItem, Waiter {
   /** Cannot be blocked or ignored: the thread caused it itself. */
   forceSignal(info: SigInfo): void {
     this.kernel.signals.force(this, info);
+  }
+  /** A signal is waiting that ends the process. */
+  get doomed(): boolean {
+    if (this.dying) return true;
+    const waiting = (this.pending.set | this.process.pending.set) & ~this.blocked;
+    if (waiting === 0n) return false;
+    return this.handlers.actions.some((a, n) => n > 0 && a.handler === SIG_DFL && waiting & (1n << BigInt(n - 1)) && /terminate|core/.test(defaultAction(n)));
   }
   /** SIGKILL is pending. */
   get dying(): boolean {
