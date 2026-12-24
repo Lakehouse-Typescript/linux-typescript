@@ -1,4 +1,4 @@
-/** UDP: RFC 768, RFC 8200 8.1 and the behaviour described in udp(7). */
+/** UDP and UDP-Lite: RFC 768, RFC 3828, RFC 8200 8.1 and the behaviour described in udp(7) and udplite(7). */
 import type { TaskContext } from '../kernel/context.ts';
 import {
   EADDRINUSE, EAGAIN, EDESTADDRREQ, EINVAL, EMSGSIZE, ENETUNREACH, ENOPROTOOPT, ENOTCONN, EOPNOTSUPP, fail,
@@ -17,6 +17,7 @@ import type { IcmpNotice } from './icmp.ts';
 import { Inbox } from './inbox.ts';
 import { InetSocket } from './inet.ts';
 import type { SendChoice } from './inet.ts';
+import type { UdpCounters } from './mib.ts';
 import type { NetNamespace } from './namespace.ts';
 import { checkSum, Packet } from './packet.ts';
 import { reservedPorts } from './ports.ts';
@@ -47,6 +48,12 @@ export class UdpSocket extends InetSocket {
   private segment = 0;
   private gro = false;
   private noSum6 = false;
+  /** Whether datagrams over IPv6 may come without a checksum, RFC 6935. */
+  private zeroSum6 = false;
+  /** UDP-Lite: how much of a datagram the checksum covers, 0 for all of it. */
+  private coverage = 0;
+  /** UDP-Lite: how much must be covered to be let in. Null when the program did not say. */
+  private wanted: number | null = null;
   writeShut = false;
   private portByUser = false;
   private ipByUser = false;
@@ -64,7 +71,10 @@ export class UdpSocket extends InetSocket {
   }
 
   private get table(): UdpTable {
-    return this.ns.udp;
+    return this.protocol === C.IPPROTO_UDPLITE ? this.ns.udplite : this.ns.udp;
+  }
+  private mib(v4: boolean): UdpCounters {
+    return this.table.mib(v4);
   }
 
   // ---- names
@@ -226,13 +236,18 @@ export class UdpSocket extends InetSocket {
     p.tail = data.length > 0 ? data : null;
     put16(p.buf, p.off, this.localPort);
     put16(p.buf, p.off + 2, port);
-    put16(p.buf, p.off + 4, data.length + HEADER);
-    p.unsummed = !(v4 && this.noCheck);
+    if (this.protocol === C.IPPROTO_UDPLITE) {
+      // In the place of the length, which the IP header tells already.
+      put16(p.buf, p.off + 4, Math.min(this.coverage, data.length + HEADER));
+      p.unsummed = true;
+    } else {
+      put16(p.buf, p.off + 4, data.length + HEADER);
+      p.unsummed = !(v4 ? this.noCheck : this.noSum6);
+    }
     p.mark = choice.mark;
     p.priority = this.priority;
     p.sock = this;
-    const mib = v4 ? this.ns.mib.udp : this.ns.mib.udp6;
-    mib.OutDatagrams++;
+    this.mib(v4).OutDatagrams++;
     const ttl = choice.ttl >= 0 ? choice.ttl : this.hopLimit(path);
     if (v4) {
       return this.lenient(this.ns.ip4.send(p, path, {
@@ -257,6 +272,11 @@ export class UdpSocket extends InetSocket {
 
   /** A datagram for this socket. `p.off` is the UDP header. */
   deliver(p: Packet): boolean {
+    if (this.protocol === C.IPPROTO_UDPLITE && !this.enoughCovered(p)) {
+      this.mib(typeof p.dst === 'number').InErrors++;
+      this.drops++;
+      return false;
+    }
     const data = p.payload(HEADER);
     if (this.filter) {
       const keep = this.filter.run({ data: p.view(), length: p.length, protocol: p.protocol, kind: p.kind, ifindex: p.dev?.index, mark: p.mark });
@@ -265,7 +285,7 @@ export class UdpSocket extends InetSocket {
     }
     if ((this.timestamps | this.timestamping) !== 0 && p.stamp === 0n) p.stamp = this.ns.kernel.realtime();
     if (typeof p.src === 'number' ? this.minTtl > p.ttl : this.minHops6 > p.ttl) return true;
-    const mib = typeof p.dst === 'number' ? this.ns.mib.udp : this.ns.mib.udp6;
+    const mib = this.mib(typeof p.dst === 'number');
     if (!this.inbox.push(p, p.payload(HEADER), chargeFor(data.length))) {
       mib.RcvbufErrors++;
       mib.InErrors++;
@@ -273,6 +293,17 @@ export class UdpSocket extends InetSocket {
     }
     mib.InDatagrams++;
     return true;
+  }
+
+  /** A program that asked for some coverage gets no datagram with less. Asking for 0 means all of it. */
+  private enoughCovered(p: Packet): boolean {
+    const covered = get16(p.buf, p.transport + 4);
+    if (this.wanted === null || covered === 0 || covered === p.length) return true;
+    return this.wanted > 0 && covered >= this.wanted;
+  }
+  /** Whether a datagram over IPv6 without a checksum is for this socket. */
+  takesZeroSum(): boolean {
+    return this.zeroSum6;
   }
 
   override shutdown(how: number): void {
@@ -333,6 +364,19 @@ export class UdpSocket extends InetSocket {
         this.noSum6 = v !== 0;
         break;
       case C.UDP_NO_CHECK6_RX:
+        this.zeroSum6 = v !== 0;
+        break;
+      case C.UDP_ENCAP:
+        // Nothing here unpacks IPsec.
+        if (v !== 0) fail(ENOPROTOOPT);
+        break;
+      case C.UDPLITE_SEND_CSCOV:
+        if (this.protocol !== C.IPPROTO_UDPLITE) fail(ENOPROTOOPT);
+        this.coverage = coverage(v);
+        break;
+      case C.UDPLITE_RECV_CSCOV:
+        if (this.protocol !== C.IPPROTO_UDPLITE) fail(ENOPROTOOPT);
+        this.wanted = coverage(v);
         break;
       default:
         fail(ENOPROTOOPT);
@@ -345,12 +389,17 @@ export class UdpSocket extends InetSocket {
       case C.UDP_SEGMENT: return this.segment;
       case C.UDP_GRO: return this.gro ? 1 : 0;
       case C.UDP_NO_CHECK6_TX: return this.noSum6 ? 1 : 0;
-      case C.UDP_NO_CHECK6_RX: return 0;
+      case C.UDP_NO_CHECK6_RX: return this.zeroSum6 ? 1 : 0;
       case C.UDP_ENCAP: return 0;
+      case C.UDPLITE_SEND_CSCOV: return this.coverage;
+      case C.UDPLITE_RECV_CSCOV: return this.wanted ?? 0;
       default: return fail(ENOPROTOOPT);
     }
   }
 }
+
+/** The header is always covered. */
+const coverage = (v: number): number => (v === 0 ? 0 : Math.min(Math.max(v, HEADER), 65535));
 
 function shorten(p: Packet, keep: number): Packet {
   const c = p.copy();
@@ -358,15 +407,22 @@ function shorten(p: Packet, keep: number): Packet {
   return c;
 }
 
-/** All bound UDP sockets of a namespace. */
+/** All bound UDP sockets of a namespace. UDP-Lite has a table and ports of its own. */
 export class UdpTable {
   private readonly ns: NetNamespace;
+  private readonly lite: boolean;
   private readonly ports = new Map<number, UdpSocket[]>();
   /** Last answer of `find`, because datagrams come in runs. */
   private last: { src: Ip; dst: Ip; ports: number; dev: number; found: UdpSocket | null } | null = null;
 
-  constructor(ns: NetNamespace) {
+  constructor(ns: NetNamespace, lite = false) {
     this.ns = ns;
+    this.lite = lite;
+  }
+  mib(v4: boolean): UdpCounters {
+    const { mib } = this.ns;
+    if (this.lite) return v4 ? mib.udplite : mib.udplite6;
+    return v4 ? mib.udp : mib.udp6;
   }
   /** Gets every datagram first. For gateways. Returns whether it took this one. */
   takeAll: ((p: Packet, sport: number, dport: number) => boolean) | null = null;
@@ -467,7 +523,7 @@ export class UdpTable {
 
   receive(p: Packet, dev: NetDevice, toMany: boolean): void {
     const v4 = typeof p.dst === 'number';
-    const mib = v4 ? this.ns.mib.udp : this.ns.mib.udp6;
+    const mib = this.mib(v4);
     if (p.end - p.off < HEADER) p.flatten();
     const at = p.transport;
     if (p.length < HEADER) {
@@ -475,23 +531,34 @@ export class UdpTable {
       return;
     }
     const length = get16(p.buf, at + 4);
-    if (length > p.length || length < HEADER) {
-      if (!(length === 0 && !v4)) {
-        mib.InErrors++;
-        return;
-      }
-    } else if (length < p.length) p.trim(length);
-    if (!p.unsummed) {
-      // IPv4 allows to leave the checksum out, IPv6 does not.
-      const none = get16(p.buf, at + 6) === 0;
-      if (none ? !v4 : !checkSum(p, p.proto)) {
-        mib.InCsumErrors++;
-        mib.InErrors++;
-        return;
-      }
-    }
     const sport = get16(p.buf, at);
     const dport = get16(p.buf, at + 2);
+    let sound = true;
+    if (this.lite) {
+      if (length > p.length) {
+        mib.InErrors++;
+        return;
+      }
+      // Every datagram has a checksum, and the header is always covered.
+      sound = (length === 0 || length >= HEADER) && (p.unsummed || (get16(p.buf, at + 6) !== 0 && checkSum(p, p.proto)));
+    } else {
+      if (length > p.length || length < HEADER) {
+        if (!(length === 0 && !v4)) {
+          mib.InErrors++;
+          return;
+        }
+      } else if (length < p.length) p.trim(length);
+      // IPv4 allows to leave the checksum out, IPv6 only where the program agrees.
+      if (!p.unsummed) {
+        if (get16(p.buf, at + 6) !== 0) sound = checkSum(p, p.proto);
+        else if (!v4) sound = !toMany && this.find(p.src, sport, p.dst, dport, dev)?.takesZeroSum() === true;
+      }
+    }
+    if (!sound) {
+      mib.InCsumErrors++;
+      mib.InErrors++;
+      return;
+    }
     if (this.takeAll?.(p, sport, dport)) return;
     if (toMany) {
       this.deliverToMany(p, dev, sport, dport);
@@ -519,11 +586,10 @@ export class UdpTable {
       s.deliver(p);
       any = true;
     }
-    if (!any) (typeof p.dst === 'number' ? this.ns.mib.udp : this.ns.mib.udp6).IgnoredMulti++;
+    if (!any) this.mib(typeof p.dst === 'number').IgnoredMulti++;
   }
 
-  /** An ICMP error came back for a datagram of ours. */
-  /** False when no socket has to do with it. */
+  /** An ICMP error came back for a datagram of ours. False when no socket has to do with it. */
   error(n: IcmpNotice): boolean {
     const q = n.quoted;
     if (q.end - q.transport < HEADER) return false;

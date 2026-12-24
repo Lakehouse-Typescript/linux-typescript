@@ -5,7 +5,7 @@ import {
 import { BROADCAST4, isMulticast4, readIp4, writeIp } from './addr.ts';
 import type { Ip, Ip4 } from './addr.ts';
 import { checksum, get16, put16 } from './checksum.ts';
-import { IPPROTO_ICMP, IPPROTO_TCP, IPPROTO_UDP, PACKET_HOST, SO_EE_ORIGIN_ICMP } from './constants.ts';
+import { IPPROTO_ICMP, IPPROTO_TCP, IPPROTO_UDP, IPPROTO_UDPLITE, PACKET_HOST, SO_EE_ORIGIN_ICMP } from './constants.ts';
 import type { NetDevice } from './device.ts';
 import { RTN_BROADCAST, RTN_LOCAL, RTN_MULTICAST } from './fib.ts';
 import { count } from './mib.ts';
@@ -198,6 +198,7 @@ export class Icmp4 {
     const n: IcmpNotice = { origin: SO_EE_ORIGIN_ICMP, type, code, errno, fatal, info, from: p.src, dev, news, quoted };
     this.ns.raw.error(n);
     if (quoted.proto === IPPROTO_UDP) return this.ns.udp.error(n);
+    if (quoted.proto === IPPROTO_UDPLITE) return this.ns.udplite.error(n);
     if (quoted.proto === IPPROTO_TCP) return this.ns.tcp.error(n);
     if (quoted.proto === IPPROTO_ICMP) this.ns.raw.pingError(n);
     return true;

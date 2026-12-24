@@ -1,0 +1,237 @@
+# options
+136 10 1 None 8
+136 10 0 None 0
+136 10 7 None 8
+136 10 8 None 8
+136 10 9 None 9
+136 10 65535 None 65535
+136 10 65536 None 65535
+136 10 -1 None 8
+136 11 1 None 8
+136 11 0 None 0
+136 11 7 None 8
+136 11 8 None 8
+136 11 9 None 9
+136 11 65535 None 65535
+136 11 65536 None 65535
+136 11 -1 None 8
+136 12 1 ENOPROTOOPT ENOPROTOOPT
+136 12 0 ENOPROTOOPT ENOPROTOOPT
+136 12 7 ENOPROTOOPT ENOPROTOOPT
+136 12 8 ENOPROTOOPT ENOPROTOOPT
+136 12 9 ENOPROTOOPT ENOPROTOOPT
+136 12 65535 ENOPROTOOPT ENOPROTOOPT
+136 12 65536 ENOPROTOOPT ENOPROTOOPT
+136 12 -1 ENOPROTOOPT ENOPROTOOPT
+17 10 1 None 8
+17 10 0 None 0
+17 10 7 None 8
+17 10 8 None 8
+17 10 9 None 9
+17 10 65535 None 65535
+17 10 65536 None 65535
+17 10 -1 None 8
+17 11 1 None 8
+17 11 0 None 0
+17 11 7 None 8
+17 11 8 None 8
+17 11 9 None 9
+17 11 65535 None 65535
+17 11 65536 None 65535
+17 11 -1 None 8
+17 12 1 ENOPROTOOPT ENOPROTOOPT
+17 12 0 ENOPROTOOPT ENOPROTOOPT
+17 12 7 ENOPROTOOPT ENOPROTOOPT
+17 12 8 ENOPROTOOPT ENOPROTOOPT
+17 12 9 ENOPROTOOPT ENOPROTOOPT
+17 12 65535 ENOPROTOOPT ENOPROTOOPT
+17 12 65536 ENOPROTOOPT ENOPROTOOPT
+17 12 -1 ENOPROTOOPT ENOPROTOOPT
+UDP ENOPROTOOPT 0
+UDP ENOPROTOOPT 0
+EPROTONOSUPPORT
+# ports of its own
+  u.bind(127.0.0.1:700) = 0 [304]
+  r.bind(127.0.0.1:700) = 0 [304]
+  again.bind(127.0.0.1:700) = EADDRINUSE [304]
+  other address.bind(127.0.0.2:700) = 0 [304]
+# what goes out
+  c.bind(127.0.0.1:701) = 0 [304]
+-- coverage 0
+  c.send(b'hello', 0, 127.0.0.1:700) = 5 [304]
+   02bd02bc0000b81c68656c6c6f
+  r.recv(99, 0) = (5, b'hello') [304]
+-- coverage 7
+  c.send(b'hello', 0, 127.0.0.1:700) = 5 [304]
+   02bd02bc0008fbe668656c6c6f
+  r.recv(99, 0) = (5, b'hello') [304]
+-- coverage 9
+  c.send(b'hello', 0, 127.0.0.1:700) = 5 [304]
+   02bd02bc000993e568656c6c6f
+  r.recv(99, 0) = (5, b'hello') [304]
+-- coverage 10
+  c.send(b'hello', 0, 127.0.0.1:700) = 5 [304]
+   02bd02bc000a937f68656c6c6f
+  r.recv(99, 0) = (5, b'hello') [304]
+-- coverage 12
+  c.send(b'hello', 0, 127.0.0.1:700) = 5 [304]
+   02bd02bc000c271168656c6c6f
+  r.recv(99, 0) = (5, b'hello') [304]
+-- coverage 13
+  c.send(b'hello', 0, 127.0.0.1:700) = 5 [304]
+   02bd02bc000db80f68656c6c6f
+  r.recv(99, 0) = (5, b'hello') [304]
+-- coverage 14
+  c.send(b'hello', 0, 127.0.0.1:700) = 5 [304]
+   02bd02bc000db80f68656c6c6f
+  r.recv(99, 0) = (5, b'hello') [304]
+-- coverage 100
+  c.send(b'hello', 0, 127.0.0.1:700) = 5 [304]
+   02bd02bc000db80f68656c6c6f
+  r.recv(99, 0) = (5, b'hello') [304]
+  u [304]
+# what is let in
+  r.bind(127.0.0.1:702) = 0 [304]
+-- wanted None sent 0
+  c.send(b'hello', 0, 127.0.0.1:702) = 5 [304]
+  r.recv(99, 0) = (5, b'hello') [304]
+-- wanted None sent 8
+  c.send(b'hello', 0, 127.0.0.1:702) = 5 [304]
+  r.recv(99, 0) = (5, b'hello') [304]
+-- wanted None sent 10
+  c.send(b'hello', 0, 127.0.0.1:702) = 5 [304]
+  r.recv(99, 0) = (5, b'hello') [304]
+-- wanted None sent 13
+  c.send(b'hello', 0, 127.0.0.1:702) = 5 [304]
+  r.recv(99, 0) = (5, b'hello') [304]
+  r.close()
+  r.bind(127.0.0.1:702) = 0 [304]
+-- wanted 0 sent 0
+  c.send(b'hello', 0, 127.0.0.1:702) = 5 [304]
+  r.recv(99, 0) = (5, b'hello') [304]
+-- wanted 0 sent 8
+  c.send(b'hello', 0, 127.0.0.1:702) = 5 [304]
+  r.recv(99, 0) = EAGAIN [304]
+-- wanted 0 sent 10
+  c.send(b'hello', 0, 127.0.0.1:702) = 5 [304]
+  r.recv(99, 0) = EAGAIN [304]
+-- wanted 0 sent 13
+  c.send(b'hello', 0, 127.0.0.1:702) = 5 [304]
+  r.recv(99, 0) = (5, b'hello') [304]
+  r.close()
+  r.bind(127.0.0.1:702) = 0 [304]
+-- wanted 8 sent 0
+  c.send(b'hello', 0, 127.0.0.1:702) = 5 [304]
+  r.recv(99, 0) = (5, b'hello') [304]
+-- wanted 8 sent 8
+  c.send(b'hello', 0, 127.0.0.1:702) = 5 [304]
+  r.recv(99, 0) = (5, b'hello') [304]
+-- wanted 8 sent 10
+  c.send(b'hello', 0, 127.0.0.1:702) = 5 [304]
+  r.recv(99, 0) = (5, b'hello') [304]
+-- wanted 8 sent 13
+  c.send(b'hello', 0, 127.0.0.1:702) = 5 [304]
+  r.recv(99, 0) = (5, b'hello') [304]
+  r.close()
+  r.bind(127.0.0.1:702) = 0 [304]
+-- wanted 10 sent 0
+  c.send(b'hello', 0, 127.0.0.1:702) = 5 [304]
+  r.recv(99, 0) = (5, b'hello') [304]
+-- wanted 10 sent 8
+  c.send(b'hello', 0, 127.0.0.1:702) = 5 [304]
+  r.recv(99, 0) = EAGAIN [304]
+-- wanted 10 sent 10
+  c.send(b'hello', 0, 127.0.0.1:702) = 5 [304]
+  r.recv(99, 0) = (5, b'hello') [304]
+-- wanted 10 sent 13
+  c.send(b'hello', 0, 127.0.0.1:702) = 5 [304]
+  r.recv(99, 0) = (5, b'hello') [304]
+  r.close()
+  r.bind(127.0.0.1:702) = 0 [304]
+-- wanted 13 sent 0
+  c.send(b'hello', 0, 127.0.0.1:702) = 5 [304]
+  r.recv(99, 0) = (5, b'hello') [304]
+-- wanted 13 sent 8
+  c.send(b'hello', 0, 127.0.0.1:702) = 5 [304]
+  r.recv(99, 0) = EAGAIN [304]
+-- wanted 13 sent 10
+  c.send(b'hello', 0, 127.0.0.1:702) = 5 [304]
+  r.recv(99, 0) = EAGAIN [304]
+-- wanted 13 sent 13
+  c.send(b'hello', 0, 127.0.0.1:702) = 5 [304]
+  r.recv(99, 0) = (5, b'hello') [304]
+  r.close()
+  r.bind(127.0.0.1:702) = 0 [304]
+-- wanted 20 sent 0
+  c.send(b'hello', 0, 127.0.0.1:702) = 5 [304]
+  r.recv(99, 0) = (5, b'hello') [304]
+-- wanted 20 sent 8
+  c.send(b'hello', 0, 127.0.0.1:702) = 5 [304]
+  r.recv(99, 0) = EAGAIN [304]
+-- wanted 20 sent 10
+  c.send(b'hello', 0, 127.0.0.1:702) = 5 [304]
+  r.recv(99, 0) = EAGAIN [304]
+-- wanted 20 sent 13
+  c.send(b'hello', 0, 127.0.0.1:702) = 5 [304]
+  r.recv(99, 0) = (5, b'hello') [304]
+  r.close()
+  counted {'InDatagrams': 25, 'InErrors': 7, 'OutDatagrams': 32}
+# made by hand
+  r.bind(127.0.0.1:703) = 0 [304]
+-- whole
+  r.recv(99, 0) = (5, b'hello') [304]
+  counted {'InDatagrams': 1}
+-- zero for whole
+  r.recv(99, 0) = (5, b'hello') [304]
+  counted {'InDatagrams': 1}
+-- header
+  r.recv(99, 0) = (5, b'hello') [304]
+  counted {'InDatagrams': 1}
+-- too small
+  r.recv(99, 0) = EAGAIN [304]
+  counted {'InErrors': 1, 'InCsumErrors': 1}
+-- one
+  r.recv(99, 0) = EAGAIN [304]
+  counted {'InErrors': 1, 'InCsumErrors': 1}
+-- too big
+  r.recv(99, 0) = EAGAIN [304]
+  counted {'InErrors': 1}
+-- wrong sum
+  r.recv(99, 0) = EAGAIN [304]
+  counted {'InErrors': 1, 'InCsumErrors': 1}
+-- no sum
+  r.recv(99, 0) = EAGAIN [304]
+  counted {'InErrors': 1, 'InCsumErrors': 1}
+-- wrong but not covered
+  r.recv(99, 0) = (5, b'hellX') [304]
+  counted {'InDatagrams': 1}
+-- short
+  r.recv(99, 0) = EAGAIN [304]
+  counted {'InErrors': 1}
+# nobody there
+  c.connect(127.0.0.1:799) = 0 [304]
+  c.send(b'x', 0) = 1 [30c]
+  c.recv(99, 0) = ECONNREFUSED [304]
+  counted {'NoPorts': 1, 'OutDatagrams': 1}
+# large ones
+  r.bind(127.0.0.1:705) = 0 [304]
+  c.connect(127.0.0.1:705) = 0 [304]
+  c.send(1472 bytes, 0) = 1472 [304]
+  r.recv(70000, 0) = (1472, b'xxxxxxxxxxxxxxxxxxxx') [304]
+  c.send(1473 bytes, 0) = 1473 [304]
+  r.recv(70000, 0) = (1473, b'xxxxxxxxxxxxxxxxxxxx') [304]
+  c.send(65507 bytes, 0) = 65507 [304]
+  r.recv(70000, 0) = (65507, b'xxxxxxxxxxxxxxxxxxxx') [304]
+  c.send(65508 bytes, 0) = EMSGSIZE [304]
+  r.recv(70000, 0) = EAGAIN [304]
+  c.send(30000 bytes, 0) = 30000 [304]
+  r.recv(70000, 0) = (30000, b'xxxxxxxxxxxxxxxxxxxx') [304]
+  c.send(b'ab', 8000) = 2 [304]
+  c.send(b'cd', 0) = 2 [304]
+  r.recv(99, 0) = (4, b'abcd') [304]
+# files
+  local_address rem_address st
+  0100007F:02BD 0100007F:02C1 01
+  0100007F:02C1 00000000:0000 07
+UDPLITE: inuse 2
+

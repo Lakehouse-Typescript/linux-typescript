@@ -10,6 +10,7 @@ import type { NetNamespace } from './namespace.ts';
 import { NUD_NOARP, NUD_PERMANENT, NUD_VALID } from './neighbour.ts';
 import type { Socket } from './socket.ts';
 import { TcpSocket } from './tcp/socket.ts';
+import type { UdpTable } from './udp.ts';
 import type { Conn } from './tcp/conn.ts';
 import { WAIT_NOTHING, WAIT_WINDOW } from './tcp/conn.ts';
 import { CLOSE_WAIT, ESTABLISHED, FIN_WAIT2, SYN_RECV, TIME_WAIT } from './tcp/states.ts';
@@ -83,12 +84,12 @@ function connLine(ns: NetNamespace, c: Conn): string {
 }
 
 /** UDP, raw and ping sockets share a format. */
-function datagramFile(ns: NetNamespace, sockets: Iterable<InetSocket>, v6: boolean, protocol = 0, wide = false, width = v6 ? 0 : 127): string {
+function datagramFile(ns: NetNamespace, sockets: Iterable<InetSocket>, v6: boolean, wide = false, width = v6 ? 0 : 127): string {
   const shift = wide ? ' ' : '';
   const lines = [(shift + head(v6, ' ref pointer drops')).padEnd(width)];
   // Raw sockets have no port, the protocol stands in its place.
   for (const s of sockets) {
-    if ((s.family === C.AF_INET6) !== v6 || (protocol && s.protocol !== protocol)) continue;
+    if ((s.family === C.AF_INET6) !== v6) continue;
     const connected = s.remoteIp !== null;
     const [receive] = s.memory;
     const port = isRaw(s) ? s.protocol : s.localPort;
@@ -316,6 +317,7 @@ function snmp6File(ns: NetNamespace): string {
   for (const [t, n] of mib.icmp6In) add('Icmp6', { [`InType${t}`]: n });
   for (const [t, n] of mib.icmp6Out) add('Icmp6', { [`OutType${t}`]: n });
   add('Udp6', mib.udp6);
+  add('UdpLite6', mib.udplite6);
   return out;
 }
 
@@ -332,6 +334,7 @@ function pagesOf(ns: NetNamespace, test: (s: Socket) => boolean): number {
 }
 const isTcp = (s: Socket): boolean => s instanceof TcpSocket;
 const isUdp = (s: Socket): boolean => s.type === C.SOCK_DGRAM && s.protocol === C.IPPROTO_UDP;
+const isLite = (s: Socket): boolean => s.type === C.SOCK_DGRAM && s.protocol === C.IPPROTO_UDPLITE;
 const isRaw = (s: Socket): boolean => s.type === C.SOCK_RAW && (s.family === C.AF_INET || s.family === C.AF_INET6);
 
 function sockstat(ns: NetNamespace): string {
@@ -346,11 +349,12 @@ function sockstat(ns: NetNamespace): string {
     if (!c.v6) inuse++;
   }
   for (const s of ns.tcp.allListeners()) if (s.family === C.AF_INET) inuse++;
+  const bound = (test: (s: Socket) => boolean) => (s: Socket): boolean => test(s) && (s as InetSocket).localPort !== 0;
   const v4 = (test: (s: Socket) => boolean) => (s: Socket): boolean => s.family === C.AF_INET && test(s);
   return (
     `sockets: used ${ns.sockets.size}\nTCP: inuse ${inuse} orphan ${orphans} tw ${ns.tcp.waiting} alloc ${countOf(ns, isTcp) + alone} mem ${pagesOf(ns, isTcp)}\n` +
-    `UDP: inuse ${countOf(ns, v4((s) => isUdp(s) && (s as InetSocket).localPort !== 0))} mem ${pagesOf(ns, isUdp)}\n` +
-    `UDPLITE: inuse 0\nRAW: inuse ${countOf(ns, v4(isRaw))}\nFRAG: inuse 0 memory 0\n`
+    `UDP: inuse ${countOf(ns, v4(bound(isUdp)))} mem ${pagesOf(ns, isUdp)}\n` +
+    `UDPLITE: inuse ${countOf(ns, v4(bound(isLite)))}\nRAW: inuse ${countOf(ns, v4(isRaw))}\nFRAG: inuse 0 memory 0\n`
   );
 }
 function sockstat6(ns: NetNamespace): string {
@@ -358,7 +362,8 @@ function sockstat6(ns: NetNamespace): string {
   let tcp = 0;
   for (const c of ns.tcp.all()) if (c.v6 && c.state !== TIME_WAIT) tcp++;
   for (const s of ns.tcp.allListeners()) if (s.family === C.AF_INET6) tcp++;
-  return `TCP6: inuse ${tcp}\nUDP6: inuse ${count((s) => isUdp(s) && (s as InetSocket).localPort !== 0)}\nUDPLITE6: inuse 0\nRAW6: inuse ${count(isRaw)}\nFRAG6: inuse 0 memory 0\n`;
+  const bound = (test: (s: Socket) => boolean): number => count((s) => test(s) && (s as InetSocket).localPort !== 0);
+  return `TCP6: inuse ${tcp}\nUDP6: inuse ${bound(isUdp)}\nUDPLITE6: inuse ${bound(isLite)}\nRAW6: inuse ${count(isRaw)}\nFRAG6: inuse 0 memory 0\n`;
 }
 
 /** Name, size of a socket, sockets, pages, header room, abilities. */
@@ -388,7 +393,7 @@ function protocols(ns: NetNamespace): string {
 
 /** The files by name. Each is made when it is read. */
 export function procNetFiles(ns: NetNamespace): Record<string, () => string> {
-  const udp = (v6: boolean, protocol: number) => () => datagramFile(ns, ns.udp.all(), v6, protocol, !v6);
+  const udp = (v6: boolean, table: UdpTable) => () => datagramFile(ns, table.all(), v6, !v6);
   return {
     arp: () => arpFile(ns),
     dev: () => devFile(ns),
@@ -408,7 +413,7 @@ export function procNetFiles(ns: NetNamespace): Record<string, () => string> {
     protocols: () => protocols(ns),
     psched: () => '000003e8 00000040 000f4240 3b9aca00\n',
     ptype: () => 'Type Device      Function\n0800          ip_rcv\n0806          arp_rcv\n86dd          ipv6_rcv\n',
-    raw: () => datagramFile(ns, ns.raw.all(), false, 0, false, 0),
+    raw: () => datagramFile(ns, ns.raw.all(), false, false, 0),
     raw6: () => datagramFile(ns, ns.raw.all(), true),
     route: () => routeFile(ns),
     snmp: () => snmpFile(ns),
@@ -418,10 +423,10 @@ export function procNetFiles(ns: NetNamespace): Record<string, () => string> {
     softnet_stat: () => `${'00000000 '.repeat(15).trimEnd()}\n`,
     tcp: () => tcpFile(ns, false),
     tcp6: () => tcpFile(ns, true),
-    udp: udp(false, C.IPPROTO_UDP),
-    udp6: udp(true, C.IPPROTO_UDP),
-    udplite: udp(false, C.IPPROTO_UDPLITE),
-    udplite6: udp(true, C.IPPROTO_UDPLITE),
+    udp: udp(false, ns.udp),
+    udp6: udp(true, ns.udp),
+    udplite: udp(false, ns.udplite),
+    udplite6: udp(true, ns.udplite),
     unix: () => unixFile(ns),
     'netfilter/nf_log': () => ns.sysctl.loggers.map((name, family) => `${String(family).padStart(2)} ${name} (${loggersOf(family).join(',')})\n`).join(''),
     'netfilter/nfnetlink_log': () => ns.filter?.logGroups() ?? '',

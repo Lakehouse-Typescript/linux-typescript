@@ -292,3 +292,32 @@ test('a source address for everything that a socket sends', () => {
   p.send(s, 'x', 0, inet('fd00::1', 7));
   assert.equal(from(), 'fd00::1');
 });
+
+test('datagrams without a checksum, or with a checksum for a part of them', () => {
+  const w = new World();
+  const p = w.program();
+  const [SOL_UDP, SEND_NONE, TAKE_NONE] = [17, 101, 102];
+  const [LITE, SEND_COVERAGE, RECEIVE_COVERAGE] = [136, 10, 11];
+  const r = p.socket(10, 2);
+  p.bind(r, inet('::1', 7));
+  const s = p.socket(10, 2);
+  p.connect(s, inet('::1', 7));
+  assert.equal(p.setsockopt(s, SOL_UDP, SEND_NONE, 1), 0);
+  p.send(s, 'lost');
+  assert.equal(p.recv(r, 9, 0x40), 'EAGAIN');
+  assert.equal(p.setsockopt(r, SOL_UDP, TAKE_NONE, 1), 0);
+  p.send(s, 'taken');
+  assert.equal(p.recv(r, 9, 0x40), 'taken');
+
+  const lite = p.socket(10, 2, LITE);
+  p.bind(lite, inet('::1', 7));
+  const t = p.socket(10, 2, LITE);
+  p.connect(t, inet('::1', 7));
+  p.setsockopt(t, LITE, SEND_COVERAGE, 9);
+  p.send(t, 'one');
+  assert.equal(p.recv(lite, 9, 0x40), 'one');
+  p.setsockopt(lite, LITE, RECEIVE_COVERAGE, 10);
+  p.send(t, 'two');
+  assert.equal(p.recv(lite, 9, 0x40), 'EAGAIN');
+  assert.equal(w.ns.mib.udplite6.InErrors, 1);
+});

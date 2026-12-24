@@ -3,7 +3,7 @@ import { EACCES, ECONNREFUSED, EHOSTUNREACH, EMSGSIZE, ENETUNREACH, EPROTO } fro
 import { ANY6, isMulticast6, readIp6 } from './addr.ts';
 import type { Ip, Ip6 } from './addr.ts';
 import { get32, put32 } from './checksum.ts';
-import { IPPROTO_ICMPV6, IPPROTO_TCP, IPPROTO_UDP, PACKET_HOST, SO_EE_ORIGIN_ICMP6 } from './constants.ts';
+import { IPPROTO_ICMPV6, IPPROTO_TCP, IPPROTO_UDP, IPPROTO_UDPLITE, PACKET_HOST, SO_EE_ORIGIN_ICMP6 } from './constants.ts';
 import type { NetDevice } from './device.ts';
 import { RTN_LOCAL } from './fib.ts';
 import { RateLimit } from './icmp.ts';
@@ -108,6 +108,7 @@ export class Icmp6 {
     const n: IcmpNotice = { origin: SO_EE_ORIGIN_ICMP6, type, code, errno, fatal, info, from: p.src, dev, news, quoted };
     this.ns.raw.error(n);
     if (quoted.proto === IPPROTO_UDP) return this.ns.udp.error(n);
+    if (quoted.proto === IPPROTO_UDPLITE) return this.ns.udplite.error(n);
     if (quoted.proto === IPPROTO_TCP) return this.ns.tcp.error(n);
     if (quoted.proto === IPPROTO_ICMPV6) this.ns.raw.pingError(n);
     return true;

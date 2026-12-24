@@ -61,6 +61,7 @@ export class NetNamespace {
   readonly ip6: Ipv6;
   readonly raw: RawSockets;
   readonly udp: UdpTable;
+  readonly udplite: UdpTable;
   readonly tcp: TcpTable;
   /** Every open socket, for /proc/net and `ss`. */
   readonly sockets = new Set<Socket>();
@@ -94,6 +95,7 @@ export class NetNamespace {
     this.ip6 = new Ipv6(this);
     this.raw = new RawSockets(this);
     this.udp = new UdpTable(this);
+    this.udplite = new UdpTable(this, true);
     this.tcp = new TcpTable(this);
     this.lo = new Loopback(this);
     this.addDevice(this.lo);

@@ -326,8 +326,10 @@ export class Ipv4 {
         if (type === RTN_LOCAL) this.ns.tcp.receive(p, dev);
         break;
       case IPPROTO_UDP:
-      case IPPROTO_UDPLITE:
         this.ns.udp.receive(p, dev, type !== RTN_LOCAL);
+        break;
+      case IPPROTO_UDPLITE:
+        this.ns.udplite.receive(p, dev, type !== RTN_LOCAL);
         break;
       case IPPROTO_ICMP:
         this.icmp.receive(p, dev, type);

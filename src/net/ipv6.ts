@@ -206,7 +206,8 @@ export class Ipv6 {
     const taken = raw.active && raw.receive(p, dev);
     if (p.proto === IPPROTO_TCP) {
       if (type === RTN_LOCAL) this.ns.tcp.receive(p, dev);
-    } else if (p.proto === IPPROTO_UDP || p.proto === IPPROTO_UDPLITE) this.ns.udp.receive(p, dev, type !== RTN_LOCAL);
+    } else if (p.proto === IPPROTO_UDP) this.ns.udp.receive(p, dev, type !== RTN_LOCAL);
+    else if (p.proto === IPPROTO_UDPLITE) this.ns.udplite.receive(p, dev, type !== RTN_LOCAL);
     else if (p.proto === IPPROTO_ICMPV6) this.icmp.receive(p, dev, type);
     else if (p.proto !== IPPROTO_NONE && !taken) {
       mib.ip6.InUnknownProtos++;

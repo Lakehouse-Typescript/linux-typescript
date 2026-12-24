@@ -4,7 +4,7 @@
  * and only when the packet really leaves.
  */
 import { checksum, get16, get32, put16, put32 } from './checksum.ts';
-import { IPPROTO_FRAGMENT, IPPROTO_HOPOPTS, IPPROTO_ICMP, IPPROTO_ICMPV6, IPPROTO_ROUTING, IPPROTO_DSTOPTS, IPPROTO_TCP, IPPROTO_UDP } from './constants.ts';
+import { IPPROTO_FRAGMENT, IPPROTO_HOPOPTS, IPPROTO_ICMP, IPPROTO_ICMPV6, IPPROTO_ROUTING, IPPROTO_DSTOPTS, IPPROTO_TCP, IPPROTO_UDP, IPPROTO_UDPLITE } from './constants.ts';
 import { finishSum, HEADROOM, Packet } from './packet.ts';
 
 /** Walks the extension headers of an IPv6 packet. Returns the last protocol and where it starts, or -1. */
@@ -38,7 +38,7 @@ function transportProtocol(p: Packet): number {
 export function finishAnySum(p: Packet): void {
   const protocol = transportProtocol(p);
   if (protocol === IPPROTO_TCP) finishSum(p, protocol, 16);
-  else if (protocol === IPPROTO_UDP) finishSum(p, protocol, 6);
+  else if (protocol === IPPROTO_UDP || protocol === IPPROTO_UDPLITE) finishSum(p, protocol, 6);
   else if (protocol === IPPROTO_ICMPV6) finishSum(p, protocol, 2);
   else if (protocol === IPPROTO_ICMP) {
     p.flatten();

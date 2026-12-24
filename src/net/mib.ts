@@ -1,5 +1,10 @@
 /** Event counters of a namespace, under the names that /proc/net/snmp and /proc/net/netstat use. */
 
+const udpCounters = () => ({
+  InDatagrams: 0, NoPorts: 0, InErrors: 0, OutDatagrams: 0, RcvbufErrors: 0, SndbufErrors: 0, InCsumErrors: 0, IgnoredMulti: 0, MemErrors: 0,
+});
+export type UdpCounters = ReturnType<typeof udpCounters>;
+
 export class Mib {
   readonly ip = {
     InReceives: 0, InHdrErrors: 0, InAddrErrors: 0, ForwDatagrams: 0, InUnknownProtos: 0, InDiscards: 0, InDelivers: 0, OutRequests: 0,
@@ -38,8 +43,8 @@ export class Mib {
     TCPKeepAlive: 0, TCPDelivered: 0, TCPDeliveredCE: 0, TCPAckCompressed: 0, TCPZeroWindowDrop: 0, TCPRcvQDrop: 0, TCPWqueueTooBig: 0,
     TCPFastOpenPassiveAltKey: 0, TcpTimeoutRehash: 0, TcpDuplicateDataRehash: 0, TCPDSACKRecvSegs: 0, TCPDSACKIgnoredDubious: 0,
   };
-  readonly udp = { InDatagrams: 0, NoPorts: 0, InErrors: 0, OutDatagrams: 0, RcvbufErrors: 0, SndbufErrors: 0, InCsumErrors: 0, IgnoredMulti: 0, MemErrors: 0 };
-  readonly udplite = { InDatagrams: 0, NoPorts: 0, InErrors: 0, OutDatagrams: 0, RcvbufErrors: 0, SndbufErrors: 0, InCsumErrors: 0, IgnoredMulti: 0, MemErrors: 0 };
+  readonly udp = udpCounters();
+  readonly udplite = udpCounters();
   readonly ip6 = {
     InReceives: 0, InHdrErrors: 0, InTooBigErrors: 0, InNoRoutes: 0, InAddrErrors: 0, InUnknownProtos: 0, InTruncatedPkts: 0, InDiscards: 0,
     InDelivers: 0, OutForwDatagrams: 0, OutRequests: 0, OutDiscards: 0, OutNoRoutes: 0, ReasmTimeout: 0, ReasmReqds: 0, ReasmOKs: 0,
@@ -49,7 +54,8 @@ export class Mib {
   readonly icmp6 = { InMsgs: 0, InErrors: 0, OutMsgs: 0, OutErrors: 0, InCsumErrors: 0, OutRateLimitHost: 0 };
   readonly icmp6In = new Map<number, number>();
   readonly icmp6Out = new Map<number, number>();
-  readonly udp6 = { InDatagrams: 0, NoPorts: 0, InErrors: 0, OutDatagrams: 0, RcvbufErrors: 0, SndbufErrors: 0, InCsumErrors: 0, IgnoredMulti: 0, MemErrors: 0 };
+  readonly udp6 = udpCounters();
+  readonly udplite6 = udpCounters();
 }
 
 /** Packets by the congestion mark in their header, RFC 3168. */

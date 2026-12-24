@@ -1,7 +1,7 @@
 /** A packet on its way through the network. */
 import type { Ip } from './addr.ts';
 import { fold, get16, put16, sum } from './checksum.ts';
-import { ETH_P_IP, PACKET_HOST } from './constants.ts';
+import { ETH_P_IP, IPPROTO_UDPLITE, PACKET_HOST } from './constants.ts';
 import type { NetDevice } from './device.ts';
 import type { Flow } from './nf/flow.ts';
 import type { Socket } from './socket.ts';
@@ -200,11 +200,20 @@ export function transportSum(p: Packet, seed: number): number {
   return s;
 }
 
+/** Sum of a whole message with its pseudo header. UDP-Lite says in the header how much of it counts, RFC 3828. */
+function messageSum(p: Packet, protocol: number): number {
+  const length = p.end - p.transport + (p.tail?.length ?? 0);
+  const seed = pseudoSum(p, protocol, length);
+  const covered = protocol === IPPROTO_UDPLITE ? get16(p.buf, p.transport + 4) : 0;
+  if (covered === 0 || covered >= length) return fold(transportSum(p, seed));
+  p.flatten();
+  return fold(sum(p.buf, p.transport, p.transport + covered, seed));
+}
+
 /** Fill in a transport checksum that was left out. `field` is its place in the header. */
 export function finishSum(p: Packet, protocol: number, field: number): void {
-  const length = p.end - p.transport + (p.tail?.length ?? 0);
   put16(p.buf, p.transport + field, 0);
-  const s = ~fold(transportSum(p, pseudoSum(p, protocol, length))) & 0xffff;
+  const s = ~messageSum(p, protocol) & 0xffff;
   // UDP uses zero for "no checksum", so a computed zero is sent as ones.
   put16(p.buf, p.transport + field, s === 0 ? 0xffff : s);
   p.unsummed = false;
@@ -212,8 +221,7 @@ export function finishSum(p: Packet, protocol: number, field: number): void {
 
 export function checkSum(p: Packet, protocol: number): boolean {
   if (p.unsummed) return true;
-  const length = p.end - p.transport + (p.tail?.length ?? 0);
-  return fold(transportSum(p, pseudoSum(p, protocol, length))) === 0xffff;
+  return messageSum(p, protocol) === 0xffff;
 }
 
 export const ethertype = (b: Uint8Array, mac: number): number => get16(b, mac + 12);
