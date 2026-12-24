@@ -195,6 +195,7 @@ export function setIpOption(task: TaskContext, s: InetSocket, name: number, valu
       break;
     case C.IP_PASSSEC:
     case C.IP_CHECKSUM:
+      s.idle[`ip${name}`] = flag(on);
       break;
     case C.IP_FREEBIND:
       if (value.length < 1) fail(EINVAL);
@@ -327,7 +328,7 @@ function readIpOption(s: InetSocket, name: number, length: number, input: Option
     case C.IP_RECVORIGDSTADDR: return flag(s.recvOriginal);
     case C.IP_RECVFRAGSIZE: return flag(s.recvFragmentSize);
     case C.IP_PASSSEC:
-    case C.IP_CHECKSUM:
+    case C.IP_CHECKSUM: return s.idle[`ip${name}`] ?? 0;
     case C.IP_NODEFRAG: return 0;
     case C.IP_FREEBIND: return flag(s.freeBind);
     case C.IP_TRANSPARENT: return flag(s.transparent);

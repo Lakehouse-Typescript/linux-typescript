@@ -1,5 +1,5 @@
 /** NETLINK_ROUTE: who handles which message, and telling listeners about changes. */
-import { EINVAL, EOPNOTSUPP } from '../../../kernel/errno.ts';
+import { EOPNOTSUPP } from '../../../kernel/errno.ts';
 import { Bridge } from '../../bridge.ts';
 import { AF_INET, AF_INET6 } from '../../constants.ts';
 import type { NetDevice } from '../../device.ts';
@@ -17,6 +17,7 @@ import {
 } from './misc.ts';
 import { delNeighbour, fdbMessage, getNeighbour, neighbourMessage, newNeighbour } from './neighbours.ts';
 import { delRoute, getRoute, newRoute, routeMessage } from './routes.ts';
+import { checkDump } from './strict.ts';
 import { delRule, getRule, newRule, ruleMessage } from './rules.ts';
 
 export const NETLINK_ROUTE = 0;
@@ -35,6 +36,10 @@ const handlers = new Map<number, Handler>([
   [M.RTM_NEWLINKPROP, linkProperty(false)], [M.RTM_DELLINKPROP, linkProperty(true)],
 ]);
 
+function* failing(e: unknown): Generator<Reply> {
+  throw e;
+}
+
 /** The third of each four message types asks for something. */
 const isGet = (type: number): boolean => (type & 3) === 2;
 
@@ -43,15 +48,21 @@ export const routeProtocol: Protocol = {
   open: true,
   chat: true,
   request(r: Request): Answer {
+    if (r.body.length === 0) return;
     const h = handlers.get(r.type) ?? refuse(EOPNOTSUPP);
     const dumping = isGet(r.type) && (r.flags & NLM_F_DUMP) !== 0;
     const q = new M.Query(r, h.header);
-    if (r.body.length === 0) return;
     if (dumping) {
       if (!h.dump) return refuse(EOPNOTSUPP);
+      try {
+        if (r.sock.strict) checkDump(q);
+      } catch (e) {
+        // Even the refusal arrives as the end of a dump.
+        return { dump: failing(e) };
+      }
       return { dump: h.dump(q), filtered: h.filtered?.(q) ?? false };
     }
-    if (!h.run) return refuse(EINVAL);
+    if (!h.run) return refuse(EOPNOTSUPP);
     const hub = NetlinkHub.of(r.sock.ns);
     hub.cause = r;
     try {

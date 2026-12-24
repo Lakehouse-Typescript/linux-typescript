@@ -216,6 +216,13 @@ export class Fib {
     if (!t) this.tables.set(id, (t = new Table(id)));
     return t;
   }
+  /** An empty table with a number that nobody uses yet. */
+  newTable(): number {
+    let id = 1;
+    while (this.tables.has(id)) id++;
+    this.table(id);
+    return id;
+  }
   *all(): Generator<Route> {
     for (const id of [...this.tables.keys()].sort((a, b) => a - b)) yield* this.tables.get(id)!.all();
   }

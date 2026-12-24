@@ -88,8 +88,8 @@ export class Query {
   }
   readonly complete: boolean;
 
-  needHeader(): void {
-    if (!this.complete) refuse(EINVAL);
+  needHeader(text = 'Invalid header length'): void {
+    if (!this.complete) refuse(EINVAL, text);
   }
   get family(): number {
     return this.head.getUint8(0);
@@ -112,7 +112,7 @@ export interface Handler {
   /** Dump when NLM_F_DUMP is set. */
   dump?(q: Query): Iterable<Reply>;
   /** Whether the dump leaves something out because the request said so. */
-  filtered?(q: Query): boolean;
+  filtered?(q: Query): boolean | 'entries';
   run?(q: Query): Answer;
 }
 

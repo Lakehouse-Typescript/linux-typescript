@@ -304,7 +304,8 @@ export class UdpSocket extends InetSocket {
   }
 
   protected override shut(): void {
-    this.uncork();
+    // Pieces that still wait are lost.
+    this.corked = null;
     this.inbox.clear();
     this.leaveAll();
     this.table.release(this);

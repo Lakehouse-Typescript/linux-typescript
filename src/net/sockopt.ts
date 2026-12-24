@@ -238,6 +238,10 @@ export function setSocketOption(task: TaskContext, s: Socket, name: number, valu
     case C.SO_PREFER_BUSY_POLL:
     case C.SO_BUSY_POLL_BUDGET:
       if (v !== 0 && !netAdmin(task, s)) fail(EPERM);
+      s.idle[name] = flag(on);
+      break;
+    case C.SO_WIFI_STATUS:
+      s.idle[name] = flag(on);
       break;
     case C.SO_MAX_PACING_RATE:
       s.maxPacingRate = value.length >= 8 ? value.struct(8).big() : v === -1 ? -1n : BigInt(v >>> 0);
@@ -387,8 +391,7 @@ export function getSocketOption(task: TaskContext, s: Socket, name: number, leng
     case C.SO_SELECT_ERR_QUEUE: return flag(s.selectErrorQueue);
     case C.SO_BUSY_POLL: return s.busyPoll;
     case C.SO_WIFI_STATUS:
-    case C.SO_PREFER_BUSY_POLL:
-    case C.SO_BUSY_POLL_BUDGET: return 0;
+    case C.SO_PREFER_BUSY_POLL: return s.idle[name] ?? 0;
     case C.SO_MAX_PACING_RATE:
       if (length >= 8) return new StructWriter(8).u64(s.maxPacingRate).bytes;
       return s.maxPacingRate < 0n || s.maxPacingRate > 0xffffffffn ? -1 : Number(s.maxPacingRate) | 0;

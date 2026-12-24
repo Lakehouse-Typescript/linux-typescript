@@ -224,14 +224,26 @@ export class NeighbourTable {
 
   remove(n: Neighbour): void {
     n.forget();
-    this.byDevice.get(n.dev)?.delete(n.ip);
-    this.ns.routes.changed();
+    this.lose(n);
     this.ns.neighbourChanged(n, true);
   }
-  /** The device went down, moved away or changed its address. */
-  flush(dev: NetDevice, permanentToo: boolean): void {
-    for (const n of [...(this.byDevice.get(dev)?.values() ?? [])]) if (permanentToo || !(n.state & NUD_FIXED)) this.remove(n);
-    if (permanentToo) {
+  private lose(n: Neighbour): void {
+    this.byDevice.get(n.dev)?.delete(n.ip);
+    this.ns.routes.changed();
+  }
+  /**
+   * The device lost its carrier (`learned`), has another address (`all`), or is
+   * of no more use, so that even the addresses we answered for go (`everything`).
+   */
+  flush(dev: NetDevice, what: 'learned' | 'all' | 'everything'): void {
+    for (const n of [...(this.byDevice.get(dev)?.values() ?? [])]) {
+      if (what === 'learned' && n.state & NUD_PERMANENT) continue;
+      // Listeners hear what was known until now.
+      this.lose(n);
+      this.ns.neighbourChanged(n, true);
+      n.forget();
+    }
+    if (what === 'everything') {
       this.byDevice.delete(dev);
       for (let i = this.proxies.length - 1; i >= 0; i--) if (this.proxies[i]!.dev === dev) this.proxies.splice(i, 1);
     }

@@ -133,6 +133,8 @@ export abstract class Socket extends OpenFile {
   reportMark = false;
   peekOffset = -1;
   noFcs = false;
+  /** Settings that change nothing here but are remembered, by level and name. */
+  idle: Record<string, number> = {};
   selectErrorQueue = false;
   busyPoll = 0;
   maxPacingRate = -1n;

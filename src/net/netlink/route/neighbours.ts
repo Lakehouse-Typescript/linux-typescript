@@ -62,7 +62,8 @@ export const newNeighbour: Handler = {
     const ip = destination(q);
     const { head, attributes: a } = q;
     const flags = head.getUint8(10);
-    const dev = q.device(head.getInt32(4, true));
+    const index = head.getInt32(4, true);
+    const dev = index === 0 ? refuse(EINVAL, 'Device not specified') : q.device(index);
     if (flags & NTF_PROXY) {
       if (!all.proxies.some((p) => p.dev === dev && p.ip === ip)) all.proxies.push({ dev, ip, flags: flags & ~NTF_PROXY });
       return;
@@ -96,7 +97,7 @@ export const newNeighbour: Handler = {
 export const delNeighbour: Handler = {
   header: 12,
   run(q): Answer {
-    q.needHeader();
+    q.needHeader('');
     q.admin();
     if (q.family === AF_BRIDGE) return delFdb(q);
     const all = table(q);
@@ -116,7 +117,7 @@ export const delNeighbour: Handler = {
 
 export const getNeighbour: Handler = {
   header: 12,
-  filtered: (q) => q.family !== AF_BRIDGE && (q.attributes.has(NDA.IFINDEX) || q.attributes.has(NDA.MASTER)),
+  filtered: (q) => (q.family !== AF_BRIDGE && (q.attributes.has(NDA.IFINDEX) || q.attributes.has(NDA.MASTER)) ? 'entries' : false),
   *dump(q) {
     if (q.family === AF_BRIDGE) {
       yield* dumpFdb(q);
@@ -135,7 +136,7 @@ export const getNeighbour: Handler = {
     }
   },
   run(q): Answer {
-    q.needHeader();
+    q.needHeader('Invalid header for neighbor get request');
     if (q.family === AF_BRIDGE) return getFdb(q);
     const all = table(q);
     const ip = destination(q);

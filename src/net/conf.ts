@@ -64,6 +64,7 @@ export class DeviceConf6 {
   mldv1_unsolicited_report_interval = 10000;
   mldv2_unsolicited_report_interval = 1000;
   mtu = 1280;
+  ndisc_evict_nocarrier = 1;
   ndisc_notify = 0;
   proxy_ndp = 0;
   regen_max_retry = 3;

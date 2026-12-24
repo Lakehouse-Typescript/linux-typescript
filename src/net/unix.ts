@@ -634,9 +634,13 @@ export class UnixSocket extends Socket {
     if (!this.everConnected) return -EINVAL;
     if (m.flags & MSG_OOB) return this.receiveUrgent(m);
     const want = m.data.left;
-    if (want === 0 && this.somethingToRead((m.flags & MSG_PEEK) !== 0)) {
-      const { name } = this.queue[0]!.sender;
-      if (name !== null) m.name = UnixSocket.encode(name);
+    const peek = (m.flags & MSG_PEEK) !== 0;
+    if (want === 0 && this.somethingToRead(peek)) {
+      // What comes with the data can be had without it.
+      const passed = this.queue[0] === this.oobMark && !this.oobInline;
+      const p = this.queue[passed ? 1 : 0]!;
+      if (p.sender.name !== null) m.name = UnixSocket.encode(p.sender.name);
+      this.describeStream(p, m, peek, true);
       return 0;
     }
     const enough = m.flags & MSG_WAITALL ? want : Math.min(want, this.receiveLowWater);

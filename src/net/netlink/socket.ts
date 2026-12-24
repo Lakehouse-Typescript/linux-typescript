@@ -76,8 +76,12 @@ export interface Request {
   /** Everything behind the header. */
   body: Uint8Array;
 }
-/** Answers of the kernel: nothing, a few messages, or a stream of them that is read bit by bit. */
-export type Answer = Reply[] | { dump: Iterable<Reply>; filtered?: boolean } | void;
+/**
+ * Answers of the kernel: nothing, a few messages, or a stream of them that is
+ * read bit by bit. `filtered` says whether a mark tells that something was left
+ * out, in all messages, or not in the one that ends the dump (`entries`).
+ */
+export type Answer = Reply[] | { dump: Iterable<Reply>; filtered?: boolean | 'entries' } | void;
 
 /** The kernel's end of a protocol. */
 export interface Protocol {
@@ -109,6 +113,8 @@ interface Dump {
   source: Iterator<Reply>;
   seq: number;
   flags: number;
+  /** The flags of the message that ends it. */
+  last: number;
   /** Did not fit into the last datagram. */
   next: Uint8Array | null;
 }
@@ -266,7 +272,7 @@ export class NetlinkSocket extends Socket {
       const answer = this.kind.request({ task, sock: this, type, flags, seq, pid, body: message.subarray(HEADER) });
       if (answer && 'dump' in answer) {
         if (this.dump) return ack(new Refusal(EBUSY));
-        this.dump = { source: answer.dump[Symbol.iterator](), seq, flags: NLM_F_MULTI | (answer.filtered ? NLM_F_DUMP_FILTERED : 0), next: null };
+        this.dump = { source: answer.dump[Symbol.iterator](), seq, flags: NLM_F_MULTI | (answer.filtered ? NLM_F_DUMP_FILTERED : 0), last: NLM_F_MULTI | (answer.filtered === true ? NLM_F_DUMP_FILTERED : 0), next: null };
         this.refill(true);
         return;
       }
@@ -332,14 +338,14 @@ export class NetlinkSocket extends Socket {
         return;
       }
       this.dump = null;
-      this.reply(encode({ type: NLMSG_DONE, flags: dump.flags, body: new Uint8Array(4) }, dump.seq, this.port));
+      this.reply(encode({ type: NLMSG_DONE, flags: dump.last, body: new Uint8Array(4) }, dump.seq, this.port));
     } catch (e) {
       this.dump = null;
       const { errno, text, offset } = asRefusal(e);
       const last = new Writer().w(-errno);
       const explained = this.extendedAck && (text !== '' || offset >= 0);
       if (explained) this.explain(last, text, offset);
-      this.reply(encode({ type: NLMSG_DONE, flags: dump.flags | (explained ? NLM_F_ACK_TLVS : 0), body: last.finish() }, dump.seq, this.port));
+      this.reply(encode({ type: NLMSG_DONE, flags: dump.last | (explained ? NLM_F_ACK_TLVS : 0), body: last.finish() }, dump.seq, this.port));
     }
   }
 

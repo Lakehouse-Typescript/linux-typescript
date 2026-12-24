@@ -60,7 +60,12 @@ class RemoteMemory implements UserMemory {
   writeSome(addr: number, src: Uint8Array): number {
     let done = 0;
     try {
-      while (done < src.length) done += fs.writeSync(this.fd, src, done, src.length - done, addr + done);
+      while (done < src.length) {
+        const n = fs.writeSync(this.fd, src, done, src.length - done, addr + done);
+        // Nothing can be written once the process is gone.
+        if (n <= 0) break;
+        done += n;
+      }
     } catch {
       // Same.
     }
@@ -183,6 +188,8 @@ class RemoteTask implements TaskContext {
   readonly files: FileTable;
   signalled = false;
   readonly signalQueue = new WaitQueue();
+  /** Files of the real kernel that this call looked up. They are given back when it ends. */
+  private readonly borrowed: ForeignFile[] = [];
   private readonly run: Run;
 
   constructor(run: Run, id: bigint, tid: number, pid: number) {
@@ -199,10 +206,18 @@ class RemoteTask implements TaskContext {
     this.identity = run.world.identity(pid);
     this.netns = run.world.namespaceOf(link(`/proc/${tid}/ns/net`));
     this.files = {
-      get: (fd) => run.fileAt(tid, fd),
+      get: (fd) => {
+        const file = run.fileAt(tid, fd);
+        if (file instanceof ForeignFile) this.borrowed.push(file);
+        return file;
+      },
       install: (file, closeOnExec) => run.install(id, file, closeOnExec),
       close: () => 0,
     };
+  }
+  finish(): void {
+    for (const f of this.borrowed) f.drop();
+    this.mem.close();
   }
   capable(cap: number, ns: UserNamespace = this.kernel.initUserns): boolean {
     return this.cred.capable(cap, ns);
@@ -426,7 +441,7 @@ class Run {
     }
     this.world.kernel.drive(routine, (value, error) => {
       if (this.waiting.get(tid)?.id === id) this.waiting.delete(tid);
-      task.mem.close();
+      task.finish();
       const r = error === undefined ? value! : failed(error);
       if (process.env.NET_TRACE) console.error(`[${pid}] ${name}(${args.slice(0, 4).join(', ')}) ${path} = ${r === null ? '?' : r < 0 ? new Errno(-r).name : r}`);
       if (r === null) this.command(CONTINUE, id);

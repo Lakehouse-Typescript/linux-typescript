@@ -64,8 +64,11 @@ export class Addresses {
     this.ns.routes.changed();
     this.ns.announcer?.route(r, false);
   }
-  private uninstall(match: (r: Route) => boolean, v6: boolean): void {
-    for (const r of this.ns.routes.fib(v6 ? 10 : 2).purge(match)) this.ns.announcer?.route(r, true);
+  private uninstall(match: (r: Route) => boolean, v6: boolean, told: (r: Route) => boolean = () => true): void {
+    // First how to reach others, then who we are.
+    const order = (r: Route): number => (r.type === RTN_LOCAL ? 2 : r.type === RTN_BROADCAST ? 1 : 0);
+    const gone = this.ns.routes.fib(v6 ? 10 : 2).purge(match).sort((a, b) => order(a) - order(b));
+    for (const r of gone) if (told(r)) this.ns.announcer?.route(r, true);
     this.ns.routes.changed();
   }
   private linkFlags(dev: NetDevice): number {
@@ -93,6 +96,7 @@ export class Addresses {
     list.splice(at, 0, a);
     this.ns.announcer?.address(dev, a, false);
     this.route4(dev, a);
+    if (dev.up) this.revive(dev, false);
     this.expire(dev, a);
   }
 
@@ -125,20 +129,27 @@ export class Addresses {
         if (dependents[0]) dependents[0].flags &= ~IFA_F_SECONDARY;
       } else gone.unshift(...dependents);
     }
-    for (const g of gone) {
-      list.splice(list.indexOf(g), 1);
-      this.ns.announcer?.address(dev, g, true);
+    for (const g of gone) this.strike4(dev, g);
+    if (list.length === 0) {
+      // Without an address the device has no part in IPv4 any more.
+      this.dropRoutes(dev, true, [false]);
+      this.ns.ip4.neighbours.flush(dev, 'everything');
+      return;
     }
-    const lost = new Set<Ip>(gone.map((g) => g.ip));
-    this.uninstall((r) => {
-      if (r.protocol === 2 && r.hops[0]?.dev === dev) {
-        if (r.type === RTN_LOCAL && r.prefix === 32 && lost.has(r.dst)) return true;
-      }
-      // Routes that name a lost address as their source do not outlive it.
-      return r.prefsrc !== null && lost.has(r.prefsrc);
-    }, false);
     // What the removed address shared with others has to come back.
     for (const o of list) this.route4(dev, o);
+  }
+
+  /** Take one address away, with all that depends on it. */
+  private strike4(dev: NetDevice, a: Address): void {
+    dev.addresses4.splice(dev.addresses4.indexOf(a), 1);
+    this.ns.announcer?.address(dev, a, true);
+    const own = (r: Route): boolean => r.protocol === 2 && r.hops[0]?.dev === dev;
+    const self = (r: Route): boolean => r.type === RTN_LOCAL && r.prefix === 32 && r.dst === a.ip;
+    // The addresses that depend on this one tell about themselves.
+    this.uninstall((r) => own(r) && (r.prefsrc === a.ip || self(r)), false, (r) => r.type !== RTN_LOCAL || r.prefix < 32 || self(r));
+    // Routes that name a lost address as their source do not outlive it, at least in the main table.
+    this.uninstall((r) => r.table === RT_TABLE_MAIN && r.prefsrc === a.ip, false);
   }
 
   // ---- IPv6
@@ -187,7 +198,7 @@ export class Addresses {
     dev.conf6.disable_ipv6 = off ? 1 : 0;
     if (off) {
       for (const a of dev.addresses6.slice()) this.remove6(dev, a);
-      this.dropRoutes(dev, true, true);
+      this.dropRoutes(dev, true, [true]);
     } else if (was && dev.up) this.up(dev);
   }
 
@@ -263,6 +274,7 @@ export class Addresses {
       }
     }
     for (const a of dev.addresses4) this.route4(dev, a);
+    if (dev.addresses4.length > 0) this.revive(dev, false);
     if (dev.type === ARPHRD_ETHER && !this.allHosts.has(dev)) {
       this.allHosts.add(dev);
       dev.joinMac(multicastMac(ALL_HOSTS));
@@ -276,6 +288,7 @@ export class Addresses {
       if (!dev.address6(LOOPBACK6)) this.add6(dev, makeAddress(this.ns, LOOPBACK6, 128, { origin: FROM_LOOPBACK }));
       return;
     }
+    this.revive(dev, true);
     this.install(makeRoute(`\xff${ANY6.slice(1)}`, 8, RT_TABLE_LOCAL, RTN_MULTICAST, { priority: 256, hops: [hopTo(dev)] }));
     for (const a of dev.addresses6) {
       this.route6(dev, a);
@@ -307,21 +320,30 @@ export class Addresses {
   }
   /** The device leaves this namespace. */
   forget(dev: NetDevice): void {
-    for (const a of dev.addresses4.slice()) if (dev.addresses4.includes(a)) this.remove4(dev, a);
+    this.ns.filter?.forget(dev);
+    for (const a of dev.addresses4.slice()) this.strike4(dev, a);
     for (const a of dev.addresses6.slice()) this.remove6(dev, a);
     this.dropRoutes(dev, true);
   }
 
-  private dropRoutes(dev: NetDevice, all: boolean, only6 = false): void {
+  private dropRoutes(dev: NetDevice, all: boolean, families = [false, true]): void {
     const uses = (r: Route): boolean => r.hops.some((h) => h.dev === dev);
-    for (const v6 of only6 ? [true] : [false, true]) {
+    for (const v6 of families) {
       const fib = this.ns.routes.fib(v6 ? 10 : 2);
       // A route with several next hops survives as long as one of them does.
-      for (const r of fib.all()) if (r.hops.length > 1 && uses(r)) for (const h of r.hops) if (h.dev === dev) h.flags |= RTNH_F_DEAD;
+      for (const r of fib.all()) if (r.hops.length > 1 && uses(r)) for (const h of r.hops) if (h.dev === dev) h.flags |= RTNH_F_DEAD | RTNH_F_LINKDOWN;
       const stays = (r: Route): boolean => !all && r.type === RTN_LOCAL && r.table === RT_TABLE_LOCAL && r.prefix === ipBits(r.dst);
       // Nobody is told about IPv4 routes on a real system. Listeners are expected to see that the link went down.
       const gone = fib.purge((r) => uses(r) && !stays(r) && r.hops.every((h) => h.dev === dev || (h.flags & RTNH_F_DEAD) !== 0));
       if (v6) for (const r of gone) this.ns.announcer?.route(r, true);
+    }
+    this.ns.routes.changed();
+  }
+
+  /** Next hops at this device that were given up can be used again. */
+  private revive(dev: NetDevice, v6: boolean): void {
+    for (const r of this.ns.routes.fib(v6 ? 10 : 2).all()) {
+      for (const h of r.hops) if (h.dev === dev && h.flags & RTNH_F_DEAD) h.flags = (h.flags & ~(RTNH_F_DEAD | RTNH_F_LINKDOWN)) | this.linkFlags(dev);
     }
     this.ns.routes.changed();
   }

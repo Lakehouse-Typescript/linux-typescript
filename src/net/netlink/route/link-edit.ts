@@ -3,7 +3,7 @@ import { CAP_NET_ADMIN } from '../../../kernel/cred.ts';
 import { EADDRNOTAVAIL, EEXIST, EINVAL, ELOOP, ENODEV, ENOENT, EOPNOTSUPP, EPERM, ERANGE, ESRCH } from '../../../kernel/errno.ts';
 import type { ByteString } from '../../../lib/bytes.ts';
 import { Bridge } from '../../bridge.ts';
-import { AF_BRIDGE, AF_INET, AF_INET6, ARPHRD_ETHER, IFF_ALLMULTI, IFF_PROMISC, IFF_UP } from '../../constants.ts';
+import { AF_BRIDGE, AF_INET, AF_INET6, ARPHRD_ETHER, IFF_ALLMULTI, IFF_NOARP, IFF_PROMISC, IFF_UP } from '../../constants.ts';
 import type { DeviceConf4 } from '../../conf.ts';
 import { Veth } from '../../device.ts';
 import type { NetDevice } from '../../device.ts';
@@ -56,7 +56,8 @@ export function setHardwareAddress(dev: NetDevice, mac: Uint8Array): void {
   mac = mac.slice(0, dev.address.length);
   if (dev.type === ARPHRD_ETHER && (mac[0]! & 1 || mac.every((b) => b === 0))) refuse(EADDRNOTAVAIL);
   dev.setAddress(mac);
-  dev.ns.ip4.neighbours.flush(dev, false);
+  dev.ns.ip4.neighbours.flush(dev, 'all');
+  dev.ns.ip6.neighbours.flush(dev, 'all');
 }
 
 /** Properties that work the same before a device is known to anybody. */
@@ -87,18 +88,23 @@ export function setFlags(dev: NetDevice, flags: number, change: number): void {
   if (mask & IFF_ALLMULTI && ((flags ^ before) & IFF_ALLMULTI) !== 0) dev.allMulti += flags & IFF_ALLMULTI ? 1 : -1;
   const plain = mask & ~(IFF_UP | IFF_PROMISC);
   dev.flags = (dev.flags & ~plain) | (flags & plain);
+  if ((dev.flags ^ before) & IFF_NOARP) {
+    dev.ns.ip4.neighbours.flush(dev, 'all');
+    dev.ns.ip6.neighbours.flush(dev, 'all');
+  }
   if (mask & IFF_UP) dev.ns.setUp(dev, (flags & IFF_UP) !== 0);
 }
 
 export function setMaster(dev: NetDevice, index: number): void {
   if (index === (dev.master?.index ?? 0)) return;
-  const to = index === 0 ? null : (dev.ns.devices.get(index) ?? refuse(EINVAL));
-  if (to && !(to instanceof Bridge)) refuse(EOPNOTSUPP);
-  if (to && dev instanceof Bridge) refuse(ELOOP, 'Can not enslave a bridge to a bridge');
+  // The old master lets go first, whatever happens then.
   const old = dev.master;
   old?.removePort(dev);
   if (old) dev.ns.announcer?.link(old, false, 0);
-  if (!to) return;
+  if (index === 0) return;
+  const to = dev.ns.devices.get(index) ?? refuse(EINVAL);
+  if (!(to instanceof Bridge)) refuse(EOPNOTSUPP);
+  if (dev instanceof Bridge) refuse(ELOOP, 'Can not enslave a bridge to a bridge');
   (to as Bridge).addPort(dev);
   dev.ns.announcer?.link(to, false, 0);
 }
@@ -203,7 +209,7 @@ function create(q: Query): NetDevice {
   const a = q.attributes;
   const info = a.get(IFLA.LINKINFO)?.nested;
   const kind = info?.get(INFO_KIND)?.text;
-  if (kind === undefined) return refuse(EOPNOTSUPP);
+  if (kind === undefined) return refuse(EOPNOTSUPP, 'Unknown device type');
   const maker = kinds.get(kind);
   if (!maker?.create) return refuse(EOPNOTSUPP, 'Unknown device type');
   const data = info!.get(INFO_DATA)?.nested ?? null;

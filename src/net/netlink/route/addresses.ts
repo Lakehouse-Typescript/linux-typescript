@@ -145,7 +145,6 @@ export const getAddress: Handler = {
   filtered: (q) => q.r.sock.strict && q.head.getUint32(4, true) !== 0,
   *dump(q) {
     const { strict } = q.r.sock;
-    if (strict && !q.complete) refuse(EINVAL, `${q.family === AF_INET6 ? '' : 'ipv4: '}Invalid header for address dump request`);
     const only = strict ? q.head.getUint32(4, true) : 0;
     if (only !== 0 && !q.ns.devices.has(only)) refuse(ENODEV);
     for (const v6 of [false, true]) {

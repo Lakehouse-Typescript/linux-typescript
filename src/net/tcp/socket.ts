@@ -397,6 +397,8 @@ export class TcpSocket extends InetSocket {
   adopt(task: TaskContext | null, c: Conn): TcpSocket {
     const s = new TcpSocket(task, this.ns, this.family);
     Object.assign(s, c.options);
+    s.idle = { ...s.idle };
+    if (s.quickAck === false) c.interactive = true;
     s.localIp = c.localIp;
     s.localPort = c.localPort;
     s.remoteIp = c.remoteIp;
@@ -422,7 +424,7 @@ export class TcpSocket extends InetSocket {
   private legacy: Record<string, unknown> | null = null;
   private bequeath(): Record<string, unknown> {
     const mine = this as unknown as Record<string, unknown>;
-    return (this.legacy ??= Object.fromEntries(INHERITED.map((name) => [name, mine[name]])));
+    return (this.legacy ??= { ...Object.fromEntries(INHERITED.map((name) => [name, mine[name]])), idle: { ...this.idle } });
   }
 
   // ---- news from the connection
@@ -611,7 +613,7 @@ export class TcpSocket extends InetSocket {
     const { in: q } = conn;
     const peek = (m.flags & C.MSG_PEEK) !== 0;
     let skip = peek ? done + Math.max(this.peekOffset, 0) : 0;
-    if (q.unread <= skip) return 0;
+    if (q.unread <= skip || m.data.left === 0) return 0;
     const mark = conn.urgentAt - q.copied - skip;
     if (conn.urgentAt >= 0 && mark === 0) {
       if (done > 0) return 0;
@@ -806,11 +808,12 @@ export class TcpSocket extends InetSocket {
 
 /** Options that an accepted socket takes over from its listener. */
 const INHERITED: readonly string[] = [
-  'debug', 'reuseAddress', 'reusePort', 'keepAlive', 'broadcast', 'dontRoute', 'oobInline', 'linger', 'priority', 'mark', 'receiveBuffer',
+  'debug', 'reuseAddress', 'reusePort', 'keepAlive', 'broadcast', 'dontRoute', 'oobInline', 'linger', 'mark', 'receiveBuffer',
   'sendBuffer', 'receiveBufferLocked', 'sendBufferLocked', 'receiveLowWater', 'receiveTimeout', 'sendTimeout', 'timestamps', 'timestampsNew',
   'timestamping', 'passCredentials', 'busyPoll', 'maxPacingRate', 'zeroCopy', 'filter', 'filterLocked', 'selectErrorQueue', 'ttl', 'tos',
   'pmtuMode', 'recvErr', 'recvPktinfo', 'recvTtl', 'recvTos', 'freeBind', 'transparent', 'minTtl', 'multicastTtl', 'multicastLoop', 'v6only',
   'hops6', 'tclass', 'multicastHops6', 'multicastLoop6', 'pmtuMode6', 'recvErr6', 'recvPktinfo6', 'recvHops6', 'recvTclass6', 'minHops6',
   'noDelay', 'cork', 'maxSegment', 'keepIdle', 'keepInterval', 'keepCount', 'synRetries', 'finWait2', 'windowClamp', 'congestion',
+  'noCheck', 'reportOverflow', 'peekOffset', 'noFcs', 'recvOptions', 'bindWithoutPort', 'multicastAll', 'quickAck', 'saveSyn',
   'thinLinear', 'userTimeout', 'unsentLowWater', 'reportQueue', 'txDelay', 'portRange', 'ipOptions',
 ];

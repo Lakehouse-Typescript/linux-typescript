@@ -36,6 +36,10 @@ abstract class Tenant extends NetDevice {
     this.lower.uppers.add(this);
     this.lower.intercept = (p) => this.arrived(p);
   }
+  override setMtu(mtu: number): void {
+    if (mtu > this.lower.mtu) fail(EINVAL);
+    super.setMtu(mtu);
+  }
   override upChanged(): void {
     // Other devices could sort out by address what comes in, a bridge has to hand over everything.
     if (!(this.lower instanceof Bridge) || this.up === this.listening) return;

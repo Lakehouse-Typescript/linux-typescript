@@ -34,7 +34,7 @@ export function readSyn(c: Conn, h: Header): void {
   c.windowSeq = h.seq;
   c.windowAck = c.iss;
   c.optionsChanged();
-  c.receiveMss = Math.min(c.mss, Math.max(536, c.windowLimit / 2));
+  c.receiveMss = Math.min(c.mss, 536);
 }
 
 export function segmentArrived(c: Conn, p: Packet, h: Header): void {
@@ -158,6 +158,7 @@ function openingAck(c: Conn, p: Packet, h: Header, length: number): boolean {
   c.out.una = c.next;
   c.window = h.window * 2 ** c.sendScale;
   c.maxWindow = Math.max(c.maxWindow, c.window);
+  c.fitMss();
   c.established();
   if (listener !== null) listener.completed(c);
   else {
@@ -196,7 +197,10 @@ function acknowledgement(c: Conn, h: Header, seq: number, length: number): boole
     c.window = window;
     c.windowSeq = seq;
     c.windowAck = ack;
-    if (window > c.maxWindow) c.maxWindow = window;
+    if (window > c.maxWindow) {
+      c.maxWindow = window;
+      c.fitMss();
+    }
   }
   const finished = c.ack.finished;
   c.ack.received(h, ack, length === 0 && !changed && !(h.flags & FIN));

@@ -8,7 +8,7 @@ import type { ByteString } from '../lib/bytes.ts';
 import { macKey } from './addr.ts';
 import { put16 } from './checksum.ts';
 import { ARPHRD_ETHER, ETH_P_8021Q, IFF_LOOPBACK, IFF_PROMISC, PACKET_HOST } from './constants.ts';
-import { ETH_HEADER, NetDevice, OPER_DOWN, OPER_UP, randomMac } from './device.ts';
+import { ETH_HEADER, NetDevice, OPER_DOWN, OPER_UNKNOWN, OPER_UP, randomMac } from './device.ts';
 import type { Master } from './device.ts';
 import type { NetNamespace } from './namespace.ts';
 import { HOOK_FORWARD, HOOK_IN, HOOK_OUT, HOOK_POST, HOOK_PRE } from './nf/hooks.ts';
@@ -88,6 +88,8 @@ export class Bridge extends NetDevice implements Master {
   readonly vlans = new Map<number, VlanEntry>();
   private macChosen = false;
   private mtuChosen = false;
+  /** A bridge claims to have a carrier until its first port shows how things really are. */
+  private hadPorts = false;
 
   constructor(ns: NetNamespace, name: string) {
     super(ns, name);
@@ -102,11 +104,13 @@ export class Bridge extends NetDevice implements Master {
     return true;
   }
   override get carrier(): boolean {
+    if (!this.hadPorts) return true;
     for (const p of this.ports.values()) if (p.state === PORT_FORWARDING) return true;
     return false;
   }
   override get operState(): number {
-    return this.running ? OPER_UP : OPER_DOWN;
+    if (!this.running) return OPER_DOWN;
+    return this.hadPorts ? OPER_UP : OPER_UNKNOWN;
   }
   /** Ports do the work of cutting big segments, if they have to. */
   override get offloads(): boolean {
@@ -132,10 +136,12 @@ export class Bridge extends NetDevice implements Master {
     dev.allMulti++;
     this.learnFixed(dev.address, port);
     this.adjust();
-    const had = this.carrier;
+    const had = this.hadPorts && this.carrier;
+    const first = !this.hadPorts;
+    this.hadPorts = true;
     this.updateState(port);
     this.ns.announcer?.link(dev, false, IFF_PROMISC);
-    if (this.carrier !== had) this.linkChanged();
+    if (first || this.carrier !== had) this.linkChanged();
   }
   removePort(dev: NetDevice): void {
     const port = this.ports.get(dev);
@@ -190,7 +196,10 @@ export class Bridge extends NetDevice implements Master {
     if (old) this.drop(old);
     super.setAddress(mac);
     this.macChosen = true;
-    this.learnFixed(mac, null);
+    if (this.index !== 0) this.learnFixed(mac, null);
+  }
+  override attach(): void {
+    if (this.macChosen) this.learnFixed(this.address, null);
   }
   override setMtu(mtu: number): void {
     super.setMtu(mtu);

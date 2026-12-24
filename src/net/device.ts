@@ -83,6 +83,8 @@ export abstract class NetDevice {
   name: string;
   /** IFF_* that are stored. RUNNING and LOWER_UP are worked out. */
   flags = IFF_BROADCAST | IFF_MULTICAST;
+  /** Has been switched on, so it got a queueing discipline that it keeps when it is switched off. */
+  scheduled = false;
   /** ARPHRD_*. */
   type = ARPHRD_ETHER;
   mtu = 1500;
@@ -196,7 +198,7 @@ export abstract class NetDevice {
   carrierChanged(): void {
     this.countCarrier();
     this.ns.deviceChanged(this);
-    for (const u of this.uppers) u.carrierChanged();
+    for (const u of this.uppers) if (u.up) u.carrierChanged();
   }
   protected countCarrier(): void {
     this.carrierChanges++;
@@ -209,6 +211,13 @@ export abstract class NetDevice {
   setMtu(mtu: number): void {
     if (mtu < this.minMtu || (this.maxMtu > 0 && mtu > this.maxMtu)) fail(EINVAL);
     this.mtu = mtu;
+    for (const u of this.uppers) u.lowerMtu(mtu);
+  }
+  /** The device that this one sits on takes smaller or larger packets now. */
+  protected lowerMtu(mtu: number): void {
+    if (this.mtu <= mtu) return;
+    this.setMtu(mtu);
+    this.ns.deviceEdited(this);
   }
   /** Last words before the device disappears. */
   removed(): void {}
@@ -407,8 +416,8 @@ export class Veth extends NetDevice {
     if (this.running) return OPER_UP;
     return this.up ? OPER_LOWERLAYERDOWN : OPER_DOWN;
   }
-  override get link(): { index: number; ns: NetNamespace } | null {
-    return this.peer && { index: this.peer.index, ns: this.peer.ns };
+  override get link(): { index: number; ns: NetNamespace } {
+    return this.peer ? { index: this.peer.index, ns: this.peer.ns } : { index: 0, ns: this.ns };
   }
   override get offloads(): boolean {
     return true;

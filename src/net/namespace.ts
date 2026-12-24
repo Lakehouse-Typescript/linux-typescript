@@ -174,13 +174,14 @@ export class NetNamespace {
     if (dev.master) dev.master.removePort(dev);
     for (const u of [...dev.uppers]) u.ns.removeDevice(u);
     this.addresses.forget(dev);
-    this.ip4.neighbours.flush(dev, true);
-    this.ip6.neighbours.flush(dev, true);
+    this.ip4.neighbours.flush(dev, 'everything');
+    this.ip6.neighbours.flush(dev, 'everything');
     dev.groups.clear();
     dev.macGroups.clear();
     this.taps.deviceGone(dev);
     this.udp.deviceGone(dev);
     this.devices.delete(dev.index);
+    dev.scheduled = false;
     this.routes.changed();
     this.announcer?.link(dev, true, 0xffffffff);
     deviceUevent(dev, 'remove');
@@ -224,17 +225,18 @@ export class NetNamespace {
     if (dev.up === up) return;
     if (up) {
       dev.flags |= IFF_UP;
+      dev.scheduled = true;
       this.addresses.up(dev);
       dev.upChanged();
     } else {
       dev.flags &= ~IFF_UP;
       this.filter?.forget(dev);
       this.addresses.down(dev);
-      this.ip4.neighbours.flush(dev, false);
-      this.ip6.neighbours.flush(dev, false);
+      this.ip4.neighbours.flush(dev, 'everything');
+      this.ip6.neighbours.flush(dev, 'everything');
       dev.upChanged();
     }
-    for (const u of dev.uppers) u.carrierChanged();
+    for (const u of dev.uppers) if (u.up) u.carrierChanged();
     dev.master?.carrierChanged();
     this.routes.changed();
     this.taps.deviceState(dev, up);
@@ -243,7 +245,13 @@ export class NetNamespace {
 
   /** The carrier or another property of the link changed by itself. */
   deviceChanged(dev: NetDevice): void {
-    if (dev.up) this.addresses.carrier(dev);
+    if (dev.up) {
+      if (!dev.carrier) {
+        if (dev.conf4.arp_evict_nocarrier && this.sysctl.all4.arp_evict_nocarrier) this.ip4.neighbours.flush(dev, 'learned');
+        if (dev.conf6.ndisc_evict_nocarrier && this.sysctl.all6.ndisc_evict_nocarrier) this.ip6.neighbours.flush(dev, 'learned');
+      }
+      this.addresses.carrier(dev);
+    }
     dev.master?.carrierChanged();
     this.announcer?.link(dev, false, 0);
   }

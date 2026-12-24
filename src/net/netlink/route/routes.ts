@@ -34,6 +34,7 @@ const HIGHEST_TYPE = 11;
 const RT_TABLE_COMPAT = 252;
 
 const RTM_F_CLONED = 0x200;
+const RTM_F_PREFIX = 0x800;
 const RTM_F_LOOKUP_TABLE = 0x1000;
 const RTM_F_FIB_MATCH = 0x2000;
 // What the flags of `ip route get` say about the destination.
@@ -180,7 +181,7 @@ function readMetrics(a: Attributes): { metrics: Map<number, number> | null; cong
 }
 
 function read(q: Query): Parsed {
-  q.needHeader();
+  q.needHeader('');
   const { head, attributes: a } = q;
   const v6 = q.family === AF_INET6;
   if (!v6 && q.family !== AF_INET) refuse(EAFNOSUPPORT);
@@ -341,7 +342,7 @@ export const delRoute: Handler = {
 
 export const getRoute: Handler = {
   header: 12,
-  filtered: (q) => q.r.sock.strict && (q.attributes.has(RTA.TABLE) || q.attributes.has(RTA.OIF) || q.head.getUint8(4) !== 0 || q.head.getUint8(5) !== 0 || q.head.getUint8(7) !== 0),
+  filtered: (q) => q.r.sock.strict && (q.attributes.has(RTA.TABLE) || q.attributes.has(RTA.OIF) || q.head.getUint8(4) !== 0 || q.head.getUint8(5) !== 0 || q.head.getUint8(7) !== 0 || q.head.getUint32(8, true) !== 0),
   *dump(q) {
     const { strict } = q.r.sock;
     const a = q.attributes;
@@ -350,16 +351,14 @@ export const getRoute: Handler = {
     let protocol = 0;
     let type = 0;
     if (strict) {
-      if (!q.complete) refuse(EINVAL, 'Invalid header for FIB dump request');
-      if (q.head.getUint8(1) || q.head.getUint8(2) || q.head.getUint8(3)) refuse(EINVAL, 'Invalid values in header for FIB dump request');
       table = a.get(RTA.TABLE)?.u32 ?? q.head.getUint8(4);
       oif = a.get(RTA.OIF)?.u32 ?? 0;
       protocol = q.head.getUint8(5);
       type = q.head.getUint8(7);
       if (oif !== 0 && !q.ns.devices.has(oif)) refuse(ENODEV);
     }
-    // There is no route cache to show.
-    if (q.complete && q.head.getUint32(8, true) & RTM_F_CLONED) return;
+    // There is no route cache to show, and no prefix that a router announced.
+    if (q.complete && q.head.getUint32(8, true) & (RTM_F_CLONED | RTM_F_PREFIX)) return;
     for (const family of [AF_INET, AF_INET6]) {
       if (q.family !== AF_UNSPEC && q.family !== family) continue;
       const fib = q.ns.routes.fib(family);
@@ -380,7 +379,7 @@ export const getRoute: Handler = {
     }
   },
   run(q): Answer {
-    q.needHeader();
+    q.needHeader(q.family === AF_INET6 ? 'Invalid header for get route request' : 'ipv4: Invalid header for route get request');
     const { ns, attributes: a, head } = q;
     const v6 = q.family === AF_INET6;
     if (!v6 && q.family !== AF_INET) refuse(EOPNOTSUPP);
@@ -424,7 +423,7 @@ function answer(q: Query, p: Path, src: Ip | null, iif: NetDevice | null, uid: n
   let flags = RTM_F_CLONED;
   if (p.type === RTN_LOCAL || (p.type === RTN_UNICAST && p.dev === q.ns.lo)) flags += RTCF_LOCAL;
   if (p.type === RTN_BROADCAST) flags += RTCF_LOCAL + RTCF_BROADCAST;
-  if (p.type === RTN_MULTICAST) flags += RTCF_MULTICAST + (p.dev.groups.has(p.dst) ? RTCF_LOCAL : 0);
+  if (p.type === RTN_MULTICAST) flags += RTCF_MULTICAST + (p.dst === 0xe0000001 || p.dev.groups.has(p.dst) ? RTCF_LOCAL : 0);
   const r = p.route;
   // Linux does not say which table it was while the rules are the original ones.
   const real = !v4 || (wants & RTM_F_LOOKUP_TABLE && !q.ns.routes.fib(AF_INET).plain);

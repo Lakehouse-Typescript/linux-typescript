@@ -19,7 +19,7 @@ export const IFLA = {
   PROMISCUITY: 30, NUM_TX_QUEUES: 31, NUM_RX_QUEUES: 32, CARRIER: 33, CARRIER_CHANGES: 35, LINK_NETNSID: 37, PROTO_DOWN: 39,
   GSO_MAX_SEGS: 40, GSO_MAX_SIZE: 41, XDP: 43, IF_NETNSID: 46, CARRIER_UP_COUNT: 47, CARRIER_DOWN_COUNT: 48, NEW_IFINDEX: 49, MIN_MTU: 50,
   MAX_MTU: 51, PROP_LIST: 52, ALT_IFNAME: 53, GRO_MAX_SIZE: 58, TSO_MAX_SIZE: 59, TSO_MAX_SEGS: 60, ALLMULTI: 61, DEVLINK_PORT: 62,
-  GSO_IPV4_MAX_SIZE: 63, GRO_IPV4_MAX_SIZE: 64, DPLL_PIN: 65, MAX_PACING: 66, NETNS_IMMUTABLE: 67,
+  GSO_IPV4_MAX_SIZE: 63, GRO_IPV4_MAX_SIZE: 64, DPLL_PIN: 65, MAX_PACING: 66, NETNS_IMMUTABLE: 67, HEADROOM: 68, TAILROOM: 69,
 } as const;
 export const INFO_KIND = 1;
 export const INFO_DATA = 2;
@@ -48,7 +48,7 @@ const CONF6: readonly (keyof DeviceConf6 | null)[] = [
   'accept_ra_defrtr', 'accept_ra_pinfo', null, null, null, 'proxy_ndp', null, 'accept_source_route', null, 'disable_ipv6', 'accept_dad', null,
   'ndisc_notify', 'mldv1_unsolicited_report_interval', 'mldv2_unsolicited_report_interval', null, null, null, null, null, 'use_oif_addrs_only', null,
   'ignore_routes_with_linkdown', 'drop_unicast_in_l2_multicast', 'drop_unsolicited_na', 'keep_addr_on_down', null, null, null, 'enhanced_dad',
-  'addr_gen_mode', 'disable_policy',
+  'addr_gen_mode', 'disable_policy', null, null, null, null, null, null, null, 'ndisc_evict_nocarrier',
 ];
 const CONF6_LENGTH = 59;
 /** Times that the messages give in clock ticks. */
@@ -66,7 +66,7 @@ export function writeStats64(w: Writer, type: number, dev: NetDevice): void {
 }
 
 /** NUL-free name of what schedules the packets of a device. */
-export const queueKind = (dev: NetDevice): string => (dev.up ? 'noqueue' : 'noop');
+export const queueKind = (dev: NetDevice): string => (dev.scheduled ? 'noqueue' : 'noop');
 
 function writeInet6(w: Writer, dev: NetDevice, stats: boolean): void {
   const c = dev.conf6;
@@ -119,7 +119,7 @@ export function linkMessage(dev: NetDevice, o: LinkOptions = {}): Reply {
   w.u8(IFLA.CARRIER, dev.carrier ? 1 : 0);
   if (dev.alias !== '') w.text(IFLA.IFALIAS, dev.alias);
   w.u32(IFLA.CARRIER_CHANGES, dev.carrierChanges).u32(IFLA.CARRIER_UP_COUNT, dev.carrierUps);
-  w.u32(IFLA.CARRIER_DOWN_COUNT, dev.carrierChanges - dev.carrierUps).u8(IFLA.PROTO_DOWN, 0);
+  w.u32(IFLA.CARRIER_DOWN_COUNT, dev.carrierChanges - dev.carrierUps).u16(IFLA.HEADROOM, 0).u16(IFLA.TAILROOM, 0).u8(IFLA.PROTO_DOWN, 0);
   if (dev.address.length > 0) w.bytes(IFLA.ADDRESS, dev.address).bytes(IFLA.BROADCAST, dev.broadcast);
   if (stats) {
     writeStats64(w, IFLA.STATS64, dev);
@@ -207,15 +207,11 @@ function target(q: Query): { ns: NetNamespace; id?: number } {
   return a ? { ns: namespaceById(q.ns, a.i32), id: a.i32 } : { ns: q.ns };
 }
 
-/** What a program that asked for strict checks may filter by. */
-const DUMP_FILTERS: number[] = [IFLA.IF_NETNSID, IFLA.EXT_MASK, IFLA.MASTER, IFLA.LINKINFO];
-
 export const getLink: Handler = {
   header: 16,
-  filtered: (q) => q.family !== AF_BRIDGE && (q.attributes.has(IFLA.MASTER) || q.attributes.has(IFLA.LINKINFO)),
+  filtered: (q) => (q.family !== AF_BRIDGE && (q.attributes.has(IFLA.MASTER) || q.attributes.has(IFLA.LINKINFO)) ? 'entries' : false),
   *dump(q) {
     const a = q.attributes;
-    if (q.r.sock.strict && a.list.some((x) => !DUMP_FILTERS.includes(x.type))) refuse(EINVAL, 'Unsupported attribute in link dump request');
     const mask = a.get(IFLA.EXT_MASK)?.u32 ?? 0;
     const { ns, id } = target(q);
     const master = a.get(IFLA.MASTER)?.u32;
@@ -234,7 +230,7 @@ export const getLink: Handler = {
     }
   },
   run(q): Answer {
-    q.needHeader();
+    q.needHeader('Invalid header for get link');
     const { ns, id } = target(q);
     if (q.head.getInt32(4, true) === 0 && !q.attributes.has(IFLA.IFNAME) && !q.attributes.has(IFLA.ALT_IFNAME)) refuse(EINVAL);
     const dev = findDevice(q, ns) ?? refuse(ENODEV);

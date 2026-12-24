@@ -205,7 +205,7 @@ const bridge: Kind = {
     w.u32(48, learned).u32(49, 0);
     w.u8(BR.MCAST_ROUTER, b.multicastRouter).u8(BR.MCAST_SNOOPING, b.multicastSnooping).u8(24, 0).u8(BR.MCAST_QUERIER, b.multicastQuerier).u8(42, 0);
     w.u32(26, 16).u32(27, 4096).u32(28, 2).u32(29, 2).u8(43, 2).u8(44, 1);
-    w.u64(30, 100).u64(31, 26000).u64(32, 25500).u64(33, 12500).u64(34, 1000).u64(35, 3125);
+    w.u64(30, 100).u64(31, 26000).u64(32, 25500).u64(33, 12500).u64(34, 1000).u64(35, 3124);
     w.u8(BR.NF_CALL_IPTABLES, b.callIptables).u8(BR.NF_CALL_IP6TABLES, b.callIp6tables).u8(BR.NF_CALL_ARPTABLES, b.callArptables);
   },
 };

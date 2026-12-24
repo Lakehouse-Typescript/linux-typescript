@@ -45,7 +45,7 @@ export function ruleMessage(ns: NetNamespace, r: Rule, family: number, gone = fa
 }
 
 function read(q: Query): Rule {
-  q.needHeader();
+  q.needHeader('Invalid msg length');
   const { head, attributes: a } = q;
   const bits = q.family === AF_INET6 ? 128 : 32;
   const r = makeRule(a.get(FRA.PRIORITY)?.u32 ?? 0, a.get(FRA.TABLE)?.u32 ?? head.getUint8(4));
@@ -105,7 +105,8 @@ export const newRule: Handler = {
     const r = read(q);
     if (!q.attributes.has(FRA.PRIORITY)) r.priority = freePriority(fib);
     if (r.action === 0 || r.action > FR_ACT_PROHIBIT || r.action === 4 || r.action === 5) refuse(EINVAL, 'Invalid action');
-    if (r.action === FR_ACT_TO_TBL && r.table === 0) refuse(EINVAL, 'Invalid table');
+    // Whoever names no table gets one that is still free.
+    if (r.action === FR_ACT_TO_TBL && r.table === 0) r.table = fib.newTable();
     if (r.action === FR_ACT_GOTO) {
       if (!q.attributes.has(FRA.GOTO)) refuse(EINVAL, 'Missing goto target for action goto');
       if (r.target <= r.priority) refuse(EINVAL, 'Backward goto not supported');

@@ -233,6 +233,8 @@ export class Conn {
     if (this.sock.maxSegment > 0) mss = Math.min(mss, this.sock.maxSegment);
     mss = Math.min(mss, this.peerMss);
     if (this.timeOn) mss -= 12;
+    // One segment must not fill the whole window, or each would wait for the answer to the last.
+    if (this.maxWindow > 0) mss = Math.min(mss, Math.max(this.maxWindow >> 1, 536));
     this.mss = Math.max(mss, 8);
     this.goal = this.mss * Math.max(1, Math.floor((65535 - headers - 12) / this.mss));
   }
@@ -269,7 +271,10 @@ export class Conn {
     const limit = this.windowLimit;
     const window = Math.max(0, limit - q.unread);
     const left = this.edge - q.next;
-    if (window >= 2 * left && window - left >= Math.min(this.receiveMss, limit / 2)) sendAck(this);
+    // A program that only reads will not send anything that could carry the acknowledgement,
+    // and the other end may wait for it with its next piece.
+    const waited = q.unread === 0 && q.next > this.acked && !this.interactive;
+    if (waited || (window >= 2 * left && window - left >= Math.min(this.receiveMss, limit / 2))) sendAck(this);
   }
 
   // ---- opening
