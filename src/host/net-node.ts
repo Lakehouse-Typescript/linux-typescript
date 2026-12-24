@@ -6,7 +6,7 @@ import type { DatagramEvents, HostDatagrams, HostListener, HostNetwork, HostReco
 
 /** Numbers of Linux for the errors that connections have. Other systems use other numbers, but the same names. */
 const ERRNO: Record<string, number> = {
-  EPERM: 1, EACCES: 13, EPIPE: 32, EADDRINUSE: 98, EADDRNOTAVAIL: 99, ENETDOWN: 100, ENETUNREACH: 101, ECONNABORTED: 103, ECONNRESET: 104,
+  EPERM: 1, EACCES: 13, EPIPE: 32, EAFNOSUPPORT: 97, EADDRINUSE: 98, EADDRNOTAVAIL: 99, ENETDOWN: 100, ENETUNREACH: 101, ECONNABORTED: 103, ECONNRESET: 104,
   ETIMEDOUT: 110, ECONNREFUSED: 111, EHOSTDOWN: 112, EHOSTUNREACH: 113,
 };
 const EIO = 5;
@@ -48,12 +48,18 @@ class NodeStream implements HostStream {
 
 function datagrams(socket: dgram.Socket, events: DatagramEvents): HostDatagrams {
   let closed = false;
+  let last: [address: string, port: number] = ['', 0];
+  const failed = (e: Error | null): void => {
+    if (e) events.error?.(numberOf(e), ...last);
+  };
   socket.on('message', (b, from) => events.message(plain(b), from.address, from.port));
   // An error of one datagram is no reason to stop.
-  socket.on('error', () => {});
+  socket.on('error', failed);
   return {
     send: (data, address, port) => {
-      if (!closed) socket.send(data, port, address, () => {});
+      if (closed) return;
+      last = [address, port];
+      socket.send(data, port, address, failed);
     },
     close: () => {
       if (!closed) socket.close();

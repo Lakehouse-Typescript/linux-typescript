@@ -7,7 +7,7 @@
  * Addresses are those that QEMU users know: network 10.0.2.0/24, gateway
  * 10.0.2.2 (which is the host itself), DNS server 10.0.2.3, first guest 10.0.2.15.
  */
-import { EACCES, ECONNREFUSED, EHOSTUNREACH, ENETUNREACH, EPERM } from '../kernel/errno.ts';
+import { ECONNREFUSED } from '../kernel/errno.ts';
 import type { KernelServices } from '../kernel/services.ts';
 import { formatIp, ip, isLoopback4, network, parseIp } from './addr.ts';
 import type { Ip, Ip4 } from './addr.ts';
@@ -22,6 +22,7 @@ import { answer, readQuery, splitMessages, withLength } from './gateway/dns.ts';
 import type { HostListener, HostNetwork, HostStream, StreamEvents } from './gateway/host.ts';
 import { Splice } from './gateway/splice.ts';
 import { Names } from './gateway/names.ts';
+import { refusePacket } from './gateway/refusal.ts';
 import { sendDatagram, UdpRelay } from './gateway/udp-relay.ts';
 import { NetNamespace } from './namespace.ts';
 import type { Packet } from './packet.ts';
@@ -201,19 +202,13 @@ export class Gateway {
     return false;
   }
   private refuse(c: Conn, syn: Packet, errno: number): void {
-    const v4 = typeof syn.src === 'number';
-    const say = (code4: number, code6: number): void => {
-      syn.off = syn.net;
-      if (v4) this.ns.ip4.icmp.error(syn, 3, code4, 0);
-      else this.ns.ip6.icmp.error(syn, 1, code6, 0);
-      c.finish();
-    };
-    if (errno === ECONNREFUSED) c.abort();
-    else if (errno === ENETUNREACH) say(0, 0);
-    else if (errno === EHOSTUNREACH) say(1, 3);
-    else if (errno === EACCES || errno === EPERM) say(13, 1);
-    // Otherwise say nothing. The guest tries again, and so do we.
-    else c.finish();
+    if (errno === ECONNREFUSED) {
+      c.abort();
+      return;
+    }
+    // About other errors it hears nothing, tries again, and so do we.
+    refusePacket(this.ns, syn, errno);
+    c.finish();
   }
   private onLink(a: Ip): boolean {
     return typeof a === 'number' ? network(a, 24) === network(HOST4, 24) : network(a, 64) === network(HOST6, 64);

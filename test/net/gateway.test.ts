@@ -88,12 +88,13 @@ test('a connection is answered only when the host has one', () => {
 
 test('refusals and unreachable networks are passed on', () => {
   const { w, host, p } = setup();
-  for (const [errno, name] of [[111, 'ECONNREFUSED'], [101, 'ENETUNREACH'], [113, 'EHOSTUNREACH']] as const) {
+  // The last ones are what hosts without IPv6 say.
+  for (const [errno, name] of [[111, 'ECONNREFUSED'], [101, 'ENETUNREACH'], [113, 'EHOSTUNREACH'], [112, 'EHOSTUNREACH'], [97, 'ENETUNREACH'], [99, 'ENETUNREACH']] as const) {
     const fd = p.socket(2, 1);
     const job = p.start('connect', fd, inet('192.0.2.1', 80), 16);
     w.pass(0.1);
     host.streams.at(-1)!.events.close(errno);
-    w.pass(errno === 111 ? 0.1 : 200);
+    w.pass(0.1);
     assert.equal(nameOf(job.value!), name);
   }
 });
@@ -190,6 +191,17 @@ test('datagrams go out and come back, and old mappings end', () => {
   for (const from of ['192.0.2.9:1234', '10.0.2.2:1234']) {
     const m = p.recvmsg(fd);
     assert.ok(typeof m === 'object' && m.from === from);
+  }
+  // What the host could not send. Programs hear about it if they ask for such errors.
+  p.connect(fd, inet('192.0.2.9', 1234));
+  p.setsockopt(fd, 0, 11, 1);
+  p.nonBlocking(fd);
+  for (const [errno, name] of [[97, 'ENETUNREACH'], [113, 'EHOSTUNREACH'], [111, 'ECONNREFUSED'], [90, 'EAGAIN']] as const) {
+    p.send(fd, 'x');
+    w.settle();
+    host.udp[0]!.error!(errno, '192.0.2.9', 1234);
+    w.settle();
+    assert.equal(p.recv(fd), name);
   }
   w.pass(300);
   assert.equal(host.sent.at(-1), 'close');

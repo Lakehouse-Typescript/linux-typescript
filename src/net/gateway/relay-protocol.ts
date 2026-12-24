@@ -40,6 +40,8 @@ export const OP = {
   LISTENING: 13,
   /** Somebody connected to a listener: new channel u32, port u16, address. */
   ACCEPTED: 14,
+  /** A datagram could not be sent, or nobody took it: errno u16, port u16, address. */
+  UNDELIVERED: 15,
 } as const;
 
 /** Bytes of a connection that may be under way without having been taken. */

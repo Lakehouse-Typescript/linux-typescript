@@ -8,6 +8,7 @@ import { IPPROTO_UDP } from '../constants.ts';
 import type { NetNamespace } from '../namespace.ts';
 import { Packet } from '../packet.ts';
 import type { HostDatagrams, HostNetwork } from './host.ts';
+import { refusePacket } from './refusal.ts';
 
 /** RFC 4787 asks for two minutes at least. */
 const IDLE = 180e9;
@@ -70,13 +71,10 @@ export class UdpRelay {
             f.usedAt = kernel.now();
             sendDatagram(this.ns, from, port, src, sport, data);
           }),
-        error: () =>
+        error: (errno) =>
           kernel.post(() => {
             const f = this.flows.get(key);
-            if (!f || f.host !== host) return;
-            f.last.off = f.last.net;
-            if (v6) this.ns.ip6.icmp.error(f.last, 1, 4, 0);
-            else this.ns.ip4.icmp.error(f.last, 3, 3, 0);
+            if (f && f.host === host) refusePacket(this.ns, f.last, errno);
           }),
       });
       flow = { key, host, usedAt: 0, last: p };

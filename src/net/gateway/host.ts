@@ -38,7 +38,7 @@ export interface HostDatagrams {
 }
 export interface DatagramEvents {
   message(data: Uint8Array, address: string, port: number): void;
-  /** A datagram to this address was refused, if the host can tell. */
+  /** A datagram to this address was refused or could not be sent, if the host can tell. */
   error?(errno: number, address: string, port: number): void;
 }
 

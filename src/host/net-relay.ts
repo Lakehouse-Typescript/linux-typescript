@@ -7,7 +7,7 @@ import { createHash, timingSafeEqual } from 'node:crypto';
 import type { IncomingMessage } from 'node:http';
 import { BlockList, isIP } from 'node:net';
 import type { Duplex } from 'node:stream';
-import type { HostDatagrams, HostNetwork, HostStream, StreamEvents } from '../net/gateway/host.ts';
+import type { DatagramEvents, HostDatagrams, HostNetwork, HostStream, StreamEvents } from '../net/gateway/host.ts';
 import { Credit, datagram, Frame, frame, json, OP, PROTOCOL, readJson } from '../net/gateway/relay-protocol.ts';
 import { acceptWebSocket, refuseUpgrade, wantsWebSocket } from './net-websocket.ts';
 
@@ -116,7 +116,10 @@ class Session {
       close: () => port.close(),
     });
   }
-  private readonly toBrowser = (id: number) => (data: Uint8Array, address: string, port: number): void => this.send(datagram(id, data, address, port));
+  private readonly toBrowser = (id: number): DatagramEvents => ({
+    message: (data, address, port) => this.send(datagram(id, data, address, port)),
+    error: (errno, address, port) => this.send(frame(OP.UNDELIVERED, id, [2, errno], [2, port], address)),
+  });
 
   take(f: Frame): void {
     const id = f.channel;
@@ -130,7 +133,7 @@ class Session {
         else this.stream(id, (events) => this.host.connectTcp(address, port, events));
         return;
       }
-      case OP.UDP: return this.useDatagrams(id, this.host.openUdp(f.u8() === 1, { message: this.toBrowser(id) }));
+      case OP.UDP: return this.useDatagrams(id, this.host.openUdp(f.u8() === 1, this.toBrowser(id)));
       case OP.RESOLVE: {
         const { name, type } = readJson(f) as { name: string; type: string };
         this.host.resolve(String(name), String(type)).then(
@@ -146,7 +149,7 @@ class Session {
   private async listen(id: number, udp: boolean, port: number, address: string): Promise<void> {
     try {
       if (udp) {
-        const l = await this.host.listenUdp(address, port, { message: this.toBrowser(id) });
+        const l = await this.host.listenUdp(address, port, this.toBrowser(id));
         this.useDatagrams(id, l);
         this.send(frame(OP.LISTENING, id, [2, l.port]));
         return;

@@ -206,6 +206,10 @@ export class BrowserNetwork implements HostNetwork {
 
 function takeDatagram(f: Frame, events: DatagramEvents): boolean {
   if (f.op === OP.CLOSED) return true;
+  if (f.op === OP.UNDELIVERED) {
+    const [errno, port] = [f.u16(), f.u16()];
+    events.error?.(errno, f.text(), port);
+  }
   if (f.op !== OP.DATAGRAM) return false;
   const port = f.u16();
   const address = f.text(f.u8());

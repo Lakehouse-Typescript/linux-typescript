@@ -4,6 +4,7 @@ import { createServer } from 'node:http';
 import net from 'node:net';
 import type { AddressInfo } from 'node:net';
 import { test } from 'node:test';
+import { BrowserNetwork } from '../../src/host/net-browser.ts';
 import { NodeNetwork } from '../../src/host/net-node.ts';
 import { Relay } from '../../src/host/net-relay.ts';
 import type { RelayOptions } from '../../src/host/net-relay.ts';
@@ -107,3 +108,16 @@ test('the loopback device of the host is out of reach unless allowed', async () 
     target.close();
   }
 });
+
+test('a datagram that cannot be sent comes back as an error', () => serve({}, async (port) => {
+  const network = new BrowserNetwork(`ws://127.0.0.1:${port}${PATH}`);
+  try {
+    // Broadcasts need a permission that nobody asked for.
+    const error = await new Promise((done) => {
+      network.openUdp(false, { message() {}, error: (...what) => done(what) }).send(new Uint8Array(3), '255.255.255.255', 9);
+    });
+    assert.deepEqual(error, [13, '255.255.255.255', 9]);
+  } finally {
+    network.close();
+  }
+}));
