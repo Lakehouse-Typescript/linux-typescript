@@ -518,6 +518,28 @@ both('more code than there is room for', (options) => {
   assert.equal(run(), expected(swapped));
 });
 
+test('code that jumps back and forth over more than 4 GB', () => {
+  const m = new Machine();
+  const near = CODE + 0x100;
+  const far = CODE + 0x14_0000_2000;
+  m.map(CODE, R | X);
+  m.map(far, R | X);
+  m.setX(S0, CODE);
+  m.code(CODE, [asm.addi(A1, A1, 1), asm.jalr(0, A2, 0)]);
+  for (const at of [near, far]) m.code(at, [asm.addi(A0, 0, 2), asm.addi(A0, A0, -1), asm.bne(A0, 0, -4), asm.ecall(), asm.jalr(0, S0, 0)]);
+  m.pc = CODE;
+  // The first jumps give the code before them a lead, so that it is compiled first and asks what belongs to it.
+  for (let i = 1; i <= 20000; i++) {
+    const to = i < 2000 ? near : far;
+    m.setX(A2, to);
+    assert.equal(m.cpu.run(1000), EXIT_ECALL);
+    assert.equal(m.pc, to + 12);
+    m.pc += 4;
+  }
+  assert.equal(m.x(A1), 20000n);
+  assert.ok(m.cpu.stats.compiledRegions >= 2);
+});
+
 test('code that gets hot while its page is away comes back', () => {
   const m = start({}, [asm.ecall()]);
   const run = (): number => {

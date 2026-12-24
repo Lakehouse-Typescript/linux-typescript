@@ -140,8 +140,8 @@ export class RegionFinder {
     const leaders = new Set<number>();
     const landings = new Set<number>();
     const returns = new Set<number>();
-    /** Follows the code from an address. Tells whether it met any that was found before. */
-    const explore = (root: number): boolean => {
+    /** Follows the code from an address. Tells whether it met any of `old`. */
+    const explore = (root: number, old?: ReadonlyMap<number, Insn>): boolean => {
       let met = false;
       const queue = [root];
       landings.add(root);
@@ -155,7 +155,7 @@ export class RegionFinder {
         let at = start;
         while (insns.size < MAX_INSNS) {
           if (insns.has(at)) {
-            met ||= at !== start || start !== root;
+            met ||= !!old?.has(at);
             break;
           }
           const insn = fetch(at);
@@ -189,7 +189,7 @@ export class RegionFinder {
       // Tried on a copy, since it may lead somewhere else.
       const before = { insns, leaders: [...leaders], landings: [...landings], returns: [...returns] };
       insns = new Map(insns);
-      if (explore(other)) continue;
+      if (explore(other, before.insns)) continue;
       insns = before.insns;
       for (const [set, old] of [[leaders, before.leaders], [landings, before.landings], [returns, before.returns]] as const) {
         set.clear();
