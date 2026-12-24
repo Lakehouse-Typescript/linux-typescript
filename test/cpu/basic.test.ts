@@ -457,3 +457,63 @@ both('a loop that only consists of jumps through a register', (options) => {
   assert.equal(m.cpu.run(1000), EXIT_ECALL);
   assert.equal(m.x(A0), 7n);
 });
+
+both('more address spaces than there is room for', (options) => {
+  const m = new Machine(options);
+  const COUNT = 40;
+  const roots = [m.root, ...Array.from({ length: COUNT - 1 }, () => m.newRoot())];
+  const frames = roots.map((_, i) => {
+    m.map(DATA, R | W);
+    m.code(DATA, [asm.addi(A0, 0, i), asm.ecall()]);
+    return m.phys(DATA) / 4096;
+  });
+  for (let round = 0; round < 4; round++) {
+    // Every process finds another program at the same address than the last time.
+    roots.forEach((root, i) => m.map(CODE, R | X, frames[(i * 7 + round) % COUNT], root));
+    for (const i of [...roots.keys(), 0, 1, 0]) {
+      m.cpu.setPageTable(roots[i]!);
+      m.pc = CODE;
+      assert.equal(m.cpu.run(100), EXIT_ECALL);
+      assert.equal(m.x(A0), BigInt((i * 7 + round) % COUNT));
+    }
+  }
+});
+
+both('more code than there is room for', (options) => {
+  const m = new Machine(options);
+  // Just above 512 pages for one address space, and 4096 pieces of compiled code.
+  const [PAGES, STEP] = [520, 512];
+  const functions = 0x1000000;
+  const other = m.newRoot();
+  m.map(CODE, R | X);
+  // Calls one function after the other.
+  m.code(CODE, [asm.jalr(RA, S0, 0), asm.addi(S0, S0, STEP), asm.bne(S0, A1, -8), asm.ecall()]);
+  for (let page = 0; page < PAGES; page++) {
+    const va = functions + page * 4096;
+    m.map(va, R | X);
+    for (let at = 0; at < 4096; at += STEP) m.code(va + at, [asm.slli(A0, A0, 1), asm.xori(A0, A0, (page * 8 + at / STEP) % 2000), asm.addi(A0, A0, 3), asm.jalr(0, RA, 0)]);
+  }
+  /** What all functions make of zero, with the pages in this order. */
+  const expected = (order: (page: number) => number): bigint => {
+    let x = 0n;
+    for (let page = 0; page < PAGES; page++) for (let i = 0; i < 4096 / STEP; i++) x = BigInt.asUintN(64, ((x << 1n) ^ BigInt((order(page) * 8 + i) % 2000)) + 3n);
+    return x;
+  };
+  const run = (): bigint => {
+    m.pc = CODE;
+    m.setX(A0, 0);
+    m.setX(S0, functions);
+    m.setX(A1, functions + PAGES * 4096);
+    assert.equal(m.cpu.run(1_000_000), EXIT_ECALL);
+    return BigInt.asUintN(64, m.x(A0));
+  };
+  assert.equal(run(), expected((page) => page));
+  if (options.compileEagerly) assert.ok(m.cpu.stats.compiledRegions > 4096);
+  // Two pages change places while another process runs.
+  m.cpu.setPageTable(other);
+  const [a, b] = [m.pte(functions + 510 * 4096) >> 2, m.pte(functions + 3 * 4096) >> 2];
+  [m.i32[a], m.i32[b]] = [m.i32[b]!, m.i32[a]!];
+  m.cpu.setPageTable(m.root);
+  const swapped = (page: number): number => (page === 3 ? 510 : page === 510 ? 3 : page);
+  assert.equal(run(), expected(swapped));
+});

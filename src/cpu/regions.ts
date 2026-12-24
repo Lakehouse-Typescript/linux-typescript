@@ -186,10 +186,10 @@ export class Regions {
       for (const entry of region.entries) done.add(this.physOf(region, region.blocks[entry]!.start) + mode);
     }
     if (!made.length) return;
-    funcs.forEach((func, i) => m.element(made[i]!.index, [func]));
+    funcs.forEach((func, i) => m.export(`r${i}`, func));
     const bytes = m.build();
-    // The element segments put the functions into the table.
-    new WebAssembly.Instance(new WebAssembly.Module(bytes), this.imports);
+    const { exports } = new WebAssembly.Instance(new WebAssembly.Module(bytes), this.imports);
+    made.forEach(({ index }, i) => this.table.set(index, exports[`r${i}`]));
     const share = Math.ceil(bytes.length / made.length);
     for (const { region, index, growth } of made) this.add(region, index, share, mode, growth);
     this.stats.compiledRegions += made.length;

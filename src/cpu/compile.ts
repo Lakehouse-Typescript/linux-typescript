@@ -18,7 +18,7 @@ import { ENTRY_BITS, EXIT_SYNC, JUMP_GEN } from './private.ts';
 import { type Block, exitsOf, isTableJump, mayChangeMode, mayLeave, type Region, type RegSet, usesOf } from './region.ts';
 import { findPointers, type Group, type Pointers } from './pointers.ts';
 import { type Jumps, structure } from './structure.ts';
-import { call, callIndirect, F32, type F32x, F64, f64, type F64x, Fn, type Func, I32, i32, type I32x, I64, i64, type I64x, type Label, type Local, type ModuleBuilder, type ValType } from './wasm.ts';
+import { call, F32, type F32x, F64, f64, type F64x, Fn, type Func, I32, i32, type I32x, I64, i64, type I64x, type Label, type Local, type ModuleBuilder, type ValType } from './wasm.ts';
 
 const n32 = i32.const;
 const n64 = i64.const;
@@ -29,9 +29,8 @@ export interface Imports extends Library {
   loadSlow: Func<typeof I32>;
   storeSlow: Func<typeof I32>;
   atomicSlow: Func<typeof I32>;
+  enterRegion: Func<typeof I64>;
   proceed: Func<typeof I64>;
-  /** Type of compiled regions. */
-  readonly regionType: number;
 }
 
 const SIGNATURES: Record<(typeof LIBRARY)[number], [readonly ValType[], ValType]> = {
@@ -50,14 +49,14 @@ const SIGNATURES: Record<(typeof LIBRARY)[number], [readonly ValType[], ValType]
   loadSlow: [[I64, I32], I32],
   storeSlow: [[I64, I64, I32], I32],
   atomicSlow: [[I64, I32, I32], I32],
+  enterRegion: [[...REGION_PARAMS, I32], I64],
   proceed: [[I64, I64, I32], I64],
 };
 
 export function importCore(m: ModuleBuilder): Imports {
   m.importMemory('env', 'memory');
-  m.importTable('env', 'table');
   const functions = Object.fromEntries(LIBRARY.map((name) => [name, m.importFunc('core', name, ...SIGNATURES[name])]));
-  return { ...functions, regionType: m.type(REGION_PARAMS, I64) } as unknown as Imports;
+  return functions as unknown as Imports;
 }
 
 export interface CompileOptions {
@@ -280,7 +279,7 @@ class RegionCompiler implements Context {
     const word = f.keep(i32.load(entry, JUMP_CACHE + 8));
     const hit = i32.and(i64.eq(i64.load(entry, JUMP_CACHE), pc), i32.eq(i32.load(entry, JUMP_CACHE + 12), gen));
     f.if(i32.and(hit, i32.gtS(word, zero)), () => {
-      f.set(pc, callIndirect(lib.regionType, I64, i32.shrU(word, n32(ENTRY_BITS)), pc, i32.and(word, n32((1 << ENTRY_BITS) - 1)), i32.sub(depth, n32(1))));
+      f.set(pc, call(lib.enterRegion, pc, i32.and(word, n32((1 << ENTRY_BITS) - 1)), i32.sub(depth, n32(1)), i32.shrU(word, n32(ENTRY_BITS))));
     });
     f.unlikely(i64.ne(pc, back), () => {
       f.set(pc, call(lib.proceed, pc, back, i32.sub(depth, n32(1))));

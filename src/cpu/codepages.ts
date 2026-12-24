@@ -9,6 +9,7 @@ import { OP_INFO } from './ops.ts';
 import { DECODED_FRAME, DECODED_MAP, DECODED_MAP_ENTRIES, DECODED_PAGES, DECODED_POOL, DECODED_STRIDE } from './private.ts';
 import { SLOT_EMPTY, SLOT_PAGE_END, SLOT_STRADDLE, writeSlot } from './slots.ts';
 import { clearFetchTlb } from './tlb.ts';
+import type { CpuStats } from './types.ts';
 
 const WORDS = PAGE_SIZE / 4;
 
@@ -38,16 +39,17 @@ export class Views {
 export class CodePages {
   readonly codeFrames = new Uint8Array(1 << 20);
   readonly known = new Map<number, CodeFrame>();
-  decodedPages = 0;
   /** Called for a frame whose code goes away. */
   onDrop: (frame: CodeFrame) => void = () => {};
   private readonly mem: Views;
+  private readonly stats: CpuStats;
   private readonly freeSlots: number[] = [];
   /** Decoded pages in the order they were made, oldest first. */
   private readonly inUse: CodeFrame[] = [];
 
-  constructor(mem: Views) {
+  constructor(mem: Views, stats: CpuStats) {
     this.mem = mem;
+    this.stats = stats;
     for (let i = DECODED_PAGES - 1; i >= 0; i--) this.freeSlots.push(DECODED_POOL + i * DECODED_STRIDE);
   }
 
@@ -113,7 +115,7 @@ export class CodePages {
       i32.fill(0, code.slots >> 2, (code.slots + DECODED_STRIDE) >> 2);
       u16[(code.slots + 2048 * 8) >> 1] = SLOT_PAGE_END;
       i32[(code.slots + DECODED_FRAME) >> 2] = frame;
-      this.decodedPages++;
+      this.stats.decodedPages++;
     }
     this.mem.i32[(DECODED_MAP >> 2) + (frame & (DECODED_MAP_ENTRIES - 1))] = code.slots;
     return code.slots;

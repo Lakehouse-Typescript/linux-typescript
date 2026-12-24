@@ -46,7 +46,7 @@ class Processor implements Cpu {
   constructor(memory: WebAssembly.Memory, host: CpuHost, options: CpuOptions) {
     this.host = host;
     this.mem = new Views(memory);
-    this.pages = new CodePages(this.mem);
+    this.pages = new CodePages(this.mem, this.stats);
     this.codeFrames = this.pages.codeFrames;
     const table = new WebAssembly.Table({ element: 'anyfunc', initial: 1024 });
     const imports: CoreImports = {

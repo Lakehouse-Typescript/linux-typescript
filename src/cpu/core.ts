@@ -50,7 +50,7 @@ const n64 = i64.const;
 const zero = n32(0);
 
 /** Names of the functions that compiled regions import from the core module. */
-export const LIBRARY = ['mulAdd', 'div', 'sqrt', 'convert', 'toInt', 'fromInt', 'compare', 'minMax', 'fma64', 'fma32', 'classify', 'csr', 'loadSlow', 'storeSlow', 'atomicSlow', 'proceed'] as const;
+export const LIBRARY = ['mulAdd', 'div', 'sqrt', 'convert', 'toInt', 'fromInt', 'compare', 'minMax', 'fma64', 'fma32', 'classify', 'csr', 'loadSlow', 'storeSlow', 'atomicSlow', 'enterRegion', 'proceed'] as const;
 
 /** Compiled regions: (pc, entry number, how much deeper calls may go) -> next pc. */
 export const REGION_PARAMS = [I64, I32, I32] as const;
@@ -406,6 +406,13 @@ export function buildCore(fusedMadd: boolean): Uint8Array<ArrayBuffer> {
    * (pc, stop, depth) -> pc. Runs until the program gets to `stop`, or to
    * anything that needs TypeScript, which makes the result odd.
    */
+  /**
+   * (pc, entry number, depth, table index) -> next pc. Regions call each other
+   * through this, because V8 before version 13 gives every instance that
+   * imports a table a copy of it, which takes longer than compiling a region.
+   */
+  const enterRegion = m.func([...REGION_PARAMS, I32], I64, (f) => f.ret(callIndirect(regionType, I64, f.param(3, I32), f.param(0, I64), f.param(1, I32), f.param(2, I32))));
+
   const proceed = m.func([I64, I64, I32], I64, (f) => {
     const pc = f.param(0, I64);
     const stop = f.param(1, I64);
@@ -463,7 +470,7 @@ export function buildCore(fusedMadd: boolean): Uint8Array<ArrayBuffer> {
   m.export('walk', walk);
   m.export('translate', translate);
   m.export('unchanged', unchanged);
-  const library: Record<(typeof LIBRARY)[number], Func> = { ...lib, loadSlow, storeSlow, atomicSlow, proceed };
+  const library: Record<(typeof LIBRARY)[number], Func> = { ...lib, loadSlow, storeSlow, atomicSlow, enterRegion, proceed };
   for (const name of LIBRARY) m.export(name, library[name]);
   return m.build();
 }
