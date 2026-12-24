@@ -5,7 +5,7 @@
  * in the `Context` they pass in, which says where registers live and what a
  * memory access looks like.
  */
-import { STATE_FFLAGS, STATE_FRM, STATE_RES_ADDR, STATE_RES_VALUE } from './layout.ts';
+import { STATE_FRM, STATE_RES_ADDR, STATE_RES_VALUE } from './layout.ts';
 import { type OpName, RM_AWAY, RM_DOWN, RM_NEAREST, RM_UP, RM_ZERO } from './ops.ts';
 import { mulHighU, NAN32, NAN64, type SoftFloat } from './softfloat.ts';
 import { call, f32, type F32x, f64, type F64x, type Fn, type Func, I64, i32, type I32x, i64, type I64x, ifElse, type Local, relaxedMadd32, relaxedMadd64, select } from './wasm.ts';
