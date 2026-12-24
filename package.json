@@ -16,7 +16,7 @@
   "scripts": {
     "build": "tsc -p tsconfig.build.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "test": "node --test \"test/**/*.test.ts\""
+    "test": "node --test --test-timeout 120000 \"test/**/*.test.ts\""
   },
   "devDependencies": { "@types/node": ">=22", "typescript": ">=5.9" }
 }

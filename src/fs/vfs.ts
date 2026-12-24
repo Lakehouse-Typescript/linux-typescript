@@ -254,6 +254,8 @@ export abstract class Inode {
 
   // ---- attributes
 
+  /** Somebody is about to look at the attributes. For filesystems whose files change by themselves. */
+  examine(): void {}
   /** Store changed attributes. The default keeps them in memory. */
   setAttributes(change: AttrChange): void {
     if (change.mode !== undefined) this.mode = (this.mode & S_IFMT) | (change.mode & 0o7777);
@@ -337,6 +339,10 @@ export abstract class Inode {
    * (page cache file, directory, FIFO, device).
    */
   open(task: TaskContext, path: Path, flags: number): Maybe<OpenFile> | null {
+    return null;
+  }
+  /** The open file for a regular file with a page cache, for filesystems that do more than usual with it. */
+  openContent(path: Path, flags: number): OpenFile | null {
     return null;
   }
   /** Overrides the permission bits: return true or false to decide, null for the usual check. */

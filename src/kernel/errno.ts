@@ -317,3 +317,10 @@ const names: Record<number, string> = {
 export function errnoName(errno: number): string {
   return names[errno] ?? `errno ${errno}`;
 }
+
+let numbers: Map<string, number> | null = null;
+/** The number for a name like "ENOENT", or 0. */
+export function errnoNumber(name: string): number {
+  numbers ??= new Map(Object.entries(names).map(([n, text]) => [text, Number(n)]));
+  return numbers.get(name) ?? 0;
+}

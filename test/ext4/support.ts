@@ -164,7 +164,7 @@ export function mount(disk: BlockDevice, o: MountOptions = {}): Ext4Super {
   const kernel = o.kernel ?? new FakeKernel(64);
   const type = ext4FileSystem(kernel, o.type ?? 'ext4');
   const fs = type.mount({
-    task: new FakeTask(kernel), source: '/dev/test', readOnly: o.readOnly ?? false, options: o.options ?? '', blockDevice: () => disk,
+    task: new FakeTask(kernel), source: '/dev/test', readOnly: o.readOnly ?? false, options: o.options ?? '', settings: null, blockDevice: () => disk,
   }) as Ext4Super;
   fs.root.pin();
   watchJournal(fs);

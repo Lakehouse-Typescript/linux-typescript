@@ -89,6 +89,7 @@ function statx(t: Task, dirfd: number, addr: number, flags: number, mask: number
   if (mask & 0x80000000 || (flags & 0x6000) === 0x6000) fail(EINVAL);
   checkFlags(flags, AT_SYMLINK_NOFOLLOW | AT_NO_AUTOMOUNT | AT_EMPTY_PATH | 0x6000);
   const { inode, place } = inodeAt(t, dirfd, addr, flags);
+  inode.examine();
   const { userns } = t.cred;
   const owner = place ? place.mount.ownerOf(inode) : inode;
   const { sb } = inode;
@@ -343,11 +344,13 @@ export const pathCalls: Table = {
   newfstatat: (t, dirfd, path, out, flags) => {
     checkFlags(flags, AT_SYMLINK_NOFOLLOW | AT_NO_AUTOMOUNT | AT_EMPTY_PATH);
     const { inode, place } = inodeAt(t, dirfd | 0, path, flags);
+    inode.examine();
     t.mem.write(out, statBytes(t, inode, place ? place.mount.ownerOf(inode) : inode));
     return 0;
   },
   fstat: (t, fd, out) => {
     const f = t.files.get(fd | 0, true);
+    f.inode.examine();
     t.mem.write(out, statBytes(t, f.inode, ownerOfFile(f)));
     return 0;
   },

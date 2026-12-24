@@ -49,6 +49,9 @@ This table names the document behind each part.
 | Device files, loop devices | null(4), random(4), loop(4), tty(4), kmsg in the kernel's ABI documents |
 | Limits, machine information | getrlimit(2), sysinfo(2), syslog(2), reboot(2), uname(2), the kernel document on riscv hwprobe |
 | Archives | POSIX.1-2017 pax interchange format, the GNU tar manual |
+| Container images | OCI image, distribution and image layout specifications, the token authentication document of the distribution project, the image format that `docker save` documents |
+| Sparse disks | an own format, described in `src/fs/sparse-disk.ts` |
+| Shared directories | lstat(2), openat(2), statfs(2), the volumes chapter of the Docker manual, trials with a real host |
 | The proc filesystem | proc(5), user_namespaces(7) on id maps, the kernel documents on proc and the sysctl directories; layouts compared with the output of a real 6.18 system |
 | System V IPC, POSIX message queues | sysvipc(7), shmget(2), shmop(2), shmctl(2), semget(2), semop(2), semctl(2), msgget(2), msgop(2), msgctl(2), mq_overview(7), mq_open(3), mq_notify(3), getrlimit(2); id numbers and error order observed on a real 6.18 system |
 | Asynchronous I/O contexts | io_setup(2), io_submit(2), io_getevents(2), io_cancel(2), io_destroy(2) |

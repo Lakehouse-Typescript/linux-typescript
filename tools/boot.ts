@@ -18,7 +18,7 @@ while (args[0]?.startsWith('-')) {
 }
 const image = args.shift()!;
 const kernel = createKernel({
-  host: nodeHost((line) => process.stderr.write(`[kernel] ${line}\n`)),
+  host: nodeHost((line) => process.stderr.write(`[kernel] ${line}\n`), true),
   interpretOnly, logLevel, memoryMB,
   console: { output: (b) => void process.stdout.write(b.slice()), size: { rows: process.stdout.rows ?? 24, cols: process.stdout.columns ?? 80, xpixel: 0, ypixel: 0 } },
 });

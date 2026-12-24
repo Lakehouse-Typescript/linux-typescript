@@ -349,7 +349,7 @@ export class FileOps {
           if (wantsWrite) inode.willChange(flags & O_TRUNC ? 0 : Infinity);
           if (flags & O_TRUNC && inode.size > 0) this.setSize(t, inode, 0, path.mount.ownerOf(inode));
           else if (flags & O_TRUNC) this.touchTimes(inode, true);
-          return new RegularFile(inode, path, keep);
+          return inode.openContent(path, keep) ?? new RegularFile(inode, path, keep);
         };
         if (!leases) return finish();
         return (function* () {

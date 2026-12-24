@@ -70,7 +70,7 @@ function runOne(name: string): Promise<{ code: number; output: string }> {
   const decoder = new TextDecoder('latin1');
   let output = '';
   const kernel = createKernel({
-    host: nodeHost((line) => void (output += `[kernel] ${line}\n`)),
+    host: nodeHost((line) => void (output += `[kernel] ${line}\n`), true),
     logLevel: verbose ? 7 : 4, memoryMB: 1024,
     console: {
       output: (b) => {
