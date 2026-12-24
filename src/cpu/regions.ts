@@ -105,6 +105,11 @@ export class Regions {
       return;
     }
     const phys = this.keyOf(pc, 0);
+    if (phys < 0) {
+      // The page went away since the jump was remembered. The interpreter asks for it again.
+      this.forgetJump(pc);
+      return;
+    }
     const second = this.pending.has(phys);
     this.pending.set(phys, pc);
     // Other processes may have added addresses that mean something else here.

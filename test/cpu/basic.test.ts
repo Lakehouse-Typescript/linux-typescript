@@ -517,3 +517,21 @@ both('more code than there is room for', (options) => {
   const swapped = (page: number): number => (page === 3 ? 510 : page === 510 ? 3 : page);
   assert.equal(run(), expected(swapped));
 });
+
+test('code that gets hot while its page is away comes back', () => {
+  const m = start({}, [asm.ecall()]);
+  const run = (): number => {
+    m.pc = CODE;
+    return m.cpu.run(100);
+  };
+  // As often as it takes to be compiled, less one.
+  for (let i = 0; i < 8000; i++) assert.equal(run(), EXIT_ECALL);
+  const frame = Math.floor(m.phys(CODE) / 4096);
+  m.unmap(CODE);
+  m.onFault = (va) => {
+    m.map(va, R | X, frame);
+    return true;
+  };
+  assert.equal(run(), EXIT_ECALL);
+  assert.deepEqual(m.faults, [{ va: CODE, access: ACCESS_EXEC }]);
+});
