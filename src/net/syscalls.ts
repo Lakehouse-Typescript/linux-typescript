@@ -1,12 +1,13 @@
 /** The socket system calls, with the structure layouts of 64-bit Linux. */
 import type { TaskContext } from '../kernel/context.ts';
-import { EINVAL, EMSGSIZE, ENOTSOCK, Errno, fail } from '../kernel/errno.ts';
+import { EAGAIN, EINVAL, EMSGSIZE, ENOBUFS, ENOTSOCK, Errno, fail } from '../kernel/errno.ts';
 import { UserBuf } from '../kernel/iobuf.ts';
 import type { IoVec } from '../kernel/iobuf.ts';
 import type { SyscallTable } from '../kernel/syscall.ts';
 import type { Blocking, Maybe } from '../kernel/wait.ts';
 import { isBlocking, settle } from '../kernel/wait.ts';
 import { O_NONBLOCK } from '../fs/vfs.ts';
+import { PageNeeded } from '../mm/watch.ts';
 import { writeControls } from './cmsg.ts';
 import {
   MSG_CMSG_CLOEXEC, MSG_DONTWAIT, MSG_ERRQUEUE, MSG_WAITFORONE, SO_ATTACH_FILTER, SOCK_CLOEXEC, SOCK_NONBLOCK, SOL_SOCKET,
@@ -103,7 +104,7 @@ function sendMessage(task: TaskContext, s: Socket, at: number, flags: number): M
   const m = new Message(new UserBuf(task.mem, h.vecs), flags, s.nonBlocking);
   if (h.name !== 0 && h.nameLength > 0) m.name = readName(task, h.name, Math.min(h.nameLength, MAX_NAME));
   if (h.controlLength > 0) {
-    if (h.controlLength > s.ns.sysctl.optmem_max) fail(105);
+    if (h.controlLength > s.ns.sysctl.optmem_max) fail(ENOBUFS);
     m.control = task.mem.read(h.control, h.controlLength);
   }
   return s.send(task, m);
@@ -152,16 +153,20 @@ function* sendMany(task: TaskContext, s: Socket, at: number, count: number, flag
       n = yield* settle(sendMessage(task, s, at + done * MMSGHDR, flags));
       if (n >= 0) task.mem.writeU32(at + done * MMSGHDR + MSGHDR, n);
     } catch (e) {
-      n = e instanceof Errno ? -e.errno : raise(e);
+      n = failure(e, done);
     }
     if (n < 0) return done > 0 ? done : n;
     done++;
   }
   return done;
 }
-const raise = (e: unknown): never => {
+/** The error of one message out of many, of which `done` went well. */
+function failure(e: unknown, done: number): number {
+  if (e instanceof Errno) return -e.errno;
+  // The call would start again and forget what it did. Better leave the rest to the next call.
+  if (e instanceof PageNeeded && done > 0) return -EAGAIN;
   throw e;
-};
+}
 
 function* receiveMany(task: TaskContext, s: Socket, at: number, count: number, flags: number, timeout: number): Blocking<number> {
   const { mem, kernel } = task;
@@ -181,12 +186,12 @@ function* receiveMany(task: TaskContext, s: Socket, at: number, count: number, f
       n = yield* settle(receiveMessage(task, s, at + done * MMSGHDR, flags & ~MSG_WAITFORONE));
       if (n >= 0) mem.writeU32(at + done * MMSGHDR + MSGHDR, n);
     } catch (e) {
-      n = e instanceof Errno ? -e.errno : raise(e);
+      n = failure(e, done);
     }
     if (n < 0) {
       if (done === 0) return n;
       // Tell about the error next time.
-      if (n !== -11 && n > -500) s.pendingError = -n;
+      if (n !== -EAGAIN && n > -500) s.pendingError = -n;
       break;
     }
     done++;
@@ -204,9 +209,15 @@ function* receiveMany(task: TaskContext, s: Socket, at: number, count: number, f
 
 // ---- calls
 
+/** A page that user space has to fill in first makes the whole call start again. Nothing may be lost then. */
+function expectLength(task: TaskContext, addr: number, lengthAt: number): void {
+  if (addr !== 0) task.mem.expect(lengthAt, 4);
+}
+
 function accept(task: TaskContext, fd: number, addr: number, lengthAt: number, flags: number): Maybe<number> {
   if (flags & ~(SOCK_NONBLOCK | SOCK_CLOEXEC)) fail(EINVAL);
   const s = socketAt(task, fd);
+  expectLength(task, addr, lengthAt);
   const result = s.accept(task, s.nonBlocking);
   if (isBlocking(result)) return guard(s, acceptLater(task, result, addr, lengthAt, flags));
   return typeof result === 'number' ? result : adopt(task, result, addr, lengthAt, flags);
@@ -288,6 +299,7 @@ export const socketSyscalls: SyscallTable = {
     const s = socketAt(task, fd);
     const m = new Message(UserBuf.of(task.mem, buf, Math.min(length < 0 ? MAX_TRANSFER : length, MAX_TRANSFER)), flags | 0, s.nonBlocking);
     m.wantsName = addr !== 0;
+    expectLength(task, addr, addrLength);
     const result = s.receive(task, m);
     if (isBlocking(result)) return guard(s, receiveFromLater(task, m, addr, addrLength, result));
     return receiveFrom(task, m, addr, addrLength, result);
