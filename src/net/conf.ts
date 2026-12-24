@@ -137,6 +137,11 @@ export class NetSettings {
   icmp_ratelimit = 1000;
   icmp_ratemask = 6168;
   igmp_max_memberships = 20;
+  igmp_max_msf = 10;
+  igmp_qrv = 2;
+  igmp_link_local_mcast_reports = 1;
+  mld_max_msf = 64;
+  mld_qrv = 2;
   mtu_expires = 600;
   min_pmtu = 552;
   fwmark_reflect = 0;

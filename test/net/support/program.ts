@@ -186,8 +186,10 @@ export class Program {
       controls: splitControls(mem.read(control, mem.readU64(h + 40))),
     };
   }
-  getsockopt(fd: number, level: number, name: number, size = 4): Uint8Array | string {
+  /** Some options want to know something first, which is `ask`. */
+  getsockopt(fd: number, level: number, name: number, size = 4, ask?: Uint8Array): Uint8Array | string {
     const at = this.room(size);
+    if (ask) this.task.mem.write(at, ask);
     const length = this.place(new StructWriter(4).u32(size).bytes);
     const r = this.call('getsockopt', fd, level, name, at, length);
     return r < 0 ? String(nameOf(r)) : this.task.mem.read(at, this.task.mem.readU32(length));

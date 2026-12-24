@@ -1,5 +1,5 @@
 /** ARP, RFC 826. */
-import { BROADCAST4, isLoopback4, isMulticast4, readIp4, writeIp } from './addr.ts';
+import { isLoopback4, isMulticast4, readIp4, writeIp } from './addr.ts';
 import type { Ip4 } from './addr.ts';
 import { get16, put16 } from './checksum.ts';
 import { ETH_P_ARP, PACKET_HOST } from './constants.ts';
@@ -75,17 +75,18 @@ export class Arp {
     const mac = b.slice(at + 8, at + 14);
     const src = readIp4(b, at + 14);
     const target = readIp4(b, at + 24);
-    if (isLoopback4(target) || isMulticast4(target)) return;
-    const { neighbours } = this.ns.ip4;
+    const { ip4, routes } = this.ns;
+    const { neighbours } = ip4;
+    if ((isLoopback4(target) && !ip4.localnet(dev)) || isMulticast4(target)) return;
     if (src === 0) {
       // A probe for a duplicate, RFC 5227.
       if (operation === REQUEST && this.answersFor(target, src, dev)) this.send(dev, REPLY, target, src, mac, mac);
       return;
     }
-    if (operation === REQUEST && src !== BROADCAST4) {
-      const proxied = !this.ns.routes.isLocal(target) && this.proxies(target, dev);
+    if (operation === REQUEST && ip4.credible(src, dev) && ip4.plausible(src, target, 0, dev)) {
+      const proxied = !routes.isLocal(target) && this.proxies(target, dev);
       if (this.answersFor(target, src, dev) || proxied) {
-        neighbours.get(dev, src).learn(mac, NUD_STALE);
+        if (!routes.isBroadcast(src)) neighbours.get(dev, src).learn(mac, NUD_STALE);
         this.send(dev, REPLY, target, src, mac, mac);
         return;
       }

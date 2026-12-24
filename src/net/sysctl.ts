@@ -26,7 +26,7 @@ const WITHOUT_EFFECT: Record<string, string> = {
   'core/tstamp_allow_data': '1', 'core/txrehash': '1',
   'ipv4/fib_multipath_hash_fields': '7', 'ipv4/fib_multipath_use_neigh': '0', 'ipv4/fib_notify_on_flag_change': '0', 'ipv4/icmp_echo_enable_probe': '0',
   'ipv4/icmp_errors_use_inbound_ifaddr': '0', 'ipv4/icmp_ignore_bogus_error_responses': '1', 'ipv4/icmp_msgs_burst': '50', 'ipv4/icmp_msgs_per_sec': '1000',
-  'ipv4/igmp_link_local_mcast_reports': '1', 'ipv4/igmp_max_msf': '10', 'ipv4/igmp_qrv': '2', 'ipv4/inet_peer_maxttl': '600', 'ipv4/inet_peer_minttl': '120',
+  'ipv4/inet_peer_maxttl': '600', 'ipv4/inet_peer_minttl': '120',
   'ipv4/inet_peer_threshold': '65664', 'ipv4/ip_autobind_reuse': '0', 'ipv4/ip_dynaddr': '0', 'ipv4/ip_early_demux': '1', 'ipv4/ip_forward_update_priority': '1',
   'ipv4/ip_forward_use_pmtu': '0', 'ipv4/ipfrag_low_thresh': '3145728', 'ipv4/ipfrag_max_dist': '64', 'ipv4/nexthop_compat_mode': '1', 'ipv4/raw_l3mdev_accept': '1',
   'ipv4/route/gc_thresh': '-1', 'ipv4/route/max_size': '2147483647', 'ipv4/route/min_adv_mss': '256',
@@ -43,7 +43,7 @@ const WITHOUT_EFFECT: Record<string, string> = {
   'ipv6/anycast_src_echo_reply': '0', 'ipv6/auto_flowlabels': '1', 'ipv6/flowlabel_consistency': '1', 'ipv6/flowlabel_reflect': '0', 'ipv6/flowlabel_state_ranges': '0',
   'ipv6/fwmark_reflect': '0', 'ipv6/idgen_delay': '1', 'ipv6/idgen_retries': '3', 'ipv6/ip6frag_high_thresh': '4194304', 'ipv6/ip6frag_low_thresh': '3145728',
   'ipv6/ip_nonlocal_bind': '0', 'ipv6/max_dst_opts_length': '2147483647', 'ipv6/max_dst_opts_number': '8', 'ipv6/max_hbh_length': '2147483647',
-  'ipv6/max_hbh_opts_number': '8', 'ipv6/mld_max_msf': '64', 'ipv6/mld_qrv': '2', 'ipv6/route/gc_elasticity': '9', 'ipv6/route/gc_interval': '30',
+  'ipv6/max_hbh_opts_number': '8', 'ipv6/route/gc_elasticity': '9', 'ipv6/route/gc_interval': '30',
   'ipv6/route/gc_min_interval': '0', 'ipv6/route/gc_thresh': '1024', 'ipv6/route/gc_timeout': '60', 'ipv6/route/max_size': '2147483647',
   'ipv6/route/min_adv_mss': '1220', 'ipv6/route/mtu_expires': '600', 'ipv6/xfrm6_gc_thresh': '32768',
   'netfilter/nf_conntrack_events': '2', 'netfilter/nf_conntrack_expect_max': '4096', 'netfilter/nf_conntrack_helper': '0',
@@ -56,13 +56,15 @@ type Scalars<T> = { [K in keyof T]: T[K] extends number ? K : never }[keyof T] &
 const CORE: Scalars<NetSettings>[] = ['somaxconn', 'rmem_default', 'rmem_max', 'wmem_default', 'wmem_max', 'optmem_max'];
 const IPV4: Scalars<NetSettings>[] = [
   'ip_default_ttl', 'ip_nonlocal_bind', 'ip_no_pmtu_disc', 'ip_unprivileged_port_start', 'ipfrag_time', 'ipfrag_high_thresh', 'icmp_echo_ignore_all',
-  'icmp_echo_ignore_broadcasts', 'icmp_ratelimit', 'icmp_ratemask', 'igmp_max_memberships', 'fwmark_reflect', 'fib_multipath_hash_policy', 'tcp_window_scaling',
+  'icmp_echo_ignore_broadcasts', 'icmp_ratelimit', 'icmp_ratemask', 'igmp_max_memberships', 'igmp_max_msf', 'igmp_qrv',
+  'igmp_link_local_mcast_reports', 'fwmark_reflect', 'fib_multipath_hash_policy', 'tcp_window_scaling',
   'tcp_timestamps', 'tcp_sack', 'tcp_dsack', 'tcp_comp_sack_delay_ns', 'tcp_comp_sack_nr', 'tcp_ecn', 'tcp_ecn_fallback', 'tcp_fastopen', 'tcp_fin_timeout', 'tcp_keepalive_time', 'tcp_keepalive_intvl', 'tcp_keepalive_probes',
   'tcp_syn_retries', 'tcp_syn_linear_timeouts', 'tcp_synack_retries', 'tcp_retries1', 'tcp_retries2', 'tcp_orphan_retries', 'tcp_max_syn_backlog',
   'tcp_max_tw_buckets', 'tcp_tw_reuse', 'tcp_tw_reuse_delay', 'tcp_abort_on_overflow', 'tcp_syncookies', 'tcp_stdurg', 'tcp_rfc1337', 'tcp_moderate_rcvbuf',
   'tcp_slow_start_after_idle', 'tcp_notsent_lowat', 'tcp_autocorking', 'tcp_recovery', 'tcp_early_retrans', 'tcp_reordering', 'tcp_min_snd_mss', 'tcp_base_mss',
   'tcp_rto_min_us', 'tcp_rto_max_ms', 'udp_rmem_min', 'udp_wmem_min',
 ];
+const IPV6: Scalars<NetSettings>[] = ['mld_max_msf', 'mld_qrv'];
 const NETFILTER: Scalars<NetSettings>[] = [
   'nf_conntrack_max', 'nf_conntrack_generic_timeout', 'nf_conntrack_icmp_timeout', 'nf_conntrack_icmpv6_timeout', 'nf_conntrack_udp_timeout',
   'nf_conntrack_udp_timeout_stream', 'nf_conntrack_tcp_timeout_syn_sent', 'nf_conntrack_tcp_timeout_syn_recv', 'nf_conntrack_tcp_timeout_established',
@@ -71,6 +73,7 @@ const NETFILTER: Scalars<NetSettings>[] = [
   'nf_conntrack_tcp_be_liberal', 'nf_conntrack_acct', 'nf_conntrack_timestamp', 'nf_conntrack_checksum', 'nf_conntrack_tcp_max_retrans',
 ];
 const RANGES: Record<string, [number, number]> = {
+  igmp_qrv: [1, 2147483647], mld_qrv: [1, 2147483647], igmp_link_local_mcast_reports: [0, 255],
   somaxconn: [0, 65535], ip_default_ttl: [1, 255], ip_unprivileged_port_start: [0, 65535], tcp_syn_retries: [1, 127], tcp_retries1: [0, 255], tcp_retries2: [8, 255],
   tcp_tw_reuse: [0, 2], tcp_comp_sack_nr: [0, 255], tcp_ecn_fallback: [0, 1], tcp_min_snd_mss: [48, 65535], tcp_early_retrans: [0, 4], tcp_window_scaling: [0, 255], tcp_timestamps: [0, 255], tcp_sack: [0, 255],
   tcp_keepalive_probes: [0, 255], tcp_notsent_lowat: [0, 4294967295], rmem_max: [2304, 2147483647], wmem_max: [4608, 2147483647], rmem_default: [2304, 2147483647],
@@ -139,6 +142,7 @@ export function netSysctls(ns: NetNamespace): NetSysctl[] {
 
   for (const k of CORE) out.push(scalar(`net/core/${k}`, s, k));
   for (const k of IPV4) out.push(scalar(`net/ipv4/${k}`, s, k));
+  for (const k of IPV6) out.push(scalar(`net/ipv6/${k}`, s, k));
   if (ns === ns.stack.first) out.push(scalar('net/netfilter/nf_log_all_netns', s, 'nf_log_all_netns'));
   for (const k of NETFILTER) out.push(scalar(`net/netfilter/${k}`, s, k));
   out.push(

@@ -1,0 +1,127 @@
+# devices of sockets
+-- listener any sender any
+  10.0.0.3 1 from 10.0.0.2 through va, local 10.0.0.3, to 10.0.0.3 - connected
+  10.1.0.1 1 from 10.1.0.1 through vb, local 10.1.0.1, to 10.1.0.1 - connected
+  127.0.0.1 1 from 127.0.0.1 through lo, local 127.0.0.1, to 127.0.0.1 - connected
+-- listener any sender va
+  10.0.0.3 1 from 10.0.0.2 through va, local 10.0.0.3, to 10.0.0.3 - connected
+  10.1.0.1 1 nothing - waits
+  127.0.0.1 1 nothing - waits
+-- listener any sender vb
+  10.0.0.3 1 nothing - waits
+  10.1.0.1 1 from 10.1.0.1 through vb, local 10.1.0.1, to 10.1.0.1 - connected
+  127.0.0.1 1 nothing - waits
+-- listener any sender lo
+  10.0.0.3 1 from 10.7.0.1 through lo, local 10.0.0.3, to 10.0.0.3 - waits
+  10.1.0.1 1 from 10.7.0.1 through lo, local 10.1.0.1, to 10.1.0.1 - waits
+  127.0.0.1 1 from 127.0.0.1 through lo, local 127.0.0.1, to 127.0.0.1 - connected
+-- listener va sender any
+  10.0.0.3 1 from 10.0.0.2 through va, local 10.0.0.3, to 10.0.0.3 - connected
+  10.1.0.1 1 nothing - refused
+  127.0.0.1 1 nothing - refused
+-- listener va sender va
+  10.0.0.3 1 from 10.0.0.2 through va, local 10.0.0.3, to 10.0.0.3 - connected
+  10.1.0.1 1 nothing - waits
+  127.0.0.1 1 nothing - waits
+-- listener va sender vb
+  10.0.0.3 1 nothing - waits
+  10.1.0.1 1 nothing - refused
+  127.0.0.1 1 nothing - waits
+-- listener va sender lo
+  10.0.0.3 1 nothing - waits
+  10.1.0.1 1 nothing - waits
+  127.0.0.1 1 nothing - refused
+-- listener lo sender any
+  10.0.0.3 1 nothing - refused
+  10.1.0.1 1 nothing - refused
+  127.0.0.1 1 from 127.0.0.1 through lo, local 127.0.0.1, to 127.0.0.1 - connected
+-- listener lo sender va
+  10.0.0.3 1 nothing - refused
+  10.1.0.1 1 nothing - waits
+  127.0.0.1 1 nothing - waits
+-- listener lo sender vb
+  10.0.0.3 1 nothing - waits
+  10.1.0.1 1 nothing - refused
+  127.0.0.1 1 nothing - waits
+-- listener lo sender lo
+  10.0.0.3 1 from 10.7.0.1 through lo, local 10.0.0.3, to 10.0.0.3 - connected
+  10.1.0.1 1 from 10.7.0.1 through lo, local 10.1.0.1, to 10.1.0.1 - connected
+  127.0.0.1 1 from 127.0.0.1 through lo, local 127.0.0.1, to 127.0.0.1 - connected
+# routes that lead here
+10.9.0.1 1 from 10.7.0.1 through lo, local 10.9.0.1, to 10.9.0.1
+10.8.0.1 1 from 10.8.0.1 through lo, local 10.8.0.1, to 10.8.0.1
+10.8.1.1 1 from 10.8.1.1 through va, local 10.8.1.1, to 10.8.1.1
+10.8.2.1 1 from 10.8.2.1 through lo, local 10.8.2.1, to 10.8.2.1
+127.255.255.255 1 from 127.0.0.1 through lo, local 127.0.0.1, to 127.255.255.255
+10.0.0.255 1 from 10.0.0.2 through va, local 10.0.0.2, to 10.0.0.255
+# packets that only look like ours
+10.0.0.2 10.0.0.2 nothing
+127.0.0.1 127.0.0.1 nothing
+10.1.0.1 10.0.0.2 nothing
+10.0.0.9 10.0.0.2 from 10.0.0.9 through lo, local 10.0.0.2, to 10.0.0.2
+10.0.0.9 10.9.0.1 nothing
+# leaving with an address of the loopback device
+10.0.0.9 forbidden EINVAL EINVAL
+10.0.0.9 allowed 1 None
+10.0.0.2 forbidden 1 None
+10.0.0.2 allowed 1 None
+10.0.0.255 forbidden EINVAL EINVAL
+10.0.0.255 allowed 1 None
+224.0.0.1 forbidden 1 None
+224.0.0.1 allowed 1 None
+# answers to an echo
+10.0.0.3 12 10.0.0.3 to 10.0.0.2 through lo
+10.9.0.1 12 none
+10.8.0.1 12 10.8.0.1 to 10.8.0.1 through lo
+10.8.2.1 12 none
+224.0.0.1 12 10.0.0.2 to 10.0.0.2 through lo
+127.255.255.255 12 127.0.0.1 to 127.0.0.1 through lo
+10.0.0.9 to 10.0.0.3 on va - 10.0.0.3 to 10.0.0.9 through va
+10.0.0.9 to 224.0.0.1 on va - 10.0.0.2 to 10.0.0.9 through va
+10.0.0.9 to 10.0.0.255 on va - 10.0.0.2 to 10.0.0.9 through va
+10.0.0.9 to 255.255.255.255 on va - 10.0.0.2 to 10.0.0.9 through va
+10.1.0.9 to 10.0.0.3 on va - 10.0.0.3 to 10.1.0.9 through vb
+10.1.0.9 to 224.0.0.1 on va - 10.1.0.1 to 10.1.0.9 through vb
+10.1.0.9 to 10.0.0.255 on va - 10.1.0.1 to 10.1.0.9 through vb
+10.1.0.9 to 255.255.255.255 on va - 10.1.0.1 to 10.1.0.9 through vb
+10.2.0.9 to 10.0.0.3 on va - 10.0.0.3 to 10.2.0.9 through da
+10.2.0.9 to 224.0.0.1 on va - 10.2.0.1 to 10.2.0.9 through da
+10.2.0.9 to 10.0.0.255 on va - 10.2.0.1 to 10.2.0.9 through da
+10.2.0.9 to 255.255.255.255 on va - 10.2.0.1 to 10.2.0.9 through da
+10.0.0.9 to 10.0.0.3 on vb - 10.0.0.3 to 10.0.0.9 through va
+10.0.0.9 to 224.0.0.1 on vb - 10.0.0.2 to 10.0.0.9 through va
+10.0.0.9 to 10.0.0.255 on vb - 10.0.0.2 to 10.0.0.9 through va
+10.0.0.9 to 255.255.255.255 on vb - 10.0.0.2 to 10.0.0.9 through va
+10.1.0.9 to 10.0.0.3 on vb - 10.0.0.3 to 10.1.0.9 through vb
+10.1.0.9 to 224.0.0.1 on vb - 10.1.0.1 to 10.1.0.9 through vb
+10.1.0.9 to 10.0.0.255 on vb - 10.1.0.1 to 10.1.0.9 through vb
+10.1.0.9 to 255.255.255.255 on vb - 10.1.0.1 to 10.1.0.9 through vb
+10.2.0.9 to 10.0.0.3 on vb - 10.0.0.3 to 10.2.0.9 through da
+10.2.0.9 to 224.0.0.1 on vb - 10.2.0.1 to 10.2.0.9 through da
+10.2.0.9 to 10.0.0.255 on vb - 10.2.0.1 to 10.2.0.9 through da
+10.2.0.9 to 255.255.255.255 on vb - 10.2.0.1 to 10.2.0.9 through da
+# who gets an answer from ARP
+-- nothing
+  10.0.0.8 asks for 10.0.0.2 - gets an answer and is remembered
+  10.2.0.8 asks for 10.0.0.2 - gets an answer and is remembered
+  0.0.0.0 asks for 10.0.0.2 - gets an answer 
+  240.0.0.1 asks for 10.0.0.2 - gets an answer and is remembered
+-- accept_local
+  10.0.0.8 asks for 10.0.0.2 - gets an answer 
+  10.0.0.2 asks for 10.0.0.2 - gets an answer and is remembered
+  10.1.0.1 asks for 10.0.0.2 - gets an answer 
+  10.2.0.8 asks for 10.0.0.2 - gets an answer 
+  0.0.0.0 asks for 10.0.0.2 - gets an answer 
+  240.0.0.1 asks for 10.0.0.2 - gets an answer 
+-- rp_filter
+  10.0.0.8 asks for 10.0.0.2 - gets an answer 
+  0.0.0.0 asks for 10.0.0.2 - gets an answer 
+-- route_localnet
+  10.0.0.8 asks for 10.0.0.2 - gets an answer 
+  10.0.0.8 asks for 127.0.0.1 - gets an answer 
+  10.2.0.8 asks for 10.0.0.2 - gets an answer 
+  10.2.0.8 asks for 127.0.0.1 - gets an answer 
+  0.0.0.0 asks for 10.0.0.2 - gets an answer 
+  0.0.0.0 asks for 127.0.0.1 - gets an answer 
+  240.0.0.1 asks for 10.0.0.2 - gets an answer 
+  240.0.0.1 asks for 127.0.0.1 - gets an answer 

@@ -11,7 +11,7 @@ import { get16 } from './checksum.ts';
 import { addTimestamp, control, control32, parseControl } from './cmsg.ts';
 import * as C from './constants.ts';
 import type { NetDevice } from './device.ts';
-import { RTN_LOCAL } from './fib.ts';
+import { RT_SCOPE_HOST, RT_SCOPE_UNIVERSE, RTN_BROADCAST, RTN_LOCAL, RTN_MULTICAST } from './fib.ts';
 import type { IcmpNotice } from './icmp.ts';
 import { getIp6Option, getIpOption, setIp6Option, setIpOption } from './ipopt.ts';
 import type { NetNamespace } from './namespace.ts';
@@ -346,7 +346,8 @@ export abstract class InetSocket extends Socket {
     if (v4 && this.recvPktinfo) {
       const w = new StructWriter(12).u32(ifindex);
       // The address we would answer from, which differs from the destination for broadcasts.
-      const own = this.ns.routes.isLocal(p.dst) ? p.dst : (p.dev && this.ns.routes.sourceFor(p.dev, p.src as number, 0)) || 0;
+      const type = this.ns.routes.addressType(p.dst);
+      const own = type !== RTN_BROADCAST && type !== RTN_MULTICAST ? p.dst : (p.dev && this.ns.routes.sourceFor(p.dev, p.src as number, p.dev === this.ns.lo ? RT_SCOPE_HOST : RT_SCOPE_UNIVERSE)) || 0;
       writeIp(w.bytes, 4, own);
       writeIp(w.bytes, 8, p.dst);
       m.controls.push(control(C.SOL_IP, C.IP_PKTINFO, w.bytes));
@@ -368,7 +369,7 @@ export abstract class InetSocket extends Socket {
     if (this.recvOriginal && !v4) m.controls.push(control(C.SOL_IPV6, C.IPV6_RECVORIGDSTADDR, inetAddress(C.AF_INET6, { ip: p.dst, port: this.destinationPort(p), scope: 0 })));
   }
   protected destinationPort(p: Packet): number {
-    return this.protocol === C.IPPROTO_UDP || this.protocol === C.IPPROTO_TCP ? get16(p.buf, p.transport + 2) : 0;
+    return this.protocol === C.IPPROTO_UDP || this.protocol === C.IPPROTO_UDPLITE || this.protocol === C.IPPROTO_TCP ? get16(p.buf, p.transport + 2) : 0;
   }
 
   /** The extended error of recvmsg(MSG_ERRQUEUE). */
@@ -446,7 +447,7 @@ export abstract class InetSocket extends Socket {
   }
   protected override getLevelOption(task: TaskContext, level: number, name: number, length: number, input: OptionInput): OptionValue {
     if (level === C.SOL_IP) return getIpOption(task, this, name, length, input);
-    if (level === C.SOL_IPV6 && this.family === C.AF_INET6) return getIp6Option(task, this, name, length);
+    if (level === C.SOL_IPV6 && this.family === C.AF_INET6) return getIp6Option(task, this, name, length, input);
     return this.getProtocolOption(task, level, name, length);
   }
   protected setProtocolOption(task: TaskContext, level: number, name: number, value: OptionInput): void {

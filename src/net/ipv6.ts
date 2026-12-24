@@ -4,7 +4,7 @@ import { ANY6, isLinkLocal6, isMapped, isMulticast6, LOOPBACK6, needsScope, read
 import type { Ip6 } from './addr.ts';
 import { get16, put16, put32 } from './checksum.ts';
 import {
-  AF_INET6, ETH_P_IPV6, IFF_LOOPBACK, IPPROTO_DSTOPTS, IPPROTO_FRAGMENT, IPPROTO_HOPOPTS, IPPROTO_ICMPV6, IPPROTO_NONE, IPPROTO_ROUTING, IPPROTO_TCP, IPPROTO_UDP,
+  AF_INET6, ETH_P_IPV6, IPPROTO_DSTOPTS, IPPROTO_FRAGMENT, IPPROTO_HOPOPTS, IPPROTO_ICMPV6, IPPROTO_NONE, IPPROTO_ROUTING, IPPROTO_TCP, IPPROTO_UDP,
   IPPROTO_UDPLITE, PACKET_HOST, PACKET_OTHERHOST,
 } from './constants.ts';
 import { countMarks } from './mib.ts';
@@ -27,6 +27,7 @@ const ALL_NODES: Ip6 = `\xff\x02${'\0'.repeat(13)}\x01`;
 const ALL_NODES_HOST: Ip6 = `\xff\x01${'\0'.repeat(13)}\x01`;
 const ALL_ROUTERS: Ip6 = `\xff\x02${'\0'.repeat(13)}\x02`;
 export { ALL_NODES, ALL_ROUTERS };
+const inGroup = (dev: NetDevice, group: Ip6): boolean => dev.groups.has(group) || (group === ALL_ROUTERS && dev.conf6.forwarding !== 0);
 
 export class Ipv6 {
   readonly ns: NetNamespace;
@@ -87,7 +88,7 @@ export class Ipv6 {
     }
     countMarks(mib.ip6, p.tos, p.segmentSize > 0 ? Math.ceil(p.length / p.segmentSize) : 1);
     const src = p.src as Ip6;
-    const loop = (dev.flags & IFF_LOOPBACK) !== 0 || p.looped;
+    const loop = p.homeType !== 0 || p.looped;
     const dst = p.dst as Ip6;
     // Mapped addresses belong to sockets. A packet with one tries to get around some check for IPv4 (RFC 4942, 2.2).
     if (isMulticast6(src) || dst === ANY6 || isMapped(src) || isMapped(dst) || (!loop && (src === LOOPBACK6 || dst === LOOPBACK6))) {
@@ -98,6 +99,7 @@ export class Ipv6 {
       const q = filter.pass(HOOK_PRE, AF_INET6, p, dev, null);
       if (!q) return;
       p = q;
+      if (p.dst !== dst) p.home = null;
     }
     this.route(p, dev, loop);
   }
@@ -136,10 +138,10 @@ export class Ipv6 {
     if (isMulticast6(dst)) {
       mib.ip6.InMcastPkts++;
       mib.ip6.InMcastOctets += p.length;
-      if (dev.groups.has(dst) || dst === ALL_NODES || p.looped || (dst === ALL_ROUTERS && dev.conf6.forwarding)) this.deliver(p, dev, RTN_MULTICAST);
+      if (inGroup(dev, dst) || p.looped) this.deliver(p, dev, RTN_MULTICAST);
       return;
     }
-    const own = isLinkLocal6(dst) && !loop ? (dev.address6(dst) ? dev : null) : routes.localDevice(dst);
+    const own = p.home ?? (isLinkLocal6(dst) && !loop ? (dev.address6(dst) ? dev : null) : routes.localDevice(dst));
     if (own) return this.deliver(p, dev, RTN_LOCAL);
     if (loop || !(dev.conf6.forwarding || sysctl.all6.forwarding) || p.kind !== PACKET_HOST) {
       if (p.kind === PACKET_HOST && routes.makesLocal(p, dev)) return this.deliver(p, dev, RTN_LOCAL);
@@ -202,6 +204,7 @@ export class Ipv6 {
       p = q;
     }
     p.off = p.transport;
+    dev = p.dev = p.home ?? dev;
     const { raw } = this.ns;
     const taken = raw.active && raw.receive(p, dev);
     if (p.proto === IPPROTO_TCP) {
@@ -327,7 +330,7 @@ export class Ipv6 {
   private loopBack(p: Packet, path: Path): void {
     this.ns.mib.ip6.OutMcastPkts++;
     this.ns.mib.ip6.OutMcastOctets += p.length;
-    if (p.looped || path.dev === this.ns.lo || !path.dev.groups.has(path.dst)) return;
+    if (p.looped || path.dev === this.ns.lo || !inGroup(path.dev, path.dst as Ip6)) return;
     const c = p.copy();
     c.off = c.net;
     c.looped = true;
@@ -374,6 +377,8 @@ export class Ipv6 {
     const { mib } = this.ns;
     mib.ip6.OutOctets += p.length;
     mib.ip6.OutTransmits++;
+    p.homeType = path.dev === this.ns.lo ? path.type : 0;
+    p.home = p.homeType === RTN_LOCAL || p.homeType === RTN_UNICAST ? (path.localDev ?? path.dev) : null;
     if (path.mac) {
       path.dev.frame(p, ETH_P_IPV6, path.mac);
       path.dev.send(p);

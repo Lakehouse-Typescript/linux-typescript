@@ -321,3 +321,42 @@ test('datagrams without a checksum, or with a checksum for a part of them', () =
   assert.equal(p.recv(lite, 9, 0x40), 'EAGAIN');
   assert.equal(w.ns.mib.udplite6.InErrors, 1);
 });
+
+test('sources that a member of a group wants to hear', () => {
+  const w = new World();
+  const p = w.program();
+  const [JOIN, FILTER] = [42, 48];
+  const [EXCLUDE, INCLUDE] = [0, 1];
+  const address = (ip: string): Uint8Array => {
+    const b = new Uint8Array(128);
+    b[0] = 10;
+    writeIp(b, 8, parseIp(ip)!);
+    return b;
+  };
+  const filter = (mode: number, count: number, ...sources: string[]): Uint8Array => {
+    const b = new Uint8Array(144 + 128 * count);
+    b[0] = w.ns.lo.index;
+    b.set(address('ff0e::1111'), 8);
+    b[136] = mode;
+    b[140] = sources.length || count;
+    sources.forEach((ip, i) => b.set(address(ip), 144 + 128 * i));
+    return b;
+  };
+  const s = p.socket(10, 2);
+  const seen = (): string => {
+    const b = p.getsockopt(s, IPV6, FILTER, 400, filter(0, 2));
+    if (typeof b === 'string') return b;
+    const sources = [];
+    for (let at = 144; at < b.length; at += 128) sources.push(formatIp(readIp6(b, at + 8)));
+    return `${b[136]} ${b[140]} ${sources.join(' ')}`;
+  };
+  assert.equal(seen(), 'EADDRNOTAVAIL');
+  assert.equal(p.setsockopt(s, IPV6, JOIN, filter(0, 0).slice(0, 136)), 0);
+  assert.equal(seen(), '0 0 ');
+  assert.equal(p.setsockopt(s, IPV6, FILTER, filter(INCLUDE, 1, 'fd00::9')), 0);
+  assert.equal(seen(), '1 1 fd00::9');
+  assert.equal(p.setsockopt(s, IPV6, FILTER, filter(EXCLUDE, 3, 'fd00::7', 'fd00::8', 'fd00::9')), 0);
+  assert.equal(seen(), '0 3 fd00::7 fd00::8');
+  const many = Array.from({ length: 65 }, (_, i) => `fd00::${i + 1}`);
+  assert.equal(nameOf(p.setsockopt(s, IPV6, FILTER, filter(INCLUDE, 65, ...many))), 'ENOBUFS');
+});

@@ -81,9 +81,12 @@ export class Ipv4 {
     if (!this.parse(p, dev)) return;
     const { filter } = this.ns;
     if (filter !== null) {
+      const { dst } = p;
       const q = filter.pass(HOOK_PRE, AF_INET, p, dev, null);
       if (!q) return;
       p = q;
+      // Sent somewhere else now, so what the sender knew is of no use.
+      if (p.dst !== dst) p.home = null;
     }
     this.route(p, dev);
   }
@@ -130,7 +133,7 @@ export class Ipv4 {
   }
 
   private route(p: Packet, dev: NetDevice): void {
-    const { routes, mib, sysctl } = this.ns;
+    const { routes, mib } = this.ns;
     let found: Found | null = null;
     if (p.transport - p.net > 20) {
       found = this.arrivedWith(p, dev);
@@ -138,18 +141,15 @@ export class Ipv4 {
     }
     const dst = p.dst as Ip4;
     const src = p.src as Ip4;
-    const loop = (dev.flags & IFF_LOOPBACK) !== 0 || p.looped;
+    const loop = p.homeType !== 0 || p.looped;
     if (!loop) {
-      const { conf4 } = dev;
-      const localnet = conf4.route_localnet | sysctl.all4.route_localnet;
-      if ((isLoopback4(src) || isLoopback4(dst)) && !localnet) return;
-      if (isMulticast4(src) || src === BROADCAST4) return;
+      if (!this.credible(src, dev) || (isLoopback4(dst) && !this.localnet(dev))) return;
       // Who has no address yet can only talk to everybody.
-      if (src === 0 ? dst !== BROADCAST4 && !isMulticast4(dst) : !conf4.accept_local && routes.isLocal(src)) return;
+      if (src === 0 && dst !== BROADCAST4 && !isMulticast4(dst)) return;
     }
     if (dst === BROADCAST4) return this.deliverToAll(p, dev);
     if (isMulticast4(dst)) {
-      if (dev.groups.has(dst) || dst === 0xe0000001 || p.looped) {
+      if (dev.groups.has(dst) || p.looped) {
         mib.ipExt.InMcastPkts++;
         mib.ipExt.InMcastOctets += p.length;
         this.deliver(p, dev, RTN_MULTICAST);
@@ -157,14 +157,11 @@ export class Ipv4 {
       return;
     }
     if (dst === 0) return;
-    if (!loop) {
-      const strict = Math.max(dev.conf4.rp_filter, sysctl.all4.rp_filter);
-      if (strict > 0 && !this.plausible(p, dev, strict)) {
-        mib.tcpExt.IPReversePathFilter++;
-        return;
-      }
+    if (!loop && !this.plausible(src, dst, p.tos, dev)) {
+      mib.tcpExt.IPReversePathFilter++;
+      return;
     }
-    if (routes.isLocal(dst)) {
+    if (p.home !== null || routes.isLocal(dst)) {
       if (found?.source && !this.followSource(p, dev, found)) return;
       return this.deliver(p, dev, RTN_LOCAL);
     }
@@ -243,9 +240,20 @@ export class Ipv4 {
     }
   }
 
+  /** Whether addresses of 127.0.0.0/8 may be used on a link. */
+  localnet(dev: NetDevice): boolean {
+    return (dev.conf4.route_localnet | this.ns.sysctl.all4.route_localnet) !== 0;
+  }
+  /** Whether somebody on a link can have this address at all. */
+  credible(src: Ip4, dev: NetDevice): boolean {
+    if (isMulticast4(src) || src === BROADCAST4 || (isLoopback4(src) && !this.localnet(dev))) return false;
+    return (dev.conf4.accept_local | this.ns.sysctl.all4.accept_local) !== 0 || !this.ns.routes.isLocal(src);
+  }
   /** Reverse path filtering, RFC 3704: would we answer through the same interface? */
-  private plausible(p: Packet, dev: NetDevice, strict: number): boolean {
-    const back = this.ns.routes.lookup(query(p.src, { src: p.dst, tos: p.tos }));
+  plausible(src: Ip4, dst: Ip4, tos: number, dev: NetDevice): boolean {
+    const strict = Math.max(dev.conf4.rp_filter, this.ns.sysctl.all4.rp_filter);
+    if (strict === 0) return true;
+    const back = this.ns.routes.lookup(query(src, { src: dst, tos }));
     if (typeof back === 'number') return false;
     if (back.type !== RTN_UNICAST) return false;
     return strict === 2 || back.hops.some((h) => h.dev === dev);
@@ -315,7 +323,7 @@ export class Ipv4 {
       p = q;
     }
     p.off = p.transport;
-    this.dispatch(p, dev, type);
+    this.dispatch(p, (p.dev = p.home ?? dev), type);
   }
 
   private dispatch(p: Packet, dev: NetDevice, type: number): void {
@@ -471,6 +479,8 @@ export class Ipv4 {
     const { mib } = this.ns;
     mib.ipExt.OutOctets += p.length;
     mib.ip.OutTransmits++;
+    p.homeType = path.dev === this.ns.lo ? path.type : 0;
+    p.home = p.homeType === RTN_LOCAL || p.homeType === RTN_UNICAST ? (path.localDev ?? path.dev) : null;
     this.neighbours.output(p, path.dev, path.hop);
   }
 

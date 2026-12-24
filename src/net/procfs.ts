@@ -5,6 +5,7 @@ import * as C from './constants.ts';
 import { RTAX_ADVMSS, RTAX_RTT, RTAX_WINDOW, RT_TABLE_LOCAL, RT_TABLE_MAIN, RTN_LOCAL, RTN_PROHIBIT, RTN_UNREACHABLE } from './fib.ts';
 import type { Route, Table } from './fib.ts';
 import type { Groups } from './groups.ts';
+import { ALL_HOSTS } from './igmp.ts';
 import type { InetSocket } from './inet.ts';
 import type { NetNamespace } from './namespace.ts';
 import { NUD_NOARP, NUD_PERMANENT, NUD_VALID } from './neighbour.ts';
@@ -149,9 +150,11 @@ function igmpFile(ns: NetNamespace): string {
   let out = 'Idx\tDevice    : Count Querier\tGroup    Users Timer\tReporter\n';
   for (const d of ns.devices.values()) {
     if (!d.up) continue;
+    // The group of all hosts was the first, and the latest come first.
     const groups = [...d.groups].filter(([ip]) => typeof ip === 'number').reverse();
-    out += `${d.index}\t${left(d.name, 10)}: ${pad(groups.length + 1, 5)} ${pad(`V${ns.ip4.igmp.version(d)}`, 7)}\n`;
-    for (const [ip, users] of [...groups, [0xe0000001, 1] as const]) out += `\t\t\t\t${hexIp4(ip as Ip4)} ${pad(users, 5)} 0:00000000\t\t0\n`;
+    groups.sort(([a], [b]) => Number(a === ALL_HOSTS) - Number(b === ALL_HOSTS));
+    out += `${d.index}\t${left(d.name, 10)}: ${pad(groups.length, 5)} ${pad(`V${ns.ip4.igmp.version(d)}`, 7)}\n`;
+    for (const [ip, users] of groups) out += `\t\t\t\t${hexIp4(ip as Ip4)} ${pad(users, 5)} 0:00000000\t\t0\n`;
   }
   return out;
 }

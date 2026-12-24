@@ -57,10 +57,9 @@ interface Link {
 
 /** Changes that happen together travel together. */
 const GATHER = 10e6;
-/** Every change is reported this often, because a report can get lost. */
-const ROBUSTNESS = 2;
-/** How long an old router counts after its last query: twice the usual interval of queries and some time for the answer. */
-const OLD_ROUTER = 260e9;
+/** Usual time between two queries of a router, and to answer them. */
+const QUERY_INTERVAL = 125e9;
+const RESPONSE_TIME = 10e9;
 
 function together(members: Wish[]): Wish {
   const all = members.filter((m) => m.exclude);
@@ -89,6 +88,8 @@ export abstract class Groups {
   protected abstract oldLeave(dev: NetDevice, group: Ip): void;
   /** Milliseconds within which a change is repeated. */
   protected abstract interval(dev: NetDevice, version: number): number;
+  /** How often news are told, in case a packet gets lost. */
+  protected abstract get robustness(): number;
   protected abstract forced(dev: NetDevice): number;
   /** The version that groups with lists of sources came with. */
   protected abstract readonly newest: number;
@@ -139,7 +140,7 @@ export abstract class Groups {
     this.announce(dev, link, group, c);
   }
   private announce(dev: NetDevice, link: Link, group: Ip, c: Change): void {
-    c.left = ROBUSTNESS;
+    c.left = this.robustness;
     // The latest news come first.
     link.changes.delete(group);
     link.changes.set(group, c);
@@ -233,7 +234,7 @@ export abstract class Groups {
   protected asked(dev: NetDevice, version: number, group: Ip | null, ns: number, sources: Ip[]): void {
     const link = this.links.get(dev);
     if (!link || !this.speaks(dev)) return;
-    if (version < this.newest) link.old[version - 1] = this.ns.kernel.now() + OLD_ROUTER;
+    if (version < this.newest) link.old[version - 1] = this.ns.kernel.now() + this.robustness * QUERY_INTERVAL + RESPONSE_TIME;
     const speak = this.version(dev);
     if (group === null && speak === this.newest) {
       link.answerAll ??= new LazyTimer(this.ns.kernel, () => this.answer(dev, [...link.wanted.keys()].reverse(), []));

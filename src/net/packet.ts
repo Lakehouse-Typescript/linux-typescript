@@ -58,6 +58,13 @@ export class Packet {
   trace = false;
   /** A copy of our own multicast or broadcast, which skips the link layer. */
   looped = false;
+  /**
+   * On its way from this machine to itself: the RTN_* type of the path that was
+   * chosen when it was sent, and the device that sockets shall see it come from,
+   * which is the owner of the address and not the loopback device.
+   */
+  homeType = 0;
+  home: NetDevice | null = null;
   /** May be fragmented although the header forbids it, because we put it together from fragments. */
   mayFragment = false;
   /** Size of the biggest fragment it was put together from. */
@@ -153,6 +160,8 @@ export class Packet {
     p.zone = this.zone;
     p.trace = this.trace;
     p.looped = this.looped;
+    p.homeType = this.homeType;
+    p.home = this.home;
     p.mayFragment = this.mayFragment;
     p.fragmentSize = this.fragmentSize;
     p.src = this.src;

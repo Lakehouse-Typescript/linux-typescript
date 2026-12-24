@@ -171,6 +171,8 @@ export class Reassembler {
     p.ttl = first.ttl;
     p.tos = marked ? first.tos | 3 : first.tos;
     p.looped = first.looped;
+    p.homeType = first.homeType;
+    p.home = first.home;
     p.mayFragment = true;
     p.fragmentSize = q.biggest;
     return p;

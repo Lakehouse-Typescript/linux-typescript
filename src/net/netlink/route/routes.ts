@@ -446,7 +446,7 @@ function answer(q: Query, p: Path, src: Ip | null, iif: NetDevice | null, uid: n
   let flags = RTM_F_CLONED;
   if (p.type === RTN_LOCAL || (p.type === RTN_UNICAST && p.dev === q.ns.lo)) flags += RTCF_LOCAL;
   if (p.type === RTN_BROADCAST) flags += RTCF_LOCAL + RTCF_BROADCAST;
-  if (p.type === RTN_MULTICAST) flags += RTCF_MULTICAST + (p.dst === 0xe0000001 || p.dev.groups.has(p.dst) ? RTCF_LOCAL : 0);
+  if (p.type === RTN_MULTICAST) flags += RTCF_MULTICAST + (p.dev.groups.has(p.dst) ? RTCF_LOCAL : 0);
   const r = p.route;
   const lesson = q.ns.routes.lessons.about(p.dst, r);
   if (lesson && lesson.gateway !== null) flags += RTCF_REDIRECTED;

@@ -1,0 +1,38 @@
+# a filter for the whole group
+no member EINVAL EADDRNOTAVAIL
+join None (144, 'exclude', 0, []) (144, 'exclude', 0, []) EADDRNOTAVAIL EADDRNOTAVAIL
+mode 1 None (144, 'include', 2, []) (272, 'include', 2, ['1.1.1.1']) (400, 'include', 2, ['1.1.1.1', '1.1.1.2']) (400, 'include', 2, ['1.1.1.1', '1.1.1.2']) (272, 'include', 2, ['1.1.1.1']) EINVAL
+mode 0 None (144, 'exclude', 2, []) (272, 'exclude', 2, ['1.1.1.1']) (400, 'exclude', 2, ['1.1.1.1', '1.1.1.2']) (400, 'exclude', 2, ['1.1.1.1', '1.1.1.2']) (272, 'exclude', 2, ['1.1.1.1']) EINVAL
+mode 2 EINVAL (144, 'exclude', 2, []) (272, 'exclude', 2, ['1.1.1.1']) (400, 'exclude', 2, ['1.1.1.1', '1.1.1.2']) (400, 'exclude', 2, ['1.1.1.1', '1.1.1.2']) (272, 'exclude', 2, ['1.1.1.1']) EINVAL
+9 sources None
+10 sources None
+11 sources ENOBUFS
+12 sources ENOBUFS
+more said than there EINVAL
+fewer said than there None (272, 'include', 1, ['1.1.1.1'])
+short EINVAL
+other family EADDRNOTAVAIL
+no group EINVAL EINVAL
+no device ENODEV
+nothing wanted None EADDRNOTAVAIL EINVAL EADDRNOTAVAIL
+# one source after the other
+blocked None None None None None None None None None None ENOBUFS ENOBUFS (1424, 'exclude', 10, ['1.1.1.1', '1.1.1.2', '1.1.1.3', '1.1.1.4', '1.1.1.5', '1.1.1.6', '1.1.1.7', '1.1.1.8', '1.1.1.9', '1.1.1.10'])
+again ENOBUFS
+fewer allowed ENOBUFS ENOBUFS None (400, 'include', 2, ['1.1.1.1', '1.1.1.2'])
+wanted None None None None None None None None None None ENOBUFS ENOBUFS (1424, 'include', 10, ['1.1.1.1', '1.1.1.2', '1.1.1.3', '1.1.1.4', '1.1.1.5', '1.1.1.6', '1.1.1.7', '1.1.1.8', '1.1.1.9', '1.1.1.10'])
+again ENOBUFS
+fewer allowed ENOBUFS ENOBUFS None (400, 'include', 2, ['1.1.1.1', '1.1.1.2'])
+# the group of all hosts
+  1 ['010000E0', '1']
+join None
+  1 ['010000E0', '2']
+join EADDRINUSE
+  1 ['010000E0', '2']
+leave None
+  1 ['010000E0', '1']
+leave EADDRNOTAVAIL
+  1 ['010000E0', '1']
+loop ignored [8]
+loop answered [8, 0]
+no loop ignored []
+no loop answered []

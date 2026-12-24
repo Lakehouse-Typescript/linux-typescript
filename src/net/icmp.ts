@@ -112,7 +112,7 @@ export class Icmp4 {
       case ICMP_ECHO:
         if (sysctl.icmp_echo_ignore_all) return;
         if (toAll && sysctl.icmp_echo_ignore_broadcasts) break;
-        this.reply(p, ICMP_ECHOREPLY, b[at + 1]!, b.slice(at + 4, p.end), dev);
+        this.reply(p, ICMP_ECHOREPLY, b[at + 1]!, b.slice(at + 4, p.end), toAll);
         return;
       case ICMP_TIMESTAMP: {
         if (p.end - at < 12 || (toAll && sysctl.icmp_echo_ignore_broadcasts)) break;
@@ -120,7 +120,7 @@ export class Icmp4 {
         body.set(b.subarray(at + 4, Math.min(at + 20, p.end)));
         const midnight = timeOfDay(this.ns.kernel.realtime());
         for (const field of [8, 12]) writeIp(body, field, midnight);
-        this.reply(p, ICMP_TIMESTAMPREPLY, 0, body, dev);
+        this.reply(p, ICMP_TIMESTAMPREPLY, 0, body, toAll);
         return;
       }
       case ICMP_ECHOREPLY:
@@ -140,12 +140,13 @@ export class Icmp4 {
     mib.icmp.InErrors++;
   }
 
-  private reply(p: Packet, type: number, code: number, body: Uint8Array, dev: NetDevice): void {
+  private reply(p: Packet, type: number, code: number, body: Uint8Array, toAll: boolean): void {
     const { routes, ip4, mib } = this.ns;
     const options = answerOptions(p);
     if (options === undefined) return;
-    const own = routes.isLocal(p.dst) ? p.dst : null;
-    const q = query(p.src, { src: own, oif: own === null ? dev.index : 0, tos: p.tos, mark: this.ns.sysctl.fwmark_reflect ? p.mark : 0, protocol: IPPROTO_ICMP });
+    // Routes can bring packets here for addresses that are not ours to speak for.
+    if (!toAll && !routes.isLocal(p.dst)) return;
+    const q = query(p.src, { src: toAll ? null : p.dst, tos: p.tos, mark: this.ns.sysctl.fwmark_reflect ? p.mark : 0, protocol: IPPROTO_ICMP });
     const path = pathWith(routes, q, options);
     if (typeof path === 'number') return;
     const r = Packet.make(4 + body.length);

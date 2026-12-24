@@ -50,7 +50,7 @@ export class Routes {
   readonly fib6: Fib;
   generation = 1;
   readonly lessons: Lessons;
-  private localCache = new Map<Ip, NetDevice | null>();
+  private localCache = new Map<Ip, Route | null>();
   private readonly devName = (index: number): string => this.ns.devices.get(index)?.name ?? '';
 
   constructor(ns: NetNamespace) {
@@ -70,20 +70,28 @@ export class Routes {
     return family === AF_INET ? this.fib4 : this.fib6;
   }
 
+  /** What the table of our own addresses says, remembered because every packet asks. */
+  private ownRoute(ip: Ip): Route | null {
+    let r = this.localCache.get(ip);
+    if (r === undefined) {
+      const fib = typeof ip === 'number' ? this.fib4 : this.fib6;
+      r = fib.tables.get(RT_TABLE_LOCAL)!.find(ip, (x) => x.type === RTN_LOCAL || x.type === RTN_BROADCAST || x.type === RTN_MULTICAST) ?? null;
+      if (this.localCache.size > 4096) this.localCache.clear();
+      this.localCache.set(ip, r);
+    }
+    return r;
+  }
   /** The device whose address this is, or null when it is not one of ours. */
   localDevice(ip: Ip): NetDevice | null {
-    let dev = this.localCache.get(ip);
-    if (dev === undefined) {
-      const fib = typeof ip === 'number' ? this.fib4 : this.fib6;
-      const r = fib.tables.get(RT_TABLE_LOCAL)!.find(ip, (x) => x.type === RTN_LOCAL || x.type === RTN_BROADCAST || x.type === RTN_MULTICAST);
-      dev = r?.type === RTN_LOCAL ? r.hops[0]!.dev : null;
-      if (this.localCache.size > 4096) this.localCache.clear();
-      this.localCache.set(ip, dev);
-    }
-    return dev;
+    const r = this.ownRoute(ip);
+    return r?.type === RTN_LOCAL ? r.hops[0]!.dev : null;
   }
   isLocal(ip: Ip): boolean {
-    return this.localDevice(ip) !== null;
+    return this.ownRoute(ip)?.type === RTN_LOCAL;
+  }
+  /** The broadcast address of one of our networks. */
+  isBroadcast(ip: Ip): boolean {
+    return this.ownRoute(ip)?.type === RTN_BROADCAST;
   }
   /** Routes of type "local" in other tables also make addresses ours. Transparent proxies depend on that. */
   makesLocal(p: Packet, dev: NetDevice): boolean {
@@ -109,6 +117,12 @@ export class Routes {
   }
 
   private output4(q: RouteQuery, to: Ip4): Path | number {
+    const path = this.search4(q, to);
+    if (typeof path === 'number' || path.dev === this.ns.lo || !isLoopback4(path.src as Ip4)) return path;
+    // Nobody else could answer to such an address.
+    return this.ns.ip4.localnet(path.dev) ? path : -EINVAL;
+  }
+  private search4(q: RouteQuery, to: Ip4): Path | number {
     let dst = to;
     let oif: NetDevice | null = null;
     if (q.oif !== 0) {
@@ -125,8 +139,8 @@ export class Routes {
     }
     const r = this.lookup(q.dst === dst && q.oif === (oif?.index ?? 0) ? q : { ...q, dst, oif: oif?.index ?? 0 });
     if (typeof r === 'number') {
+      if (!oif) return this.isLocal(dst) ? this.toSelf(dst, q.src || dst, null) : r;
       // Bound to a device, a program can talk to anyone it believes to be on the link.
-      if (!oif || this.isLocal(dst)) return this.isLocal(dst) ? this.toSelf(dst, q.src || dst, null) : r;
       return this.direct(dst, q.src || this.sourceFor(oif, dst, RT_SCOPE_UNIVERSE) || 0, oif, RTN_UNICAST, null);
     }
     if (r.type === RTN_LOCAL) return this.toSelf(dst, q.src || r.prefsrc || dst, r);

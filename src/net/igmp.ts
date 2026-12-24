@@ -10,7 +10,8 @@ import type { GroupRecord } from './groups.ts';
 import { Packet } from './packet.ts';
 import type { Path } from './routing.ts';
 
-const ALL_HOSTS = 0xe0000001;
+/** Every interface that is up is a member. */
+export const ALL_HOSTS = 0xe0000001;
 const ALL_ROUTERS = 0xe0000002;
 const V3_ROUTERS = 0xe0000016;
 const QUERY = 0x11;
@@ -27,7 +28,10 @@ export class Igmp extends Groups {
   protected override readonly newest = 3;
 
   protected override quiet(group: Ip): boolean {
-    return group === ALL_HOSTS;
+    return group === ALL_HOSTS || (!this.ns.sysctl.igmp_link_local_mcast_reports && (group as Ip4) >>> 8 === ALL_HOSTS >>> 8);
+  }
+  protected override get robustness(): number {
+    return this.ns.sysctl.igmp_qrv;
   }
   protected override forced(dev: NetDevice): number {
     return Math.min(dev.conf4.force_igmp_version || this.ns.sysctl.all4.force_igmp_version, 3);

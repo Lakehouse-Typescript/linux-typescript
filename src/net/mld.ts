@@ -32,6 +32,9 @@ export class Mld extends Groups {
     // Scopes 0 and 1 do not leave the machine.
     return group === ALL_NODES || ((group as Ip6).charCodeAt(1) & 15) < 2;
   }
+  protected override get robustness(): number {
+    return this.ns.sysctl.mld_qrv;
+  }
   protected override forced(dev: NetDevice): number {
     return Math.min(dev.conf6.force_mld_version || this.ns.sysctl.all6.force_mld_version, 2);
   }

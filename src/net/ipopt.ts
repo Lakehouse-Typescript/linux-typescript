@@ -12,11 +12,16 @@ import type { InetSocket, Membership } from './inet.ts';
 import { newsBit, setsHeader } from './headers6.ts';
 import { programOptions } from './options4.ts';
 import { query } from './routing.ts';
-import { readInet } from './sockaddr.ts';
+import { addressFamily, inetAddress, readInet } from './sockaddr.ts';
 import { netAdmin, netRaw } from './sockopt.ts';
 import type { OptionInput, OptionValue } from './sockopt.ts';
 
 const flag = (on: boolean): number => (on ? 1 : 0);
+
+/** struct group_filter without its sources, and struct sockaddr_storage. */
+const FILTER_SIZE = 144;
+const ADDRESS_SIZE = 128;
+const MCAST_INCLUDE = 1;
 
 function range(v: number, low: number, high: number): number {
   return v < low || v > high ? fail(EINVAL) : v;
@@ -56,6 +61,7 @@ function source(s: InetSocket, group: Ip, dev: NetDevice, src: Ip, what: 'join' 
       return;
     }
     if (m.exclude) fail(EINVAL);
+    if (m.sources.size >= maxSources(s, group)) fail(ENOBUFS);
     if (m.sources.has(src)) fail(EADDRNOTAVAIL);
     m.sources.add(src);
     return s.ns.groupsFor(group).changed(dev, group);
@@ -69,6 +75,7 @@ function source(s: InetSocket, group: Ip, dev: NetDevice, src: Ip, what: 'join' 
     return s.ns.groupsFor(group).changed(dev, group);
   }
   if (!m.exclude) fail(EINVAL);
+  if (what === 'block' && m.sources.size >= maxSources(s, group)) fail(ENOBUFS);
   if (what === 'block' ? m.sources.has(src) : !m.sources.has(src)) fail(EADDRNOTAVAIL);
   if (what === 'block') m.sources.add(src);
   else m.sources.delete(src);
@@ -280,10 +287,11 @@ export function setIpOption(task: TaskContext, s: InetSocket, name: number, valu
   }
 }
 
+/** The sources of a group that a program wants to hear or not to hear, RFC 3678. */
 function setFilter(s: InetSocket, name: number, value: OptionInput): void {
   let group: Ip;
   let dev: NetDevice;
-  let include: boolean;
+  let mode: number;
   const sources: Ip[] = [];
   if (name === C.IP_MSFILTER) {
     if (value.length < 16) fail(EINVAL);
@@ -291,27 +299,52 @@ function setFilter(s: InetSocket, name: number, value: OptionInput): void {
     const r = new StructReader(b);
     group = readIp4(b, 0);
     dev = deviceFor(s, group, 0, readIp4(b, 4));
-    include = r.at(8).u32() === 1;
+    mode = r.at(8).u32();
     const n = r.u32();
     if (16 + n * 4 > b.length) fail(EINVAL);
     for (let i = 0; i < n; i++) sources.push(readIp4(b, 16 + i * 4));
   } else {
-    if (value.length < 144) fail(EINVAL);
+    if (value.length < FILTER_SIZE) fail(EINVAL);
     const r = new StructReader(value.bytes());
     const ifindex = r.i32();
     group = readInet(r.at(8).raw(128), s.family).ip;
     dev = deviceFor(s, group, ifindex, null);
-    include = r.at(136).u32() === 1;
+    mode = r.at(136).u32();
     const n = r.u32();
-    if (144 + n * 128 > r.bytes.length) fail(EINVAL);
-    for (let i = 0; i < n; i++) sources.push(readInet(r.at(144 + i * 128).raw(128), s.family).ip);
+    if (FILTER_SIZE + n * ADDRESS_SIZE > r.bytes.length) fail(EINVAL);
+    for (let i = 0; i < n; i++) {
+      const b = r.at(FILTER_SIZE + i * ADDRESS_SIZE).raw(ADDRESS_SIZE);
+      if (addressFamily(b) !== s.family) fail(EADDRNOTAVAIL);
+      sources.push(readInet(b, s.family).ip);
+    }
   }
-  if (!isMulticast(group)) fail(EINVAL);
-  if (include && sources.length === 0) return leave(s, group, dev);
+  if (!isMulticast(group) || mode > MCAST_INCLUDE) fail(EINVAL);
+  if (sources.length > maxSources(s, group)) fail(ENOBUFS);
+  if (mode === MCAST_INCLUDE && sources.length === 0) return leave(s, group, dev);
   const m = s.membership(group, dev) ?? fail(EINVAL);
-  m.exclude = !include;
+  m.exclude = mode !== MCAST_INCLUDE;
   m.sources = new Set(sources);
   s.ns.groupsFor(group).changed(dev, group);
+}
+
+const maxSources = (s: InetSocket, group: Ip): number => (typeof group === 'number' ? s.ns.sysctl.igmp_max_msf : s.ns.sysctl.mld_max_msf);
+
+/** MCAST_MSFILTER for reading. The program fills in the group and how many sources it has room for. */
+function getFilter(s: InetSocket, length: number, input: OptionInput): Uint8Array {
+  if (length < FILTER_SIZE) return fail(EINVAL);
+  const head = input.bytes(FILTER_SIZE);
+  const r = new StructReader(head);
+  const ifindex = r.i32();
+  const name = r.at(8).raw(ADDRESS_SIZE);
+  const group = addressFamily(name) === s.family ? readInet(name, s.family).ip : 0;
+  if (!isMulticast(group)) return fail(EINVAL);
+  const dev = s.ns.devices.get(ifindex);
+  const m = (dev && s.membership(group, dev)) ?? fail(EADDRNOTAVAIL);
+  const sources = [...m.sources].slice(0, r.at(140).u32());
+  const w = new StructWriter(FILTER_SIZE + sources.length * ADDRESS_SIZE).raw(head.subarray(0, 136));
+  w.u32(m.exclude ? 0 : MCAST_INCLUDE).u32(m.sources.size);
+  sources.forEach((ip, i) => w.at(FILTER_SIZE + i * ADDRESS_SIZE).raw(inetAddress(s.family, { ip, port: 0, scope: 0 })));
+  return w.bytes;
 }
 
 export function getIpOption(task: TaskContext, s: InetSocket, name: number, length: number, input: OptionInput): OptionValue {
@@ -367,6 +400,7 @@ function readIpOption(s: InetSocket, name: number, length: number, input: Option
       if (s.type !== C.SOCK_STREAM) return fail(ENOPROTOOPT);
       return new Uint8Array(0);
     }
+    case C.MCAST_MSFILTER: return getFilter(s, length, input);
     case C.IP_MSFILTER: {
       if (length < 16) return fail(EINVAL);
       const b = input.bytes(16);
@@ -446,6 +480,9 @@ export function setIp6Option(task: TaskContext, s: InetSocket, name: number, val
       else leave(s, group, ifindex === 0 ? null : deviceFor(s, group, ifindex, null));
       break;
     }
+    case C.MCAST_MSFILTER:
+      setFilter(s, name, value);
+      break;
     case C.IPV6_ROUTER_ALERT:
       if (s.type !== C.SOCK_RAW) fail(ENOPROTOOPT);
       break;
@@ -530,8 +567,9 @@ export function setIp6Option(task: TaskContext, s: InetSocket, name: number, val
   }
 }
 
-export function getIp6Option(task: TaskContext, s: InetSocket, name: number, length: number): OptionValue {
+export function getIp6Option(task: TaskContext, s: InetSocket, name: number, length: number, input: OptionInput): OptionValue {
   switch (name) {
+    case C.MCAST_MSFILTER: return getFilter(s, length, input);
     case C.IPV6_V6ONLY: return flag(s.v6only);
     case C.IPV6_UNICAST_HOPS: return s.hops6 < 0 ? s.ns.sysctl.all6.hop_limit : s.hops6;
     case C.IPV6_MULTICAST_HOPS: return s.multicastHops6;

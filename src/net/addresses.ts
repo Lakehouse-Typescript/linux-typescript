@@ -4,7 +4,7 @@
  */
 import { EADDRNOTAVAIL, EEXIST, EINVAL, fail } from '../kernel/errno.ts';
 import {
-  ANY6, BROADCAST4, inNetwork, ipBits, isLinkLocal6, isMulticast, linkLocalFor, LOOPBACK4, LOOPBACK6, multicastMac, network,
+  ANY6, BROADCAST4, inNetwork, ipBits, isLinkLocal6, isMulticast, linkLocalFor, LOOPBACK4, LOOPBACK6, network,
 } from './addr.ts';
 import type { Ip, Ip4, Ip6 } from './addr.ts';
 import { ARPHRD_ETHER, IFF_LOOPBACK, IFF_NOARP } from './constants.ts';
@@ -17,13 +17,13 @@ import {
   RTN_UNICAST, RTNH_F_DEAD, RTNH_F_LINKDOWN,
 } from './fib.ts';
 import type { Route } from './fib.ts';
+import { ALL_HOSTS } from './igmp.ts';
 import type { NetNamespace } from './namespace.ts';
 import { broadcastOf } from './routing.ts';
 
 // Origins of automatic addresses, IFAPROT_*.
 const FROM_LOOPBACK = 1;
 const FROM_LINK = 3;
-const ALL_HOSTS = 0xe0000001;
 
 export function makeAddress(ns: NetNamespace, ip: Ip, prefix: number, fields: Partial<Address> = {}): Address {
   const now = ns.kernel.now();
@@ -275,9 +275,9 @@ export class Addresses {
     }
     for (const a of dev.addresses4) this.route4(dev, a);
     if (dev.addresses4.length > 0) this.revive(dev, false);
-    if (dev.type === ARPHRD_ETHER && !this.allHosts.has(dev)) {
+    if (!this.allHosts.has(dev)) {
       this.allHosts.add(dev);
-      dev.joinMac(multicastMac(ALL_HOSTS));
+      this.ns.ip4.igmp.join(dev, ALL_HOSTS);
     }
     this.ns.ip4.igmp.linkReady(dev);
     if (!this.enabled6(dev)) return;
@@ -317,7 +317,7 @@ export class Addresses {
     // Groups that sockets joined stay.
     for (const a of dev.addresses6) this.leaveSolicited(dev, a);
     if (this.allNodes.delete(dev)) this.ns.ip6.leaveAllNodes(dev);
-    if (this.allHosts.delete(dev)) dev.leaveMac(multicastMac(ALL_HOSTS));
+    if (this.allHosts.delete(dev)) this.ns.ip4.igmp.leave(dev, ALL_HOSTS);
     this.dropRoutes(dev, false);
   }
   /** The device leaves this namespace. */
