@@ -3,15 +3,17 @@
 The same seed always gives the same calls, so the output of two kernels can be compared.
 Nothing blocks, and nothing here depends on time or on the size of buffers. Small pieces of
 TCP data go out at once (TCP_NODELAY), because otherwise they wait for acknowledgements.
-usage: random_calls.py FIRST_SEED SEQUENCES CALLS [FAMILY]
+usage: random_calls.py FIRST_SEED SEQUENCES CALLS [KIND,KIND...]
 """
 import ctypes, errno, fcntl, os, random, select, socket, struct, sys
 
 libc = ctypes.CDLL(None, use_errno=True)
 TCP, UDP, STREAM, DGRAM, SEQPACKET = 'tcp', 'udp', 'stream', 'dgram', 'seqpacket'
-KINDS = {TCP: (2, 1), UDP: (2, 2), STREAM: (1, 1), DGRAM: (1, 2), SEQPACKET: (1, 5)}
+LITE, PING, RAW, ICMP = 'udplite', 'ping', 'raw', 'icmp'
+KINDS = {TCP: (2, 1), UDP: (2, 2), STREAM: (1, 1), DGRAM: (1, 2), SEQPACKET: (1, 5), LITE: (2, 2, 136), PING: (2, 2, 1), RAW: (2, 3, 200), ICMP: (2, 3, 1)}
+# How much in front of the data is different each time.
+HEADERS = {PING: 8, RAW: 20}
 FLAGS = {0x1: 'OOB', 0x2: 'PEEK', 0x20: 'TRUNC', 0x40: 'DONTWAIT', 0x100: 'WAITALL', 0x4000: 'NOSIGNAL', 0x8000: 'MORE'}
-SMALL_PORTS = 32768
 show_flags = lambda f: '|'.join(n for b, n in FLAGS.items() if f & b) or '0'
 
 
@@ -30,7 +32,7 @@ class Sequence:
 
     def address(self, kind):
         r = self.r
-        if kind in (TCP, UDP):
+        if KINDS[kind][0] == 2:
             if r.random() < 0.05:
                 return struct.pack('H14x', 0)
             ip = r.choice(['127.0.0.1', '127.0.0.1', '127.0.0.1', '127.0.0.2', '0.0.0.0'])
@@ -46,7 +48,7 @@ class Sequence:
         family = struct.unpack_from('H', b)[0]
         if family == 2 and len(b) == 16:
             port = struct.unpack_from('!H', b, 2)[0]
-            return '%s:%s' % (socket.inet_ntoa(b[4:8]), port - self.port if port and port < SMALL_PORTS else 'any' if port else 'none')
+            return '%s:%s' % (socket.inet_ntoa(b[4:8]), port - self.port if 0 <= port - self.port < 3 else 'any' if port else 'none')
         if family == 1 and b[2:4] != b'\0t' and len(b) == 8:
             return 'autobound'
         return '%d %r' % (family, b[2:].split(b'.')[-1])
@@ -65,13 +67,13 @@ class Sequence:
         r = self.r
         if not self.fds or (len(self.fds) < 7 and r.random() < 0.12):
             kind = r.choice(self.kinds)
-            family, type = KINDS[kind]
+            family, type, *protocol = KINDS[kind]
             if family == 1 and r.random() < 0.4:
                 pair = (ctypes.c_int * 2)()
                 libc.socketpair(1, type | 0o4000, 0, pair)
                 self.fds += [[pair[0], kind, None], [pair[1], kind, None]]
                 return 'socketpair %s' % kind
-            fd = libc.socket(family, type | 0o4000, 0)
+            fd = libc.socket(family, type | 0o4000, *protocol or [0])
             if kind == TCP:
                 libc.setsockopt(fd, 6, 1, struct.pack('i', 1), 4)
             self.fds.append([fd, kind, None])
@@ -108,17 +110,28 @@ class Sequence:
         self.fds.append([r, kind, None])
         return 'accept from %s' % self.show(b.raw[:n.value])
 
+    def message(self, kind, data):
+        """Most of what is sent as ICMP is an echo request or an answer."""
+        if kind == PING and self.r.random() < 0.8:
+            return struct.pack('!BBHHH', 8, 0, 0, 0, 1) + data
+        if kind == ICMP and self.r.random() < 0.8:
+            head = struct.pack('!BBHHH', self.r.choice([0, 8, 13, 40]), 0, 0, self.port, 1) + data
+            total = sum(struct.unpack('!%dH' % ((len(head) + 1) // 2), head + b'\0' * (len(head) % 2)))
+            total = (total & 0xffff) + (total >> 16)
+            return head[:2] + struct.pack('!H', 0xffff & ~((total & 0xffff) + (total >> 16))) + head[4:]
+        return data
+
     def send(self, i, fd, kind):
         r = self.r
         flags = 0x4000 | r.choice([0, 0, 0, 0, 0, 1, 0x8000])
-        data = bytes([97 + r.randrange(26)]) * r.choice([0, 1, 2, 3, 10, 100, 1000])
+        data = self.message(kind, bytes([97 + r.randrange(26)]) * r.choice([0, 1, 2, 3, 10, 100, 1000]))
         n = libc.send(fd, data, len(data), flags)
         self.urgent |= n > 0 and flags & 1 and kind == STREAM
         return 'send %d %s = %s' % (len(data), show_flags(flags), result(n))
 
     def sendto(self, i, fd, kind):
         a = self.address(kind)
-        data = b'z' * self.r.choice([0, 1, 5, 50])
+        data = self.message(kind, b'z' * self.r.choice([0, 1, 5, 50]))
         n = libc.sendto(fd, data, len(data), 0x4000, a, len(a))
         return 'sendto %d %s = %s' % (len(data), self.show(a), result(n))
 
@@ -128,9 +141,9 @@ class Sequence:
         size = r.choice([1 if flags & 2 and kind == STREAM else 0, 1, 2, 5, 50, 3000, 3000])
         b, a, n = ctypes.create_string_buffer(3000), ctypes.create_string_buffer(128), ctypes.c_uint(128)
         got = libc.recvfrom(fd, b, size, flags, a, ctypes.byref(n))
-        data = b.raw[:max(0, min(got, size))]
-        # Truncated bytes of a stream are thrown away, there is nothing to see.
-        text = '' if got <= 0 or (flags & 0x20 and kind == TCP) else ''.join('%c%d' % (c, len(p)) for c, p in runs(data))
+        data = b.raw[HEADERS.get(kind, 0):max(0, min(got, size))]
+        # Truncated bytes of a stream are thrown away, there is nothing to see. ICMP can hold whole headers.
+        text = '' if got <= 0 or (flags & 0x20 and kind == TCP) or kind == ICMP else ''.join('%c%d' % (c, len(p)) for c, p in runs(data))
         return 'recv %d %s = %s %s from %s' % (size, show_flags(flags), result(got), text, self.show(a.raw[:n.value]) if got >= 0 and n.value else '-')
 
     def shutdown(self, i, fd, kind):
@@ -199,8 +212,11 @@ OPS = ['close', 'bind', 'bind', 'connect', 'connect', 'connect', 'listen', 'list
        'sendto', 'recv', 'recv', 'recv', 'recv', 'shutdown', 'names', 'get', 'set', 'ioctl']
 
 first, sequences, calls = map(int, sys.argv[1:4])
+if len(sys.argv) > 4 and PING in sys.argv[4]:
+    with open('/proc/sys/net/ipv4/ping_group_range', 'w') as f:
+        f.write('0 0')
 families = [[TCP], [UDP], [STREAM], [DGRAM], [SEQPACKET], [STREAM, DGRAM, SEQPACKET], [TCP, UDP]]
 for seed in range(first, first + sequences):
-    kinds = [sys.argv[4]] if len(sys.argv) > 4 else families[seed % len(families)]
+    kinds = sys.argv[4].split(',') if len(sys.argv) > 4 else families[seed % len(families)]
     Sequence(seed, kinds).run(calls)
     sys.stdout.flush()

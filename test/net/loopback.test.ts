@@ -18,6 +18,25 @@ test('tcp over loopback', () => {
   assert.equal(p.recv(a), '');
 });
 
+test('a connection that finds no free descriptor stays in the queue', () => {
+  const w = new World();
+  const p = w.program();
+  const l = p.listen(inet('127.0.0.1', 80));
+  const idle = p.socket(2, 1);
+  const c = p.socket(2, 1);
+  assert.equal(p.connect(c, inet('127.0.0.1', 80)), 0);
+  const { files } = p.task;
+  files.limit = files.reserve();
+  assert.equal(nameOf(p.call('accept', files.limit, 0, 0)), 'EBADF');
+  assert.equal(nameOf(p.call('accept4', l, 0, 0, 1)), 'EINVAL');
+  for (const fd of [l, idle]) assert.equal(nameOf(p.call('accept', fd, 0, 0)), 'EMFILE');
+  files.limit++;
+  assert.equal(nameOf(p.call('accept', idle, 0, 0)), 'EINVAL');
+  const a = p.call('accept', l, 0, 0);
+  assert.equal(p.send(c, 'hello'), 5);
+  assert.equal(p.recv(a), 'hello');
+});
+
 test('udp over loopback', () => {
   const w = new World();
   const p = w.program();

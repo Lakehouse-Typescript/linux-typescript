@@ -215,7 +215,10 @@ function expectLength(task: TaskContext, addr: number, lengthAt: number): void {
 }
 
 function accept(task: TaskContext, fd: number, addr: number, lengthAt: number, flags: number): Maybe<number> {
+  task.files.get(fd | 0);
   if (flags & ~(SOCK_NONBLOCK | SOCK_CLOEXEC)) fail(EINVAL);
+  // Without a place for it the connection stays in the queue.
+  task.files.reserve();
   const s = socketAt(task, fd);
   expectLength(task, addr, lengthAt);
   const result = s.accept(task, s.nonBlocking);
@@ -252,18 +255,12 @@ export const socketSyscalls: SyscallTable = {
   },
   socketpair(task, family, type, protocol, out) {
     typeFlags(type | 0);
-    const [a, b] = openPair(task, family | 0, type & TYPE_MASK, protocol | 0);
-    const first = install(task, a, type);
-    let second = -1;
-    try {
-      second = install(task, b, type);
-      task.mem.writeU32(out, first);
-      task.mem.writeU32(out + 4, second);
-    } catch (e) {
-      task.files.close(first);
-      if (second >= 0) task.files.close(second);
-      throw e;
-    }
+    // The numbers are known, and told, before anybody asks whether such sockets exist.
+    const first = task.files.reserve();
+    const second = task.files.reserve(first + 1);
+    task.mem.writeU32(out, first);
+    task.mem.writeU32(out + 4, second);
+    for (const s of openPair(task, family | 0, type & TYPE_MASK, protocol | 0)) install(task, s, type);
     return 0;
   },
   bind(task, fd, addr, length) {

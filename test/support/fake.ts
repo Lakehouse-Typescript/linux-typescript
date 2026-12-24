@@ -113,17 +113,21 @@ export class FakeMemory implements UserMemory {
 
 class FakeFiles implements FileTable {
   readonly slots: (OpenFile | undefined)[] = [];
+  /** RLIMIT_NOFILE. */
+  limit = 1024;
   get(fd: number, allowPath = false): OpenFile {
     const f = this.slots[fd] ?? fail(EBADF);
     return f.flags & O_PATH && !allowPath ? fail(EBADF) : f;
   }
+  reserve(min = 0): number {
+    let fd = min;
+    while (this.slots[fd]) fd++;
+    return fd < this.limit ? fd : fail(EMFILE);
+  }
   install(file: OpenFile, _closeOnExec: boolean, min = 0): number {
-    for (let fd = min; fd < 1024; fd++) {
-      if (this.slots[fd]) continue;
-      this.slots[fd] = file;
-      return fd;
-    }
-    return fail(EMFILE);
+    const fd = this.reserve(min);
+    this.slots[fd] = file;
+    return fd;
   }
   close(fd: number): number {
     const file = this.get(fd);

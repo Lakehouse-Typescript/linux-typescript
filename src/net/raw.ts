@@ -1,15 +1,17 @@
 /** Raw sockets, raw(7), and the ping sockets of icmp(7). */
 import type { TaskContext } from '../kernel/context.ts';
 import {
-  EACCES, EADDRINUSE, EAGAIN, EDESTADDRREQ, EFAULT, EINVAL, EMSGSIZE, ENETUNREACH, ENOBUFS, ENOPROTOOPT, ENOTCONN, EOPNOTSUPP, EPROTONOSUPPORT, fail,
+  EACCES, EADDRINUSE, EADDRNOTAVAIL, EAFNOSUPPORT, EAGAIN, EDESTADDRREQ, EFAULT, EINVAL, EMSGSIZE, ENETUNREACH, ENOBUFS, ENOPROTOOPT, ENOTCONN, EOPNOTSUPP, EPIPE, EPROTONOSUPPORT, fail,
 } from '../kernel/errno.ts';
 import type { Maybe } from '../kernel/wait.ts';
-import { POLLERR, POLLIN, POLLOUT, POLLRDNORM, POLLWRBAND, POLLWRNORM } from '../kernel/wait.ts';
+import { concat } from '../lib/bytes.ts';
 import { StructWriter } from '../lib/struct.ts';
+import type { Ip } from './addr.ts';
 import { ANY6, isAny, isMulticast, readIp4, readIp6, writeIp } from './addr.ts';
 import { checksum, get16, get32, put16 } from './checksum.ts';
 import * as C from './constants.ts';
 import type { NetDevice } from './device.ts';
+import { RTN_BROADCAST } from './fib.ts';
 import { contextOf } from './filter.ts';
 import { isWatched, mayArrive } from './group-programs.ts';
 import type { IcmpNotice } from './icmp.ts';
@@ -30,13 +32,19 @@ import type { Message } from './socket.ts';
 const FILTER_OPTION = 1;
 const SIOCINQ = 0x541b;
 const SIOCOUTQ = 0x5411;
+const MAX_PAYLOAD = 65535 - 20;
 
 /** What raw and ping sockets share: whole messages to one address at a time. */
 abstract class MessageSocket extends InetSocket {
   readonly inbox: Inbox<Packet>;
+  /** Shorter messages are refused at once. */
+  protected least = 0;
+  /** Raw sockets can still send then. */
+  protected writeShut = false;
 
   constructor(task: TaskContext | null, ns: NetNamespace, family: number, type: number, protocol: number) {
     super(task, ns, family, type, protocol);
+    this.reuseAddress = true;
     this.inbox = new Inbox(this, (p, m) => {
       m.name = this.endpoint(p.src, 0, p.dev?.index ?? 0);
       if (m.wantsControl) this.describePacket(p, m);
@@ -47,12 +55,13 @@ abstract class MessageSocket extends InetSocket {
     if (addressFamily(address) === C.AF_UNSPEC) {
       this.remoteIp = null;
       this.remotePort = 0;
-      if (!this.bound) this.localIp = this.family === C.AF_INET6 ? ANY6 : 0;
       this.setPath(null);
+      this.disconnected();
       return 0;
     }
+    this.connecting();
     const e = this.checkFamily(readInet(address, this.family));
-    if (!this.bound) this.localIp = this.family === C.AF_INET6 ? ANY6 : 0;
+    if (!this.bound) this.localIp = this.noAddress;
     const path = this.routeToPeer(e);
     if (isAny(this.localIp)) this.localIp = path.src;
     this.remoteIp = path.dst;
@@ -61,30 +70,42 @@ abstract class MessageSocket extends InetSocket {
     this.setPath(path);
     return 0;
   }
+  protected abstract disconnected(): void;
+  protected connecting(): void {}
+  protected get noAddress(): Ip {
+    return this.family === C.AF_INET6 ? ANY6 : 0;
+  }
   private checkFamily(e: Endpoint): Endpoint {
     if (this.family === C.AF_INET6 && typeof e.ip === 'number') fail(ENETUNREACH);
     return e;
   }
 
   override send(task: TaskContext, m: Message): Maybe<number> {
-    if (m.flags & C.MSG_OOB) return -EOPNOTSUPP;
     const size = m.data.left;
     if (size > 65535) return -EMSGSIZE;
+    if (size < this.least) return -EINVAL;
+    if (m.flags & C.MSG_OOB) return -EOPNOTSUPP;
+    const early = this.check(m);
+    if (typeof early === 'number') return early;
     let e: Endpoint;
-    if (m.name) {
+    if (m.name && !(m.name.length === 0 && this.type === C.SOCK_RAW)) {
       if (m.name.length < 16) return -EINVAL;
+      if (this.type === C.SOCK_DGRAM && addressFamily(m.name) === C.AF_UNSPEC) return -EAFNOSUPPORT;
       e = this.checkFamily(readInet(m.name, this.family));
     } else if (this.remoteIp !== null) e = { ip: this.remoteIp, port: this.remotePort, scope: this.scope };
     else return -EDESTADDRREQ;
-    if (this.pendingError) return -this.takeError();
+    if (this.pendingError && this.type !== C.SOCK_RAW) return -this.takeError();
     const choice = this.choice(e.ip, e.scope);
     if (m.flags & C.MSG_DONTROUTE) choice.direct = true;
     if (m.control && m.control.length > 0) this.readControl(task, m.control, choice, e.ip);
-    const data = m.data.takeAll();
-    const r = this.transmit(data, e, choice);
-    return r < 0 ? r : size;
+    const r = this.transmit(early ?? m.data.takeAll(), e, choice, (m.flags & C.MSG_MORE) !== 0);
+    return r === -EPIPE ? this.brokenPipe(task, m) : r < 0 ? r : size;
   }
-  protected abstract transmit(data: Uint8Array, to: Endpoint, choice: SendChoice): number;
+  /** What is refused before anybody looks at the address. Returns the data if that needs it. */
+  protected check(_m: Message): number | Uint8Array | null {
+    return null;
+  }
+  protected abstract transmit(data: Uint8Array, to: Endpoint, choice: SendChoice, more: boolean): number;
 
   /** Messages of programs count like those of the kernel, whether they get anywhere or not. */
   protected countIcmp(protocol: number, type: number): void {
@@ -144,16 +165,16 @@ abstract class MessageSocket extends InetSocket {
 
   override shutdown(how: number): void {
     if (how !== C.SHUT_WR) this.inbox.ended = true;
+    if (how !== C.SHUT_RD) this.writeShut = true;
     this.wakeAll();
     if (this.remoteIp === null) fail(ENOTCONN);
   }
   override poll(): number {
-    let events = POLLOUT | POLLWRNORM | POLLWRBAND;
-    if (this.inbox.length > 0 || this.inbox.ended) events |= POLLIN | POLLRDNORM;
-    if (this.pendingError !== 0 || this.errors.length > 0) events |= POLLERR;
-    return events;
+    return this.datagramEvents(this.inbox, this.writeShut);
   }
   protected override socketIoctl(task: TaskContext, request: number, arg: number): number {
+    // Ping sockets have no answer to these two.
+    if (this.type === C.SOCK_DGRAM) return super.socketIoctl(task, request, arg);
     if (request === SIOCINQ) task.mem.writeU32(arg, this.inbox.peek()?.data.length ?? 0);
     else if (request === SIOCOUTQ) task.mem.writeU32(arg, 0);
     else return super.socketIoctl(task, request, arg);
@@ -164,9 +185,19 @@ abstract class MessageSocket extends InetSocket {
   }
 }
 
+/** Data that waits under MSG_MORE. */
+interface Waiting {
+  parts: Uint8Array[];
+  size: number;
+  path: Path;
+  choice: SendChoice;
+}
+
 export class RawSocket extends MessageSocket {
+  private waiting: Waiting | null = null;
   /** ICMP types to leave out, one bit each. */
   private icmpFilter = 0;
+  private retired = false;
   private icmp6Filter = new Uint32Array(8);
   /** Where in the payload the kernel puts a checksum, or -1. */
   private sumAt: number;
@@ -179,25 +210,48 @@ export class RawSocket extends MessageSocket {
   }
 
   override bind(task: TaskContext, address: Uint8Array): void {
-    // The port has no meaning here.
+    if (this.remoteIp !== null) fail(EINVAL);
+    // The port has no meaning here, and nobody looks at the family.
     const b = address.slice();
     if (b.length >= 4) b[2] = b[3] = 0;
+    if (b.length >= 16 && this.family === C.AF_INET) b.set([C.AF_INET, 0]);
     const e = this.readBind(task, b);
     this.localIp = e.ip;
     this.bound = !isAny(e.ip);
     if (e.scope && this.boundDevice === 0) this.boundDevice = e.scope;
   }
+  /** Connecting to nobody takes everything away, and nothing arrives any more. */
+  protected override disconnected(): void {
+    this.localIp = this.noAddress;
+    this.retired = true;
+    this.ns.raw.remove(this);
+  }
   override address(peer: boolean): Uint8Array {
     const b = super.address(peer);
-    if (!peer) put16(b, 2, this.protocol);
+    if (!peer) put16(b, 2, this.retired ? 0 : this.protocol);
     return b;
   }
 
-  protected override transmit(data: Uint8Array, to: Endpoint, choice: SendChoice): number {
+  protected override transmit(data: Uint8Array, to: Endpoint, choice: SendChoice, more: boolean): number {
     // Without type and code there is nothing that routing rules could look at.
     if (!this.headerIncluded && (this.protocol === C.IPPROTO_ICMP || this.protocol === C.IPPROTO_ICMPV6) && data.length < 2) return -EFAULT;
-    const path = this.route(to.ip, to.port, choice);
+    const path = this.route(to.ip, 0, { ...choice, sport: 0 });
     if (this.headerIncluded) return this.sendWhole(data, path, choice);
+    if (!more && !this.waiting) return this.sendPart(data, path, choice);
+    const w = (this.waiting ??= { parts: [], size: 0, path, choice });
+    w.parts.push(data);
+    w.size += data.length;
+    if (w.size > MAX_PAYLOAD) {
+      this.waiting = null;
+      return -EMSGSIZE;
+    }
+    if (more) return 0;
+    this.waiting = null;
+    // The first piece decided about the way, but the last one knows the destination.
+    return this.sendPart(concat(w.parts), { ...w.path, src: path.src, dst: path.dst }, w.choice);
+  }
+  /** Everything behind the IP header. */
+  private sendPart(data: Uint8Array, path: Path, choice: SendChoice): number {
     const p = Packet.make(data.length);
     p.buf.set(data, p.off);
     if (this.sumAt >= 0 && typeof path.dst === 'string') {
@@ -317,8 +371,12 @@ export class RawSocket extends MessageSocket {
 
 /** Echo requests for everybody. The local port is the identifier of the requests. */
 export class PingSocket extends MessageSocket {
+  private idByUser = false;
+
   constructor(task: TaskContext | null, ns: NetNamespace, family: number, protocol: number) {
     super(task, ns, family, C.SOCK_DGRAM, protocol);
+    this.inbox.hidesLength = true;
+    this.least = 8;
   }
 
   override bind(task: TaskContext, address: Uint8Array): void {
@@ -326,28 +384,41 @@ export class PingSocket extends MessageSocket {
     const port = b.length >= 4 ? get16(b, 2) : 0;
     if (b.length >= 4) b[2] = b[3] = 0;
     const e = this.readBind(task, b);
+    if (isMulticast(e.ip) || (typeof e.ip === 'number' && e.ip !== 0 && this.ns.routes.addressType(e.ip) === RTN_BROADCAST)) fail(EADDRNOTAVAIL);
     if (this.localPort !== 0) fail(EINVAL);
     this.ns.raw.claimId(this, port);
     this.localIp = e.ip;
     this.bound = !isAny(e.ip);
+    this.idByUser = port !== 0;
   }
-  override connect(task: TaskContext, address: Uint8Array): number {
-    const r = super.connect(task, address);
+  override send(task: TaskContext, m: Message): Maybe<number> {
+    // Even a send that fails gives the socket an identifier.
+    this.connecting();
+    return super.send(task, m);
+  }
+  protected override check(m: Message): number | Uint8Array {
+    const data = m.data.takeAll();
+    if (data[0] !== (this.family === C.AF_INET ? 8 : 128) || data[1] !== 0) return -EINVAL;
+    return data;
+  }
+  protected override connecting(): void {
     if (this.localPort === 0) this.ns.raw.claimId(this, 0);
-    return r;
+  }
+  protected override disconnected(): void {
+    if (!this.bound) this.localIp = this.noAddress;
+    if (this.idByUser || this.localPort === 0) return;
+    this.ns.raw.releaseId(this);
+    this.localPort = 0;
   }
 
   protected override transmit(data: Uint8Array, to: Endpoint, choice: SendChoice): number {
-    const v4 = this.family === C.AF_INET;
-    if (data.length < 8) return -EINVAL;
-    if (data[0] !== (v4 ? 8 : 128) || data[1] !== 0) return -EINVAL;
-    const path = this.route(to.ip, to.port, choice);
-    if (this.localPort === 0) this.ns.raw.claimId(this, 0);
+    const path = this.route(to.ip, 0, { ...choice, sport: 0 });
+    if (this.writeShut) return -EPIPE;
     const p = Packet.make(data.length);
     p.buf.set(data, p.off);
     put16(p.buf, p.off + 4, this.localPort);
     put16(p.buf, p.off + 2, 0);
-    if (v4) put16(p.buf, p.off + 2, checksum(p.buf, p.off, p.end));
+    if (this.family === C.AF_INET) put16(p.buf, p.off + 2, checksum(p.buf, p.off, p.end));
     else p.unsummed = true;
     return this.sendVia(p, path, choice, this.protocol);
   }
@@ -356,13 +427,9 @@ export class PingSocket extends MessageSocket {
     return e;
   }
 
-  offer(p: Packet, dev: NetDevice): void {
-    if (!isAny(this.localIp) && this.localIp !== p.dst) return;
-    if (this.remoteIp !== null && this.remoteIp !== p.src) return;
-    if (this.boundDevice !== 0 && this.boundDevice !== dev.index) return;
-    if (p.unsummed) finishAnySum(p);
-    p.flatten();
-    this.keep(p, p.transport);
+  /** The identifier says enough, so also answers from others than the peer are welcome. */
+  wants(p: Packet, dev: NetDevice): boolean {
+    return (isAny(this.localIp) || this.localIp === p.dst) && (this.boundDevice === 0 || this.boundDevice === dev.index);
   }
 
   protected override shut(): void {
@@ -377,6 +444,7 @@ export class RawSockets {
   private readonly sockets = new Set<RawSocket>();
   /** Ping sockets by family and identifier. */
   private readonly ids = new Map<number, PingSocket[]>();
+  private lastId: number | null = null;
 
   constructor(ns: NetNamespace) {
     this.ns = ns;
@@ -439,10 +507,10 @@ export class RawSockets {
   }
   claimId(s: PingSocket, id: number): void {
     if (id === 0) {
-      const start = get16(this.ns.kernel.random(2), 0);
+      this.lastId ??= get16(this.ns.kernel.random(2), 0);
       for (let i = 0; i < 65535 && id === 0; i++) {
-        const candidate = ((start + i) % 65535) + 1;
-        if (!this.ids.has(this.key(s, candidate))) id = candidate;
+        this.lastId = (this.lastId % 65535) + 1;
+        if (!this.ids.has(this.key(s, this.lastId))) id = this.lastId;
       }
       if (id === 0) fail(EAGAIN);
     } else {
@@ -466,7 +534,12 @@ export class RawSockets {
   pingReply(p: Packet, dev: NetDevice): void {
     if (this.ids.size === 0 || p.end - p.transport < 8) return;
     const id = get16(p.buf, p.transport + 4) + (typeof p.dst === 'number' ? 0 : 65536);
-    for (const s of (this.ids.get(id) ?? []).slice()) s.offer(p, dev);
+    // Of those who share the identifier only the last gets it.
+    const s = this.ids.get(id)?.findLast((o) => o.wants(p, dev));
+    if (!s) return;
+    if (p.unsummed) finishAnySum(p);
+    p.flatten();
+    s.keep(p, p.transport);
   }
   pingError(n: IcmpNotice): void {
     const q = n.quoted;

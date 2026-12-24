@@ -10,6 +10,8 @@ import type { NetNamespace } from '../net/namespace.ts';
 export interface FileTable {
   /** The file behind a descriptor. Throws EBADF. Files opened with O_PATH only count when asked for. */
   get(fd: number, allowPath?: boolean): OpenFile;
+  /** The next free descriptor, without taking it. Throws EMFILE when there is none. */
+  reserve(min?: number): number;
   /** Put a file into the lowest free slot at or above `min`. Takes over the caller's reference. */
   install(file: OpenFile, closeOnExec: boolean, min?: number): number;
   /** The slot is freed and the reference dropped. */

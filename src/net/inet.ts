@@ -4,6 +4,7 @@ import { CAP_NET_BIND_SERVICE } from '../kernel/cred.ts';
 import {
   EACCES, EADDRNOTAVAIL, EAFNOSUPPORT, EINVAL, ENETUNREACH, ENODEV, ENOPROTOOPT, ENOTCONN, EOPNOTSUPP, EPERM, fail,
 } from '../kernel/errno.ts';
+import { POLLERR, POLLHUP, POLLIN, POLLOUT, POLLPRI, POLLRDHUP, POLLRDNORM, POLLWRBAND, POLLWRNORM } from '../kernel/wait.ts';
 import { StructReader, StructWriter } from '../lib/struct.ts';
 import { ANY6, isAny, isLinkLocal6, isMapped, isMulticast, readIp4, readIp6, toMapped, writeIp } from './addr.ts';
 import type { Ip, Ip6 } from './addr.ts';
@@ -13,6 +14,7 @@ import * as C from './constants.ts';
 import type { NetDevice } from './device.ts';
 import { RT_SCOPE_HOST, RT_SCOPE_UNIVERSE, RTN_BROADCAST, RTN_LOCAL, RTN_MULTICAST } from './fib.ts';
 import type { IcmpNotice } from './icmp.ts';
+import type { Inbox } from './inbox.ts';
 import { getIp6Option, getIpOption, setIp6Option, setIpOption } from './ipopt.ts';
 import type { NetNamespace } from './namespace.ts';
 import type { Packet } from './packet.ts';
@@ -49,6 +51,8 @@ export interface SendChoice {
   segment: number;
   /** Only to hosts that are on the link, SO_DONTROUTE. */
   direct: boolean;
+  /** The port that rules see, when it is not the one of the socket. */
+  sport?: number;
 }
 
 export abstract class InetSocket extends Socket {
@@ -132,8 +136,20 @@ export abstract class InetSocket extends Socket {
   }
   override address(peer: boolean): Uint8Array {
     if (!peer) return this.endpoint(this.localIp, this.localPort, this.boundDevice || this.scope);
-    if (this.remoteIp === null || (this.remotePort === 0 && this.type !== C.SOCK_RAW)) return fail(ENOTCONN);
+    if (this.remoteIp === null || this.remotePort === 0) return fail(ENOTCONN);
     return this.endpoint(this.remoteIp, this.remotePort, this.scope);
+  }
+
+  /** What poll(2) tells about a socket with whole messages. */
+  protected datagramEvents(inbox: Inbox<Packet>, writeShut: boolean): number {
+    let events = POLLOUT | POLLWRNORM | POLLWRBAND;
+    if (inbox.length > 0) events |= POLLIN | POLLRDNORM;
+    if (this.pendingError !== 0 || this.errors.length > 0) events |= POLLERR | (this.selectErrorQueue ? POLLPRI : 0);
+    if (inbox.ended) {
+      events |= POLLRDHUP | POLLIN | POLLRDNORM;
+      if (writeShut) events |= POLLHUP;
+    }
+    return events;
   }
 
   /** The checks of bind(2) that all protocols share. */
@@ -180,7 +196,12 @@ export abstract class InetSocket extends Socket {
 
   /** The way for connect(2), which does not care about source routes. They only matter for what is sent later. */
   routeToPeer(e: Endpoint): Path {
-    const path = this.route(e.ip, e.port, { ...this.choice(e.ip, e.scope), options: NO_OPTIONS });
+    // For the rules a raw socket that connects has the port that getsockname(2) shows.
+    const sport = this.type === C.SOCK_RAW ? this.protocol : this.localPort;
+    const choice = { ...this.choice(e.ip, e.scope), options: NO_OPTIONS, sport };
+    let path = this.route(e.ip, e.port, choice);
+    // Rules can look at the source, which is only known now.
+    if (choice.src === null && isAny(this.localIp)) path = this.route(path.dst, e.port, { ...choice, src: path.src });
     return this.ipOptions === null ? path : { ...path, generation: 0 };
   }
   /** Find the way to `dst` and check that we may use it. Fails with the error of the call. */
@@ -193,7 +214,7 @@ export abstract class InetSocket extends Socket {
       this.ns.routes,
       query(dst, {
         src, oif: choice.oif, tos: choice.tos, mark: choice.mark, uid: this.creator.uid, protocol: this.protocol,
-        sport: this.localPort, dport: port, minScope: nearest(dst, choice.direct),
+        sport: choice.sport ?? this.localPort, dport: port, minScope: nearest(dst, choice.direct),
       }),
       typeof dst === 'number' ? (choice.options ?? this.ipOptions) : null,
     );

@@ -6,7 +6,7 @@ import { join, resolve } from 'node:path';
 import type { FileTable, ProcessIdentity, TaskContext } from '../../../src/kernel/context.ts';
 import { Cred } from '../../../src/kernel/cred.ts';
 import type { UserNamespace } from '../../../src/kernel/cred.ts';
-import { EADDRINUSE, EBADF, ECONNREFUSED, EFAULT, EINVAL, ENAMETOOLONG, ENOENT, Errno, fail } from '../../../src/kernel/errno.ts';
+import { EADDRINUSE, EBADF, ECONNREFUSED, EFAULT, EINVAL, EMFILE, ENAMETOOLONG, ENOENT, Errno, fail } from '../../../src/kernel/errno.ts';
 import { UserBuf } from '../../../src/kernel/iobuf.ts';
 import type { IoBuf, UserMemory } from '../../../src/kernel/iobuf.ts';
 import type { SyscallName } from '../../../src/kernel/nr.ts';
@@ -172,6 +172,14 @@ class TextFile extends OpenFile {
   }
 }
 
+/** The descriptor that the real kernel would give out next. */
+function freeDescriptor(tid: number, min: number): number {
+  const used = new Set(fs.readdirSync(`/proc/${tid}/fd`).map(Number));
+  let fd = min;
+  while (used.has(fd)) fd++;
+  const most = Number(/^Max open files\s+(\d+)/m.exec(fs.readFileSync(`/proc/${tid}/limits`, 'latin1'))![1]);
+  return fd < most ? fd : fail(EMFILE);
+}
 const link = (path: string): string => {
   try {
     return fs.readlinkSync(path);
@@ -214,6 +222,7 @@ class RemoteTask implements TaskContext {
         if (file instanceof ForeignFile) this.borrowed.push(file);
         return file;
       },
+      reserve: (min = 0) => freeDescriptor(tid, min),
       install: (file, closeOnExec) => run.install(id, file, closeOnExec),
       close: () => 0,
     };

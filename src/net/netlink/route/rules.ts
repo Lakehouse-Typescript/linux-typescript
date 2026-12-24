@@ -69,17 +69,19 @@ function read(q: Query): Rule {
   r.mark = mark?.u32 ?? 0;
   r.markMask = a.get(FRA.FWMASK)?.u32 ?? (mark && r.mark !== 0 ? 0xffffffff : 0);
   r.target = a.get(FRA.GOTO)?.u32 ?? 0;
-  const pair = (type: number, half: 2 | 4): [number, number] | null => {
+  const pair = (type: number, half: 2 | 4, name: string): [number, number] | null => {
     const b = a.get(type)?.bytes;
     if (!b) return null;
     if (b.length < half * 2) refuse(EINVAL, 'Invalid range');
     const dv = new DataView(b.buffer, b.byteOffset);
     const p: [number, number] = half === 2 ? [dv.getUint16(0, true), dv.getUint16(2, true)] : [dv.getUint32(0, true), dv.getUint32(4, true)];
-    return p[0] <= p[1] ? p : refuse(EINVAL, half === 2 ? 'Invalid port range' : 'Invalid uid range');
+    // The first and the last port cannot be part of a range.
+    const fits = p[0] <= p[1] && (half === 4 || (p[0] > 0 && p[1] < 0xffff));
+    return fits ? p : refuse(EINVAL, `Invalid ${name} range`);
   };
-  r.uids = pair(FRA.UID_RANGE, 4);
-  r.sports = pair(FRA.SPORT_RANGE, 2);
-  r.dports = pair(FRA.DPORT_RANGE, 2);
+  r.uids = pair(FRA.UID_RANGE, 4, 'uid');
+  r.sports = pair(FRA.SPORT_RANGE, 2, 'sport');
+  r.dports = pair(FRA.DPORT_RANGE, 2, 'dport');
   r.ipProtocol = a.get(FRA.IP_PROTO)?.u8 ?? 0;
   r.suppressPrefix = a.get(FRA.SUPPRESS_PREFIXLEN)?.i32 ?? -1;
   r.suppressGroup = a.get(FRA.SUPPRESS_IFGROUP)?.i32 ?? -1;

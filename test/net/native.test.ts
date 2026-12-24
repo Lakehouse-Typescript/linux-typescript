@@ -45,11 +45,13 @@ suite('as on Linux', { skip, concurrency: 2 }, () => {
     'tcp_segments', 'link_news', 'ip_packets', 'netfilter', 'tcp_states', 'own_addresses', 'icmp_errors', 'tcp_ports',
     'udp_sockets', 'netlink_dumps', 'unix_sockets', 'descriptors', 'udp_lite', 'router_news', 'group_sources', 'socket_filters', 'unix_shutdown',
     'net_settings', 'stream_reads', 'near_routes', 'raw_counters',
+    'bind_again', 'rules_on_connect', 'raw_messages', 'full_tables',
   ];
   for (const script of scripts) {
     test(script, () => compare(script, [], script));
   }
   test('random calls', () => compare('random_calls', ['1', '60', '40'], 'random_calls'));
+  test('random messages', () => compare('random_calls', ['1', '60', '40', 'raw,icmp,ping,udplite'], 'random_messages'));
 
   const more = process.env.NET_RANDOM?.split(' ');
   if (more) test('other random calls', { timeout: 3600_000 }, () => compare('random_calls', more, null));

@@ -1,11 +1,12 @@
 """How reads of a stream that want more than there is treat errors, and whether peeking waits."""
+import ctypes
 import errno
 import select
 import socket
 import struct
 import time
 
-PEEK, WAITALL, DONTWAIT = socket.MSG_PEEK, socket.MSG_WAITALL, socket.MSG_DONTWAIT
+OOB, PEEK, WAITALL, DONTWAIT = socket.MSG_OOB, socket.MSG_PEEK, socket.MSG_WAITALL, socket.MSG_DONTWAIT
 SO_PEEK_OFF = 42
 
 
@@ -64,3 +65,18 @@ for kind in 'unix', 'tcp':
                 start = time.monotonic()
                 got = tried(lambda: a.recv(9, flags))
                 print(kind, offset, hex(flags), low, len(pieces), got, 'waited' if time.monotonic() - start > 0.05 else 'at once', a.getsockopt(socket.SOL_SOCKET, SO_PEEK_OFF))
+
+# Python does not even ask the system for nothing.
+libc = ctypes.CDLL(None, use_errno=True)
+for inline in 0, 1:
+    for flags in OOB, OOB | PEEK:
+        for where, size in (None, 0), (8, 0), (8, 1), (8, 5):
+            a, b = pair('tcp')
+            a.setsockopt(socket.SOL_SOCKET, socket.SO_OOBINLINE, inline)
+            b.send(b'abU', OOB)
+            b.send(b'cd')
+            out = [mask(a)]
+            for i in 0, 1:
+                ctypes.set_errno(0)
+                out += [libc.recv(a.fileno(), ctypes.c_void_p(where), size, flags), errno.errorcode.get(ctypes.get_errno()), mask(a)]
+            print('urgent', inline, hex(flags), where, size, *out)

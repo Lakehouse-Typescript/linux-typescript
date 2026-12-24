@@ -1,6 +1,6 @@
 /** Routing tables and policy rules, for both families. See ip-route(8), ip-rule(8) and rtnetlink(7). */
 import { EACCES, EEXIST, EHOSTUNREACH, EINVAL, ENETUNREACH, ENOENT, fail } from '../kernel/errno.ts';
-import { inNetwork, ipBits, network } from './addr.ts';
+import { ANY6, inNetwork, ipBits, network } from './addr.ts';
 import type { Ip } from './addr.ts';
 import { AF_INET } from './constants.ts';
 import type { NetDevice } from './device.ts';
@@ -269,7 +269,7 @@ export class Fib {
     if (rule.iif !== '' && devName(q.iif) !== rule.iif) ok = false;
     else if (rule.oif !== '' && devName(q.oif) !== rule.oif) ok = false;
     else if (((q.mark ^ rule.mark) & rule.markMask) !== 0) ok = false;
-    else if (rule.from !== null && rule.fromPrefix > 0 && (q.src === null || !inNetwork(q.src, rule.from, rule.fromPrefix))) ok = false;
+    else if (rule.from !== null && rule.fromPrefix > 0 && !inNetwork(q.src ?? (typeof q.dst === 'number' ? 0 : ANY6), rule.from, rule.fromPrefix)) ok = false;
     else if (rule.to !== null && rule.toPrefix > 0 && !inNetwork(q.dst, rule.to, rule.toPrefix)) ok = false;
     else if (rule.tos !== 0 && rule.tos !== (q.tos & 0xfc)) ok = false;
     else if (rule.uids && (q.uid < rule.uids[0] || q.uid > rule.uids[1])) ok = false;

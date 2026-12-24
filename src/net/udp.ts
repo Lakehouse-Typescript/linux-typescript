@@ -4,7 +4,6 @@ import {
   EADDRINUSE, EAGAIN, EDESTADDRREQ, EINVAL, EMSGSIZE, ENETUNREACH, ENOBUFS, ENOPROTOOPT, ENOTCONN, EOPNOTSUPP, EPERM, fail,
 } from '../kernel/errno.ts';
 import type { Maybe } from '../kernel/wait.ts';
-import { POLLERR, POLLHUP, POLLIN, POLLOUT, POLLPRI, POLLRDHUP, POLLRDNORM, POLLWRBAND, POLLWRNORM } from '../kernel/wait.ts';
 import { concat } from '../lib/bytes.ts';
 import { ANY6, isAny, isMulticast } from './addr.ts';
 import type { Ip } from './addr.ts';
@@ -84,6 +83,8 @@ export class UdpSocket extends InetSocket {
   override bind(task: TaskContext, address: Uint8Array): void {
     const e = this.readBind(task, address);
     if (this.localPort !== 0) fail(EINVAL);
+    // Also what an earlier bind left is gone if this one fails.
+    this.localIp = this.family === C.AF_INET6 ? ANY6 : 0;
     if (e.port !== 0 || !this.bindWithoutPort) this.table.claim(this, e.ip, e.port);
     this.localIp = e.ip;
     this.bound = true;
@@ -147,9 +148,9 @@ export class UdpSocket extends InetSocket {
   override send(task: TaskContext, m: Message): Maybe<number> {
     // Even a send that fails gives the socket a port.
     this.autobind();
-    if (m.flags & C.MSG_OOB) return -EOPNOTSUPP;
     const size = m.data.left;
     if (size > 65535) return -EMSGSIZE;
+    if (m.flags & C.MSG_OOB) return -EOPNOTSUPP;
     if (this.corked) {
       // The destination was chosen by the first piece.
       if (m.name && addressFamily(m.name) !== C.AF_UNSPEC && addressFamily(m.name) !== C.AF_INET && addressFamily(m.name) !== C.AF_INET6) return -EINVAL;
@@ -325,14 +326,7 @@ export class UdpSocket extends InetSocket {
   }
 
   override poll(): number {
-    let events = POLLOUT | POLLWRNORM | POLLWRBAND;
-    if (this.inbox.length > 0) events |= POLLIN | POLLRDNORM;
-    if (this.pendingError !== 0 || this.errors.length > 0) events |= POLLERR | (this.selectErrorQueue ? POLLPRI : 0);
-    if (this.inbox.ended) {
-      events |= POLLRDHUP | POLLIN | POLLRDNORM;
-      if (this.writeShut) events |= POLLHUP;
-    }
-    return events;
+    return this.datagramEvents(this.inbox, this.writeShut);
   }
 
   protected override socketIoctl(task: TaskContext, request: number, arg: number): number {

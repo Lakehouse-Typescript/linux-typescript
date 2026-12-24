@@ -1,0 +1,66 @@
+# 0 free
+closed bad flags EBADF accept EBADF
+null bad flags EINVAL accept EMFILE
+idle bad flags EINVAL accept EMFILE
+datagrams bad flags EINVAL accept EMFILE
+tcp bad flags EINVAL accept EMFILE
+unix bad flags EINVAL accept EMFILE
+1 1 0 socket EMFILE pair EMFILE -7 -7 nowhere EMFILE
+1 1 99 socket EPROTONOSUPPORT pair EMFILE -7 -7 nowhere EMFILE
+1 9 0 socket ESOCKTNOSUPPORT pair EMFILE -7 -7 nowhere EMFILE
+1 1048577 0 socket EINVAL pair EINVAL -7 -7 nowhere EINVAL
+2 1 0 socket EMFILE pair EMFILE -7 -7 nowhere EMFILE
+2 2 0 socket EMFILE pair EMFILE -7 -7 nowhere EMFILE
+2 1 99 socket EPROTONOSUPPORT pair EMFILE -7 -7 nowhere EMFILE
+2 9 0 socket ESOCKTNOSUPPORT pair EMFILE -7 -7 nowhere EMFILE
+2 3 1 socket EMFILE pair EMFILE -7 -7 nowhere EMFILE
+17 3 0 socket EMFILE pair EMFILE -7 -7 nowhere EMFILE
+16 3 0 socket EMFILE pair EMFILE -7 -7 nowhere EMFILE
+16 3 99 socket EPROTONOSUPPORT pair EMFILE -7 -7 nowhere EMFILE
+99 1 0 socket EAFNOSUPPORT pair EMFILE -7 -7 nowhere EMFILE
+-1 1 0 socket EAFNOSUPPORT pair EMFILE -7 -7 nowhere EMFILE
+# 1 free
+closed bad flags EBADF accept EBADF
+null bad flags EINVAL accept ENOTSOCK
+idle bad flags EINVAL accept EINVAL
+datagrams bad flags EINVAL accept ENOTSUP
+tcp bad flags EINVAL accept made
+unix bad flags EINVAL accept made
+1 1 0 socket made pair EMFILE -7 -7 nowhere EMFILE
+1 1 99 socket EPROTONOSUPPORT pair EMFILE -7 -7 nowhere EMFILE
+1 9 0 socket ESOCKTNOSUPPORT pair EMFILE -7 -7 nowhere EMFILE
+1 1048577 0 socket EINVAL pair EINVAL -7 -7 nowhere EINVAL
+2 1 0 socket made pair EMFILE -7 -7 nowhere EMFILE
+2 2 0 socket made pair EMFILE -7 -7 nowhere EMFILE
+2 1 99 socket EPROTONOSUPPORT pair EMFILE -7 -7 nowhere EMFILE
+2 9 0 socket ESOCKTNOSUPPORT pair EMFILE -7 -7 nowhere EMFILE
+2 3 1 socket made pair EMFILE -7 -7 nowhere EMFILE
+17 3 0 socket made pair EMFILE -7 -7 nowhere EMFILE
+16 3 0 socket made pair EMFILE -7 -7 nowhere EMFILE
+16 3 99 socket EPROTONOSUPPORT pair EMFILE -7 -7 nowhere EMFILE
+99 1 0 socket EAFNOSUPPORT pair EMFILE -7 -7 nowhere EMFILE
+-1 1 0 socket EAFNOSUPPORT pair EMFILE -7 -7 nowhere EMFILE
+# 2 free
+closed bad flags EBADF accept EBADF
+null bad flags EINVAL accept ENOTSOCK
+idle bad flags EINVAL accept EINVAL
+datagrams bad flags EINVAL accept ENOTSUP
+tcp bad flags EINVAL accept made
+unix bad flags EINVAL accept made
+1 1 0 socket made pair 0 a number a number nowhere EFAULT
+1 1 99 socket EPROTONOSUPPORT pair EPROTONOSUPPORT a number a number nowhere EFAULT
+1 9 0 socket ESOCKTNOSUPPORT pair ESOCKTNOSUPPORT a number a number nowhere EFAULT
+1 1048577 0 socket EINVAL pair EINVAL -7 -7 nowhere EINVAL
+2 1 0 socket made pair ENOTSUP a number a number nowhere EFAULT
+2 2 0 socket made pair ENOTSUP a number a number nowhere EFAULT
+2 1 99 socket EPROTONOSUPPORT pair EPROTONOSUPPORT a number a number nowhere EFAULT
+2 9 0 socket ESOCKTNOSUPPORT pair ESOCKTNOSUPPORT a number a number nowhere EFAULT
+2 3 1 socket made pair ENOTSUP a number a number nowhere EFAULT
+17 3 0 socket made pair ENOTSUP a number a number nowhere EFAULT
+16 3 0 socket made pair ENOTSUP a number a number nowhere EFAULT
+16 3 99 socket EPROTONOSUPPORT pair EPROTONOSUPPORT a number a number nowhere EFAULT
+99 1 0 socket EAFNOSUPPORT pair EAFNOSUPPORT a number a number nowhere EFAULT
+-1 1 0 socket EAFNOSUPPORT pair EAFNOSUPPORT a number a number nowhere EFAULT
+# the rest of the queue
+b'2'
+b'2'

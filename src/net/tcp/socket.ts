@@ -9,6 +9,7 @@ import type { Blocking, Maybe } from '../../kernel/wait.ts';
 import {
   POLLERR, POLLHUP, POLLIN, POLLOUT, POLLPRI, POLLRDHUP, POLLRDNORM, POLLWRNORM,
 } from '../../kernel/wait.ts';
+import type { Ip } from '../addr.ts';
 import { ANY6, isAny, isMulticast, LOOPBACK6 } from '../addr.ts';
 import { addTimestamp, control32, parseControl } from '../cmsg.ts';
 import * as C from '../constants.ts';
@@ -136,7 +137,8 @@ export class TcpSocket extends InetSocket {
       this.ipByUser = true;
       return;
     }
-    if (!this.ipByUser) this.localIp = this.family === C.AF_INET6 ? ANY6 : 0;
+    // Also what an earlier bind left is gone if this one fails.
+    this.localIp = this.family === C.AF_INET6 ? ANY6 : 0;
     this.ns.tcp.claim(this, e.ip, e.port);
     this.portGone = false;
     this.localIp = e.ip;
@@ -157,8 +159,8 @@ export class TcpSocket extends InetSocket {
       return 0;
     }
     if (this.progress === CONNECTED || this.accepting) return -EISCONN;
-    if (this.spent) fail(EINVAL);
     if (this.progress === CONNECTING) {
+      if (this.spent) return -EINVAL;
       const known = this.outcome();
       if (known !== null) return known;
       if (nonBlocking) return -EALREADY;
@@ -211,25 +213,45 @@ export class TcpSocket extends InetSocket {
     if (this.family === C.AF_INET6 && typeof ip === 'number' && this.v6only) fail(ENETUNREACH);
     if (ip === ANY6) ip = LOOPBACK6;
     const choice = this.choice(ip, e.scope);
-    this.forgetPort();
-    this.wasConnected = true;
+    this.wasConnected ||= !this.spent;
     const src = isAny(this.localIp) ? null : this.localIp;
     if (src !== null && typeof src !== typeof ip) fail(ENETUNREACH);
-    const path = pathWith(
-      this.ns.routes,
-      query(ip, {
-        src, oif: choice.oif, tos: choice.tos, mark: choice.mark, uid: this.creator.uid, protocol: C.IPPROTO_TCP,
-        sport: this.localPort, dport: e.port, minScope: nearest(ip, choice.direct),
-      }),
-      typeof ip === 'number' ? this.ipOptions : null,
-    );
-    if (typeof path === 'number') {
-      if (path === -ENETUNREACH) this.ns.mib.ip.OutNoRoutes++;
-      return fail(-path);
-    }
-    if (path.type !== RTN_UNICAST && path.type !== RTN_LOCAL) fail(ENETUNREACH);
+    const pathFrom = (from: Ip | null, to = ip): Path => {
+      const path = pathWith(
+        this.ns.routes,
+        query(to, {
+          src: from, oif: choice.oif, tos: choice.tos, mark: choice.mark, uid: this.creator.uid, protocol: C.IPPROTO_TCP,
+          sport: this.localPort, dport: e.port, minScope: nearest(ip, choice.direct),
+        }),
+        typeof ip === 'number' ? this.ipOptions : null,
+      );
+      if (typeof path === 'number') {
+        if (path === -ENETUNREACH) this.ns.mib.ip.OutNoRoutes++;
+        return fail(-path);
+      }
+      return path.type === RTN_UNICAST || path.type === RTN_LOCAL ? path : fail(ENETUNREACH);
+    };
+    let path = pathFrom(src);
+    // Rules can look at the source, which is only known now, and at the port, which has to fit the source.
+    if (src === null) path = pathFrom(path.src, path.dst);
+    const known = this.localPort;
+    this.forgetPort();
     this.ns.tcp.claimForConnect(this, path.src, path.dst, e.port);
+    if (this.localPort !== known) {
+      try {
+        path = pathFrom(path.src, path.dst);
+      } catch (e) {
+        this.givePortBack();
+        throw e;
+      }
+    }
     this.localIp = path.src;
+    if (this.spent) {
+      // Noticed so late that it has the same effect on names as an attempt that failed.
+      if (!this.ipByUser) this.localIp = this.family === C.AF_INET6 ? ANY6 : 0;
+      this.givePortBack();
+      fail(EINVAL);
+    }
     this.remoteIp = path.dst;
     this.remotePort = e.port;
     this.scope = e.scope;
@@ -665,13 +687,12 @@ export class TcpSocket extends InetSocket {
     if (conn.state === CLOSE) return -ENOTCONN;
     if (conn.urgentByte < 0) return -EAGAIN;
     m.result |= C.MSG_OOB;
-    if (m.data.left === 0) {
-      m.result |= C.MSG_TRUNC;
-      return 0;
-    }
-    m.data.put(new Uint8Array([conn.urgentByte]));
+    const byte = new Uint8Array([conn.urgentByte]);
+    // It also counts as read by somebody who has no room for it.
     if (!(m.flags & C.MSG_PEEK)) conn.urgentByte = -2;
-    return 1;
+    if (m.data.left > 0) return m.data.put(byte);
+    m.result |= C.MSG_TRUNC;
+    return 0;
   }
 
   // ---- the rest

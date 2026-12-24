@@ -1,0 +1,268 @@
+# raw two
+  send [b'ab', 32768, ('127.0.0.1', 0)] = 2 0
+  send [b'cd', 0, ('127.0.0.1', 0)] = 2 0 1>1 tos 0 ttl 64 size 24 61626364
+  the end
+# raw three
+  send [b'ab', 32768, ('127.0.0.1', 0)] = 2 0
+  send [b'c', 32768, ('127.0.0.1', 0)] = 1 0
+  send [b'e', 0, ('127.0.0.1', 0)] = 1 0 1>1 tos 0 ttl 64 size 24 61626365
+  send [b'f', 0, ('127.0.0.1', 0)] = 1 0 1>1 tos 0 ttl 64 size 21 66
+  the end
+# raw another place
+  send [b'ab', 32768, ('127.0.0.1', 0)] = 2 0
+  send [b'cd', 0, ('127.0.0.2', 0)] = 2 0 1>2 tos 0 ttl 64 size 24 61626364
+  the end
+# raw no way
+  send [b'ab', 32768, ('127.0.0.1', 0)] = 2 0
+  send [b'cd', 0, ('10.1.1.1', 0)] = ENETUNREACH 0
+  send [b'ef', 0, ('127.0.0.1', 0)] = 2 0 1>1 tos 0 ttl 64 size 24 61626566
+  the end
+# raw connected
+  connect [('127.0.0.1', 0)] = 0 0
+  send [b'ab', 32768, None] = 2 0
+  connect [('127.0.0.2', 0)] = 0 0
+  send [b'cd', 0, None] = 2 0 1>2 tos 0 ttl 64 size 24 61626364
+  the end
+# raw nobody
+  send [b'ab', 0, None] = EDESTADDRREQ 0
+  send [b'ab', 32768, ('127.0.0.1', 0)] = 2 0
+  send [b'cd', 0, None] = EDESTADDRREQ 0
+  send [b'ef', 0, ('127.0.0.1', 0)] = 2 0 1>1 tos 0 ttl 64 size 24 61626566
+  the end
+# raw urgent
+  send [b'ab', <MsgFlag.MSG_OOB: 1>, ('127.0.0.1', 0)] = ENOTSUP 0
+  send [b'ab', 32768, ('127.0.0.1', 0)] = 2 0
+  send [b'cd', <MsgFlag.MSG_OOB: 1>, ('127.0.0.1', 0)] = ENOTSUP 0
+  send [b'ef', 0, ('127.0.0.1', 0)] = 2 0 1>1 tos 0 ttl 64 size 24 61626566
+  the end
+# raw empty
+  send [b'', 32768, ('127.0.0.1', 0)] = 0 0
+  send [b'', 0, ('127.0.0.1', 0)] = 0 0 1>1 tos 0 ttl 64 size 20 
+  send [b'x', 32768, ('127.0.0.1', 0)] = 1 0
+  send [None, 0, ('127.0.0.1', 0)] = 0 0 1>1 tos 0 ttl 64 size 21 78
+  send [b'y', 0, ('127.0.0.1', 0)] = 1 0 1>1 tos 0 ttl 64 size 21 79
+  the end
+# raw left behind
+  send [b'x', 32768, ('127.0.0.1', 0)] = 1 0
+  send [b'x', 32768, ('127.0.0.1', 0)] = 1 0
+  the end
+# raw settings
+  send [b'x', 32768, ('127.0.0.1', 0)] = 1 0
+  setsockopt [0, 1, 16] = 0 0
+  setsockopt [0, 2, 9] = 0 0
+  send [b'x', 0, ('127.0.0.1', 0)] = 1 0 1>1 tos 0 ttl 9 size 22 7878
+  send [b'x', 0, ('127.0.0.1', 0)] = 1 0 1>1 tos 16 ttl 9 size 21 78
+  the end
+# raw large
+  send [b'xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx = 40000 0
+  send [b'yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy = EMSGSIZE 0
+  send [b'y', 0, ('127.0.0.1', 0)] = 1 0 1>1 tos 0 ttl 64 size 21 79
+  the end
+# raw too large
+  send [b'x', 32768, ('127.0.0.1', 0)] = 1 0
+  send [b'yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy = EMSGSIZE 0
+  send [b'yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy = EMSGSIZE 0
+  send [b'y', 0, ('127.0.0.1', 0)] = 1 0 1>1 tos 0 ttl 64 size 22 7879
+  the end
+# raw shut
+  connect [('127.0.0.1', 0)] = 0 0
+  send [b'x', 32768, None] = 1 0
+  shutdown [1] = 0 0
+  send [b'y', 0, None] = 1 0 1>1 tos 0 ttl 64 size 22 7879
+  send [None, 0, None] = 0 0 1>1 tos 0 ttl 64 size 20 
+  send [b'z', <MsgFlag.MSG_OOB: 1>, None] = ENOTSUP 0
+  the end
+# raw own header
+  send [b'x', 32768, ('127.0.0.1', 0)] = 1 0
+  setsockopt [0, 3, 1] = 0 0
+  send [b'yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy', 0, ('127.0.0.1', 0)] = 40 0
+  setsockopt [0, 3, 0] = 0 0
+  send [b'z', 0, ('127.0.0.1', 0)] = 1 0 1>1 tos 0 ttl 64 size 22 787a
+  the end
+# icmp two
+  send [b'ab', 32768, ('127.0.0.1', 0)] = 10 0
+  send [b'cd', 0, ('127.0.0.1', 0)] = 10 0 1>1 tos 0 ttl 64 size 40 08002077726f6e6720000100026162080000000001000263
+  the end
+# icmp three
+  send [b'ab', 32768, ('127.0.0.1', 0)] = 10 0
+  send [b'c', 32768, ('127.0.0.1', 0)] = 9 0
+  send [b'e', 0, ('127.0.0.1', 0)] = 9 0 1>1 tos 0 ttl 64 size 48 08002077726f6e6720000100026162080000000001000263
+  send [b'f', 0, ('127.0.0.1', 0)] = 9 0 1>1 tos 0 ttl 64 size 29 08002077726f6e67200001000266
+  the end
+# icmp another place
+  send [b'ab', 32768, ('127.0.0.1', 0)] = 10 0
+  send [b'cd', 0, ('127.0.0.2', 0)] = 10 0 1>2 tos 0 ttl 64 size 40 08002077726f6e6720000100026162080000000001000263
+  the end
+# icmp no way
+  send [b'ab', 32768, ('127.0.0.1', 0)] = 10 0
+  send [b'cd', 0, ('10.1.1.1', 0)] = ENETUNREACH 0
+  send [b'ef', 0, ('127.0.0.1', 0)] = 10 0 1>1 tos 0 ttl 64 size 40 08002077726f6e6720000100026162080000000001000265
+  the end
+# icmp connected
+  connect [('127.0.0.1', 0)] = 0 0
+  send [b'ab', 32768, None] = 10 0
+  connect [('127.0.0.2', 0)] = 0 0
+  send [b'cd', 0, None] = 10 0 1>2 tos 0 ttl 64 size 40 08002077726f6e6720000100026162080000000001000263
+  the end
+# icmp nobody
+  send [b'ab', 0, None] = EDESTADDRREQ 0
+  send [b'ab', 32768, ('127.0.0.1', 0)] = 10 0
+  send [b'cd', 0, None] = EDESTADDRREQ 0
+  send [b'ef', 0, ('127.0.0.1', 0)] = 10 0 1>1 tos 0 ttl 64 size 40 08002077726f6e6720000100026162080000000001000265
+  the end
+# icmp urgent
+  send [b'ab', <MsgFlag.MSG_OOB: 1>, ('127.0.0.1', 0)] = ENOTSUP 0
+  send [b'ab', 32768, ('127.0.0.1', 0)] = 10 0
+  send [b'cd', <MsgFlag.MSG_OOB: 1>, ('127.0.0.1', 0)] = ENOTSUP 0
+  send [b'ef', 0, ('127.0.0.1', 0)] = 10 0 1>1 tos 0 ttl 64 size 40 08002077726f6e6720000100026162080000000001000265
+  the end
+# icmp empty
+  send [b'', 32768, ('127.0.0.1', 0)] = 8 0
+  send [b'', 0, ('127.0.0.1', 0)] = 8 0 1>1 tos 0 ttl 64 size 36 08002077726f6e6720000100020800000000010002
+  send [b'x', 32768, ('127.0.0.1', 0)] = 9 0
+  send [None, 0, ('127.0.0.1', 0)] = EFAULT 0
+  send [b'y', 0, ('127.0.0.1', 0)] = 9 0 1>1 tos 0 ttl 64 size 38 08002077726f6e67200001000278080000000001000279
+  the end
+# icmp left behind
+  send [b'x', 32768, ('127.0.0.1', 0)] = 9 0
+  send [b'x', 32768, ('127.0.0.1', 0)] = 9 0
+  the end
+# icmp settings
+  send [b'x', 32768, ('127.0.0.1', 0)] = 9 0
+  setsockopt [0, 1, 16] = 0 0
+  setsockopt [0, 2, 9] = 0 0
+  send [b'x', 0, ('127.0.0.1', 0)] = 9 0 1>1 tos 0 ttl 9 size 38 08002077726f6e67200001000278080000000001000278
+  send [b'x', 0, ('127.0.0.1', 0)] = 9 0 1>1 tos 16 ttl 9 size 29 08002077726f6e67200001000278
+  the end
+# icmp large
+  send [b'xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx = 40008 0
+  send [b'yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy = EMSGSIZE 0
+  send [b'y', 0, ('127.0.0.1', 0)] = 9 0 1>1 tos 0 ttl 64 size 29 08002077726f6e67200001000279
+  the end
+# icmp too large
+  send [b'x', 32768, ('127.0.0.1', 0)] = 9 0
+  send [b'yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy = EMSGSIZE 0
+  send [b'yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy = EMSGSIZE 0
+  send [b'y', 0, ('127.0.0.1', 0)] = 9 0 1>1 tos 0 ttl 64 size 38 08002077726f6e67200001000278080000000001000279
+  the end
+# icmp shut
+  connect [('127.0.0.1', 0)] = 0 0
+  send [b'x', 32768, None] = 9 0
+  shutdown [1] = 0 0
+  send [b'y', 0, None] = 9 0 1>1 tos 0 ttl 64 size 38 08002077726f6e67200001000278080000000001000279
+  send [None, 0, None] = EFAULT 0
+  send [b'z', <MsgFlag.MSG_OOB: 1>, None] = ENOTSUP 0
+  the end
+# icmp own header
+  send [b'x', 32768, ('127.0.0.1', 0)] = 9 0
+  setsockopt [0, 3, 1] = 0 0
+  send [b'yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy', 0, ('127.0.0.1', 0)] = 48 0
+  setsockopt [0, 3, 0] = 0 0
+  send [b'z', 0, ('127.0.0.1', 0)] = 9 0 1>1 tos 0 ttl 64 size 38 08002077726f6e6720000100027808000000000100027a
+  the end
+# ping two
+  send [b'ab', 32768, ('127.0.0.1', 0)] = 10 0 1>1 tos 0 ttl 64 size 30 08002072696768742000026162
+  send [b'cd', 0, ('127.0.0.1', 0)] = 10 0 1>1 tos 0 ttl 64 size 30 08002072696768742000026364
+  the end
+# ping three
+  send [b'ab', 32768, ('127.0.0.1', 0)] = 10 0 1>1 tos 0 ttl 64 size 30 08002072696768742000026162
+  send [b'c', 32768, ('127.0.0.1', 0)] = 9 0 1>1 tos 0 ttl 64 size 29 080020726967687420000263
+  send [b'e', 0, ('127.0.0.1', 0)] = 9 0 1>1 tos 0 ttl 64 size 29 080020726967687420000265
+  send [b'f', 0, ('127.0.0.1', 0)] = 9 0 1>1 tos 0 ttl 64 size 29 080020726967687420000266
+  the end
+# ping another place
+  send [b'ab', 32768, ('127.0.0.1', 0)] = 10 0 1>1 tos 0 ttl 64 size 30 08002072696768742000026162
+  send [b'cd', 0, ('127.0.0.2', 0)] = 10 0 1>2 tos 0 ttl 64 size 30 08002072696768742000026364
+  the end
+# ping no way
+  send [b'ab', 32768, ('127.0.0.1', 0)] = 10 0 1>1 tos 0 ttl 64 size 30 08002072696768742000026162
+  send [b'cd', 0, ('10.1.1.1', 0)] = ENETUNREACH 0
+  send [b'ef', 0, ('127.0.0.1', 0)] = 10 0 1>1 tos 0 ttl 64 size 30 08002072696768742000026566
+  the end
+# ping connected
+  connect [('127.0.0.1', 0)] = 0 0
+  send [b'ab', 32768, None] = 10 0 1>1 tos 0 ttl 64 size 30 08002072696768742000026162
+  connect [('127.0.0.2', 0)] = 0 0
+  send [b'cd', 0, None] = 10 0 1>2 tos 0 ttl 64 size 30 08002072696768742000026364
+  the end
+# ping nobody
+  send [b'ab', 0, None] = EDESTADDRREQ 0
+  send [b'ab', 32768, ('127.0.0.1', 0)] = 10 0 1>1 tos 0 ttl 64 size 30 08002072696768742000026162
+  send [b'cd', 0, None] = EDESTADDRREQ 0
+  send [b'ef', 0, ('127.0.0.1', 0)] = 10 0 1>1 tos 0 ttl 64 size 30 08002072696768742000026566
+  the end
+# ping urgent
+  send [b'ab', <MsgFlag.MSG_OOB: 1>, ('127.0.0.1', 0)] = ENOTSUP 0
+  send [b'ab', 32768, ('127.0.0.1', 0)] = 10 0 1>1 tos 0 ttl 64 size 30 08002072696768742000026162
+  send [b'cd', <MsgFlag.MSG_OOB: 1>, ('127.0.0.1', 0)] = ENOTSUP 0
+  send [b'ef', 0, ('127.0.0.1', 0)] = 10 0 1>1 tos 0 ttl 64 size 30 08002072696768742000026566
+  the end
+# ping empty
+  send [b'', 32768, ('127.0.0.1', 0)] = 8 0 1>1 tos 0 ttl 64 size 28 0800207269676874200002
+  send [b'', 0, ('127.0.0.1', 0)] = 8 0 1>1 tos 0 ttl 64 size 28 0800207269676874200002
+  send [b'x', 32768, ('127.0.0.1', 0)] = 9 0 1>1 tos 0 ttl 64 size 29 080020726967687420000278
+  send [None, 0, ('127.0.0.1', 0)] = EINVAL 0
+  send [b'y', 0, ('127.0.0.1', 0)] = 9 0 1>1 tos 0 ttl 64 size 29 080020726967687420000279
+  the end
+# ping left behind
+  send [b'x', 32768, ('127.0.0.1', 0)] = 9 0 1>1 tos 0 ttl 64 size 29 080020726967687420000278
+  send [b'x', 32768, ('127.0.0.1', 0)] = 9 0 1>1 tos 0 ttl 64 size 29 080020726967687420000278
+  the end
+# ping settings
+  send [b'x', 32768, ('127.0.0.1', 0)] = 9 0 1>1 tos 0 ttl 64 size 29 080020726967687420000278
+  setsockopt [0, 1, 16] = 0 0
+  setsockopt [0, 2, 9] = 0 0
+  send [b'x', 0, ('127.0.0.1', 0)] = 9 0 1>1 tos 16 ttl 9 size 29 080020726967687420000278
+  send [b'x', 0, ('127.0.0.1', 0)] = 9 0 1>1 tos 16 ttl 9 size 29 080020726967687420000278
+  the end
+# ping large
+  send [b'xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx = 408 0 1>1 tos 0 ttl 64 size 428 080020726967687420000278787878787878787878787878
+  send [b'yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy = 408 0 1>1 tos 0 ttl 64 size 428 080020726967687420000279797979797979797979797979
+  send [b'y', 0, ('127.0.0.1', 0)] = 9 0 1>1 tos 0 ttl 64 size 29 080020726967687420000279
+  the end
+# ping too large
+  send [b'x', 32768, ('127.0.0.1', 0)] = 9 0 1>1 tos 0 ttl 64 size 29 080020726967687420000278
+  send [b'yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy = EMSGSIZE 0
+  send [b'yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy = EMSGSIZE 0
+  send [b'y', 0, ('127.0.0.1', 0)] = 9 0 1>1 tos 0 ttl 64 size 29 080020726967687420000279
+  the end
+# ping shut
+  connect [('127.0.0.1', 0)] = 0 0
+  send [b'x', 32768, None] = 9 0 1>1 tos 0 ttl 64 size 29 080020726967687420000278
+  shutdown [1] = 0 0
+  send [b'y', 0, None] = EPIPE 0
+  send [None, 0, None] = EINVAL 0
+  send [b'z', <MsgFlag.MSG_OOB: 1>, None] = ENOTSUP 0
+  the end
+# ping own header
+  send [b'x', 32768, ('127.0.0.1', 0)] = 9 0 1>1 tos 0 ttl 64 size 29 080020726967687420000278
+  setsockopt [0, 3, 1] = ENOPROTOOPT 0
+  send [b'yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy', 0, ('127.0.0.1', 0)] = 48 0 1>1 tos 0 ttl 64 size 68 080020726967687420000279797979797979797979797979
+  setsockopt [0, 3, 0] = ENOPROTOOPT 0
+  send [b'z', 0, ('127.0.0.1', 0)] = 9 0 1>1 tos 0 ttl 64 size 29 08002072696768742000027a
+  the end
+# one identifier
+(0, 0) 127.0.0.1 127.0.0.1 0 EADDRINUSE 8 EAGAIN 8 EAGAIN
+(0, 0) 127.0.0.1 127.0.0.2 0 EADDRINUSE 8 EAGAIN 8 EAGAIN
+(0, 0) 127.0.0.1 0.0.0.0 0 EADDRINUSE 8 EAGAIN 8 EAGAIN
+(0, 0) 0.0.0.0 127.0.0.1 0 EADDRINUSE 8 EAGAIN 8 EAGAIN
+(0, 0) 0.0.0.0 127.0.0.2 0 EADDRINUSE 8 EAGAIN 8 EAGAIN
+(0, 0) 0.0.0.0 0.0.0.0 0 EADDRINUSE 8 EAGAIN 8 EAGAIN
+(0, 1) 127.0.0.1 127.0.0.1 0 EADDRINUSE 8 EAGAIN 8 EAGAIN
+(0, 1) 127.0.0.1 127.0.0.2 0 EADDRINUSE 8 EAGAIN 8 EAGAIN
+(0, 1) 127.0.0.1 0.0.0.0 0 EADDRINUSE 8 EAGAIN 8 EAGAIN
+(0, 1) 0.0.0.0 127.0.0.1 0 EADDRINUSE 8 EAGAIN 8 EAGAIN
+(0, 1) 0.0.0.0 127.0.0.2 0 EADDRINUSE 8 EAGAIN 8 EAGAIN
+(0, 1) 0.0.0.0 0.0.0.0 0 EADDRINUSE 8 EAGAIN 8 EAGAIN
+(1, 0) 127.0.0.1 127.0.0.1 0 EADDRINUSE 8 EAGAIN 8 EAGAIN
+(1, 0) 127.0.0.1 127.0.0.2 0 EADDRINUSE 8 EAGAIN 8 EAGAIN
+(1, 0) 127.0.0.1 0.0.0.0 0 EADDRINUSE 8 EAGAIN 8 EAGAIN
+(1, 0) 0.0.0.0 127.0.0.1 0 EADDRINUSE 8 EAGAIN 8 EAGAIN
+(1, 0) 0.0.0.0 127.0.0.2 0 EADDRINUSE 8 EAGAIN 8 EAGAIN
+(1, 0) 0.0.0.0 0.0.0.0 0 EADDRINUSE 8 EAGAIN 8 EAGAIN
+(1, 1) 127.0.0.1 127.0.0.1 0 0 EAGAIN EAGAIN 8 8
+(1, 1) 127.0.0.1 127.0.0.2 0 0 8 EAGAIN 8 EAGAIN
+(1, 1) 127.0.0.1 0.0.0.0 0 0 EAGAIN EAGAIN 8 8
+(1, 1) 0.0.0.0 127.0.0.1 0 0 EAGAIN EAGAIN 8 8
+(1, 1) 0.0.0.0 127.0.0.2 0 0 8 EAGAIN 8 EAGAIN
+(1, 1) 0.0.0.0 0.0.0.0 0 0 EAGAIN EAGAIN 8 8

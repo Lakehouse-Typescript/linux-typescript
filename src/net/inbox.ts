@@ -21,6 +21,8 @@ export class Inbox<T> {
   private readonly describe: (what: T, m: Message) => void;
   /** Called after a message left the queue. */
   onTaken: ((item: Item<T>) => void) | null = null;
+  /** MSG_TRUNC does not tell how long the message was. */
+  hidesLength = false;
   /** Reading returns 0 instead of waiting. */
   ended = false;
 
@@ -116,6 +118,6 @@ export class Inbox<T> {
       if (s.peekOffset > 0) s.peekOffset = Math.max(0, s.peekOffset - item.data.length);
       this.shift();
     } else if (s.peekOffset >= 0) s.peekOffset += n;
-    return m.flags & MSG_TRUNC ? data.length : n;
+    return m.flags & MSG_TRUNC && !this.hidesLength ? data.length : n;
   }
 }

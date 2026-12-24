@@ -40,6 +40,7 @@ export function inetAddress(family: number, e: Endpoint, flowinfo = 0): Uint8Arr
 /** Reads an address for a socket of `family`. AF_UNSPEC is up to the caller. */
 export function readInet(b: Uint8Array, family: number): Endpoint {
   const given = addressFamily(b);
+  if (family === AF_INET && b.length < 16) fail(EINVAL);
   if (family === AF_INET6 && given === AF_INET6) {
     if (b.length < 24) fail(EINVAL);
     const ip = readIp6(b, 8);

@@ -95,7 +95,7 @@ function datagramFile(ns: NetNamespace, sockets: Iterable<InetSocket>, v6: boole
     const [receive] = s.memory;
     const port = isRaw(s) ? s.protocol : s.localPort;
     lines.push(
-      `${shift}${pad(port, 4)}: ${endpoints(s.localIp, port, s.remoteIp ?? zeroLike(s), s.remotePort)} ${connected ? '01' : '07'} 00000000:${hex(receive, 8)} 00:00000000 00000000 ${pad(userOf(ns, s.creator.uid), 5)} ${pad(0, 8)} ${s.inode.ino} ${s.useCount + 1} ${pointer(s)} ${s.drops}`.padEnd(width),
+      `${shift}${pad(port, 4)}: ${endpoints(s.localIp, port, s.remoteIp ?? zeroLike(s), isRaw(s) ? 0 : s.remotePort)} ${connected ? '01' : '07'} 00000000:${hex(receive, 8)} 00:00000000 00000000 ${pad(userOf(ns, s.creator.uid), 5)} ${pad(0, 8)} ${s.inode.ino} ${s.useCount + 1} ${pointer(s)} ${s.drops}`.padEnd(width),
     );
   }
   return `${lines.join('\n')}\n`;
