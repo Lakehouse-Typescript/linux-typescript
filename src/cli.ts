@@ -6,6 +6,7 @@ import { EXPORT_OPTIONS, exportFiles, images, pull, PULL_OPTIONS, remove } from 
 import { describe, UsageError } from './cli/options.ts';
 import type { OptionSpec } from './cli/options.ts';
 import { run, RUN_OPTIONS } from './cli/run.ts';
+import { web, WEB_OPTIONS } from './cli/web.ts';
 
 interface Command {
   usage: string;
@@ -30,6 +31,19 @@ Examples:
   linux-ts run --disk my.img debian
   linux-ts run ./rootfs.tar /bin/sh`,
     main: run,
+  },
+  web: {
+    usage: 'web [OPTIONS] [IMAGE [COMMAND...]]',
+    help: 'open a page with a terminal, where the machine runs in the browser',
+    options: WEB_OPTIONS,
+    more: `The page gets the image and its network from this command, which runs until Ctrl-C.
+With --output it becomes a site of its own for any web server, without a network.
+
+Examples:
+  linux-ts web alpine
+  linux-ts web --disk work -p 8000:80 python:3-slim bash
+  linux-ts web --output site alpine`,
+    main: web,
   },
   pull: { usage: 'pull IMAGE...', help: 'download images, or newer versions of them', options: PULL_OPTIONS, main: pull },
   images: { usage: 'images', help: 'list the images that are here', options: [], main: images },

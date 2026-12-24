@@ -6,12 +6,10 @@ import { isAbsolute, join, resolve } from 'node:path';
 import { Readable } from 'node:stream';
 import { createGunzip, createZstdDecompress } from 'node:zlib';
 import { LinuxError } from '../error.ts';
-import { isSparseDisk, RawDisk, SparseDisk } from '../fs/sparse-disk.ts';
-import type { BlockDevice } from '../fs/block.ts';
-import { readArchive } from '../image/archive.ts';
-import { configOf, DISK_SIZE, DiskBuilder, packDisk } from '../image/build.ts';
-import { emptyConfig } from '../image/config.ts';
+import { RawDisk, SparseDisk } from '../fs/sparse-disk.ts';
 import type { ImageConfig } from '../image/config.ts';
+import { copyDisk, diskIn, fillDisk, openArchive } from '../image/convert.ts';
+import type { Disk, ImageContent } from '../image/convert.ts';
 import { isDiskImage } from '../image/kind.ts';
 import { imageNameText, parseImageName, Registry } from '../image/registry.ts';
 import type { ImagePlatform, Progress, Scratch } from '../image/registry.ts';
@@ -20,9 +18,6 @@ import { NodeFile } from './disk-node.ts';
 import { nodeHost } from './node.ts';
 
 const PIECE = 1 << 18;
-
-/** A disk that somebody has to close. */
-export type Disk = BlockDevice & { close(): void };
 
 class FileScratch implements Scratch {
   private file: NodeFile | null = null;
@@ -106,7 +101,8 @@ export class ImageStore {
     this.directory = directory;
   }
 
-  private diskPath(digest: string): string {
+  /** The file with the disk of an image. */
+  pathOf(digest: string): string {
     return join(this.directory, 'disks', `${digest.replace(/^sha256:/, '')}.disk`);
   }
   private notePath(name: string): string {
@@ -115,7 +111,7 @@ export class ImageStore {
   private read(path: string): StoredImage | null {
     try {
       const image = JSON.parse(readFileSync(path, 'utf8')) as StoredImage;
-      return { ...image, size: statSync(this.diskPath(image.digest)).size };
+      return { ...image, size: statSync(this.pathOf(image.digest)).size };
     } catch {
       return null;
     }
@@ -144,27 +140,26 @@ export class ImageStore {
     const image = this.find(name);
     if (!image) return false;
     rmSync(this.notePath(name), { force: true });
-    if (!this.list().some((i) => i.digest === image.digest)) rmSync(this.diskPath(image.digest), { force: true });
+    if (!this.list().some((i) => i.digest === image.digest)) rmSync(this.pathOf(image.digest), { force: true });
     return true;
   }
   /** The disk of a stored image. It is never written to. */
   open(image: StoredImage): SparseDisk {
-    return SparseDisk.open('image', new NodeFile(this.diskPath(image.digest), 'r'), { readOnly: true });
+    return SparseDisk.open('image', new NodeFile(this.pathOf(image.digest), 'r'), { readOnly: true });
   }
 
-  private async build(name: string, digest: string, config: ImageConfig, layers: Layers, whiteouts: boolean): Promise<StoredImage> {
-    const path = this.diskPath(digest);
+  private async build(name: string, digest: string, content: ImageContent): Promise<StoredImage> {
+    const path = this.pathOf(digest);
     for (const d of ['names', 'disks']) mkdirSync(join(this.directory, d), { recursive: true });
     const draft = `${path}.${randomBytes(6).toString('hex')}`;
     try {
-      const disk = await fill(new NodeFile(draft, 'w+'), config, layers, whiteouts);
-      disk.close();
+      (await fillDisk(nodeHost(), new NodeFile(draft, 'w+'), content)).close();
       renameSync(draft, path);
     } catch (e) {
       rmSync(draft, { force: true });
       throw e;
     }
-    return this.note(name, digest, config);
+    return this.note(name, digest, content.config);
   }
   private note(name: string, digest: string, config: ImageConfig): StoredImage {
     const old = this.find(name);
@@ -181,7 +176,7 @@ export class ImageStore {
     const found = await registry.find(wanted);
     const same = this.list().find((i) => i.digest === found.digest);
     if (same) return this.note(name, found.digest, found.config);
-    return this.build(name, found.digest, found.config, registry.layers(found, onProgress), true);
+    return this.build(name, found.digest, { config: found.config, layers: registry.layers(found, onProgress), whiteouts: true });
   }
   /** From here if possible, otherwise from the registry. */
   async get(text: string, onProgress?: (p: Progress) => void): Promise<StoredImage> {
@@ -195,35 +190,16 @@ export class ImageStore {
     const digest = `sha256:${sha256(JSON.stringify([real, size, mtimeMs]))}`;
     const have = this.find(real);
     if (have?.digest === digest) return have;
-    const { config, layers, whiteouts } = await openArchive(real, onProgress);
-    return this.build(real, digest, config, layers, whiteouts);
+    return this.build(real, digest, await openTar(real, onProgress));
   }
 }
 
-type Layers = AsyncIterable<AsyncIterable<Uint8Array>>;
+const openTar = (path: string, onProgress?: (p: Progress) => void): Promise<ImageContent> =>
+  openArchive(nodePlatform, () => createReadStream(path, { highWaterMark: PIECE }), onProgress);
 
-/** Make a disk with these files. */
-async function fill(file: NodeFile, config: ImageConfig, layers: Layers, whiteouts: boolean): Promise<SparseDisk> {
-  const disk = SparseDisk.create('the image', file, DISK_SIZE);
-  const builder = new DiskBuilder(nodeHost(), disk);
-  try {
-    for await (const layer of layers) await builder.addLayer(layer, { whiteouts });
-    builder.finish(config);
-    return disk;
-  } catch (e) {
-    builder.abandon();
-    file.close();
-    throw e;
-  }
-}
-async function openArchive(path: string, onProgress?: (p: Progress) => void): Promise<{ config: ImageConfig; layers: Layers; whiteouts: boolean }> {
-  const { config, layers, whiteouts } = await readArchive(nodePlatform, () => createReadStream(path, { highWaterMark: PIECE }), onProgress);
-  return { config: config ?? emptyConfig(), layers, whiteouts };
-}
 /** The disk for an archive that will not be needed again. */
-export async function temporaryDisk(path: string, onProgress?: (p: Progress) => void): Promise<SparseDisk> {
-  const { config, layers, whiteouts } = await openArchive(path, onProgress);
-  return fill(NodeFile.temporary(), config, layers, whiteouts);
+export async function temporaryDisk(path: string, onProgress?: (p: Progress) => void): Promise<Disk> {
+  return fillDisk(nodeHost(), NodeFile.temporary(), await openTar(path, onProgress));
 }
 
 /** What an `image` option can mean. */
@@ -253,9 +229,10 @@ export function imageSource(text: string): ImageSource {
 /** Open a disk image of either form. `onClose` is called when it is closed. */
 export function openDisk(path: string, readOnly: boolean, onClose: (() => void) | null = null): Disk {
   const file = new NodeFile(path, readOnly ? 'r' : 'r+', onClose);
-  const head = new Uint8Array(4096);
-  file.read(0, head);
-  return isSparseDisk(head) ? SparseDisk.open('vda', file, { readOnly }) : new RawDisk('vda', file, readOnly);
+  const disk = diskIn(file, readOnly);
+  if (disk) return disk;
+  file.close();
+  throw new LinuxError('IMAGE_DAMAGED', `${path} is no disk image`);
 }
 
 /** Is there something in this file? */
@@ -277,25 +254,10 @@ export async function createDisk(path: string, from: Disk, size?: number): Promi
     throw new LinuxError((e as NodeJS.ErrnoException).code ?? 'EIO', `cannot create ${path}: ${(e as Error).message}`, e);
   }
   try {
-    if (size === undefined || size === from.size) {
-      file.resize(from.size);
-      for (const { offset, bytes } of contentOf(from)) file.write(offset, bytes);
-      file.flush();
-      file.close();
-    } else {
-      file.resize(Math.floor(size / 4096) * 4096);
-      const disk = new RawDisk('the disk', file);
-      const config = configOf(nodeHost(), from);
-      const builder = new DiskBuilder(nodeHost(), disk);
-      try {
-        await builder.addLayer(async(packDisk(nodeHost(), from)), { whiteouts: false });
-        builder.finish(config);
-      } catch (e) {
-        builder.abandon();
-        throw e;
-      }
-      disk.close();
-    }
+    file.resize(size === undefined ? from.size : Math.floor(size / 4096) * 4096);
+    const disk = new RawDisk('the disk', file);
+    await copyDisk(nodeHost(), from, disk);
+    disk.close();
     renameSync(draft, path);
   } catch (e) {
     file.close();
@@ -303,20 +265,6 @@ export async function createDisk(path: string, from: Disk, size?: number): Promi
     throw e instanceof Errno ? new LinuxError(e.name, `cannot write ${path}: ${e.name === 'ENOSPC' ? 'the disk is full' : e.name}`) : e;
   }
 }
-async function* async(chunks: Iterable<Uint8Array>): AsyncGenerator<Uint8Array> {
-  yield* chunks;
-}
-function* contentOf(disk: Disk): Generator<{ offset: number; bytes: Uint8Array }> {
-  if (disk instanceof SparseDisk) return yield* disk.stored();
-  const room = Buffer.alloc(PIECE);
-  const zeros = Buffer.alloc(PIECE);
-  for (let offset = 0; offset < disk.size; offset += PIECE) {
-    const bytes = room.subarray(0, Math.min(PIECE, disk.size - offset));
-    disk.read(offset, bytes);
-    if (!bytes.equals(zeros.subarray(0, bytes.length))) yield { offset, bytes };
-  }
-}
-
 const claimed = new Set<string>();
 /**
  * Two machines on one disk would destroy it, so there is a file next to it that

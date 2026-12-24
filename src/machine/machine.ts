@@ -143,6 +143,10 @@ export class Machine implements Backend {
   private check(): void {
     if (this.end) throw this.offError();
   }
+  /** Write everything to the disk now that would be written a little later. */
+  store(): void {
+    if (this.root && this.options.keep) this.kernel.filesystems.syncAll();
+  }
   /** Bring the disk into order for the next one who uses it. Also for when there is no time for a proper shutdown. */
   settle(): void {
     const { root, kernel } = this;

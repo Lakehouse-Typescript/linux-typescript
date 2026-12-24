@@ -1,5 +1,6 @@
 {
   "extends": "./tsconfig.json",
   "compilerOptions": { "noEmit": false, "allowImportingTsExtensions": false, "outDir": "dist", "rootDir": "src", "declaration": true, "sourceMap": false },
-  "include": ["src"]
+  "include": ["src"],
+  "exclude": ["src/web/page.ts"]
 }

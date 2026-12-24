@@ -4,19 +4,57 @@
   "description": "A Linux-compatible kernel written in TypeScript. Runs unmodified riscv64 Linux programs in Node and the browser.",
   "license": "Apache-2.0",
   "type": "module",
-  "engines": { "node": ">=22.18" },
-  "exports": {
-    ".": { "types": "./dist/index.d.ts", "default": "./dist/index.js" },
-    "./node": { "types": "./dist/node.d.ts", "default": "./dist/node.js" },
-    "./browser": { "types": "./dist/browser.d.ts", "default": "./dist/browser.js" }
+  "engines": {
+    "node": ">=22.18"
   },
-  "bin": { "linux-ts": "./dist/cli.js" },
-  "files": ["dist", "README.md", "LICENSE", "NOTICE"],
-  "sideEffects": false,
+  "exports": {
+    ".": {
+      "browser": {
+        "types": "./dist/browser.d.ts",
+        "default": "./dist/browser.js"
+      },
+      "default": {
+        "types": "./dist/node.d.ts",
+        "default": "./dist/node.js"
+      }
+    },
+    "./node": {
+      "types": "./dist/node.d.ts",
+      "default": "./dist/node.js"
+    },
+    "./browser": {
+      "types": "./dist/browser.d.ts",
+      "default": "./dist/browser.js"
+    },
+    "./worker": {
+      "types": "./dist/worker.d.ts",
+      "default": "./dist/worker.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "bin": {
+    "linux-ts": "./dist/cli.js"
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE",
+    "NOTICE"
+  ],
+  "sideEffects": [
+    "./dist/worker.js",
+    "./dist/cli.js"
+  ],
   "scripts": {
-    "build": "tsc -p tsconfig.build.json",
+    "build": "tsc -p tsconfig.build.json && node tools/build-web.ts",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "node --test --test-timeout 120000 \"test/**/*.test.ts\""
   },
-  "devDependencies": { "@types/node": ">=22", "typescript": ">=5.9" }
+  "devDependencies": {
+    "@types/node": ">=22",
+    "@xterm/addon-fit": ">=0.10",
+    "@xterm/xterm": ">=5.5",
+    "esbuild": ">=0.24",
+    "typescript": ">=5.9"
+  }
 }

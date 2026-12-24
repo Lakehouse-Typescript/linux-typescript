@@ -10,7 +10,7 @@ export type { Progress } from './image/registry.ts';
 export interface NetworkOptions {
   /** Let programs reach services on this computer, under the address 10.0.2.2. Off by default. */
   loopback?: boolean;
-  /** In a browser: address of the relay that `linux-ts web` runs, like "ws://localhost:8080/net/...". */
+  /** In a browser: address of a relay, when it is not the one of the `server`. */
   relay?: string;
 }
 

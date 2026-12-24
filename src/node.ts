@@ -6,7 +6,7 @@ import { LinuxError } from './error.ts';
 import { SparseDisk } from './fs/sparse-disk.ts';
 import { NodeFile } from './host/disk-node.ts';
 import { claimDisk, createDisk, diskExists, imageSource, ImageStore, openDisk, temporaryDisk } from './host/images-node.ts';
-import type { Disk } from './host/images-node.ts';
+import type { Disk } from './image/convert.ts';
 import { hostUser, NodeFolder } from './host/folder-node.ts';
 import { NodeNetwork } from './host/net-node.ts';
 import { nodeHost } from './host/node.ts';

@@ -1,4 +1,10 @@
 import { ImageStore } from '../../src/node.ts';
+import type { BootOptions, Linux } from '../../src/node.ts';
+import { SparseDisk, MemoryFile } from '../../src/fs/sparse-disk.ts';
+import { nodeHost } from '../../src/host/node.ts';
+import { LinuxMachine } from '../../src/linux.ts';
+import { Machine } from '../../src/machine/machine.ts';
+import { RemoteMachine, serveMachine } from '../../src/machine/remote.ts';
 
 /** Is there an Alpine to run, from the cache or from Docker Hub? */
 export async function online(): Promise<boolean> {
@@ -8,4 +14,18 @@ export async function online(): Promise<boolean> {
   } catch {
     return false;
   }
+}
+
+/** An Alpine that is only reached by messages, as in a browser. */
+export async function remote(options: BootOptions = {}): Promise<Linux> {
+  const store = new ImageStore();
+  const base = store.open(await store.get('alpine'));
+  const machine = new Machine({
+    host: nodeHost(), disk: SparseDisk.create('vda', new MemoryFile(), base.size, { base, volatile: true, chunk: 16384 }), keep: false, memoryMB: 256,
+    hostname: options.hostname ?? 'linux-ts', network: null, loopback: false, shares: [], init: options.init ?? null, env: options.env ?? {},
+  });
+  await machine.boot();
+  const { port1, port2 } = new MessageChannel();
+  serveMachine(port2, machine);
+  return new LinuxMachine(new RemoteMachine(port1, machine.config, machine.init, () => port1.close()), options);
 }

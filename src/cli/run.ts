@@ -1,5 +1,5 @@
 import { readFileSync } from 'node:fs';
-import type { BootOptions, ImageConfig, Linux } from '../api.ts';
+import type { BootOptions, ImageConfig, Linux, Progress } from '../api.ts';
 import { LinuxError } from '../error.ts';
 import { imageSource, ImageStore } from '../host/images-node.ts';
 import { isInit } from '../machine/root.ts';
@@ -47,49 +47,54 @@ export function environment(o: Options): Record<string, string> {
   return out;
 }
 
-/** What the machine is made of. The same options work for `web`. */
-export async function bootOptions(o: Options, image: string | undefined): Promise<BootOptions> {
+export function checkPlatform(o: Options): void {
   const platform = o.get('platform');
   if (platform !== undefined && platform !== 'linux/riscv64') throw new UsageError(`programs run on linux/riscv64, not on ${platform}`);
-  const line = progressLine(image ?? '', o.has('quiet'));
-  if (o.has('pull') && image !== undefined && imageSource(image).kind === 'name') await new ImageStore().pull(image, line.update).finally(line.end);
-  const size = o.get('disk-size');
+}
+const optional = <T>(text: string | undefined, fn: (text: string) => T): T | undefined => (text === undefined ? undefined : fn(text));
+/** Those options of a machine that are the same in Node and on a page. */
+export const machineOptions = (o: Options): Pick<BootOptions, 'diskSize' | 'memory' | 'hostname' | 'env' | 'network'> => ({
+  diskSize: optional(o.get('disk-size'), (s) => parseSize(s, 1)),
+  memory: optional(o.get('memory'), (s) => Math.floor(parseSize(s, 1) / 2 ** 20)),
+  hostname: o.get('hostname'),
+  env: environment(o),
+  network: o.has('no-network') ? false : { loopback: o.has('host-access') },
+});
+
+async function bootOptions(o: Options, image: string | undefined, onProgress: (p: Progress) => void): Promise<BootOptions> {
+  checkPlatform(o);
+  if (o.has('pull') && image !== undefined && imageSource(image).kind === 'name') await new ImageStore().pull(image, onProgress);
   return {
-    image,
-    disk: o.get('disk'),
-    diskSize: size === undefined ? undefined : parseSize(size, 1),
-    memory: Math.floor(parseSize(o.get('memory') ?? '512m', 1) / 2 ** 20),
-    hostname: o.get('hostname'),
-    env: environment(o),
-    network: o.has('no-network') ? false : { loopback: o.has('host-access') },
-    mounts: o.all('volume').map(parseVolume),
-    onProgress: line.update,
+    ...machineOptions(o), image, disk: o.get('disk'), mounts: o.all('volume').map(parseVolume), onProgress,
     onLog: o.has('log') ? (text) => process.stderr.write(`${text}\n`) : undefined,
   };
 }
 
+/** What to run in an image with this config: the entry point and command of the image, or what the command line has instead. */
+export function programOf(o: Options, config: ImageConfig): string[] {
+  const command = o.rest.slice(1);
+  const entrypoint = o.get('entrypoint');
+  return entrypoint !== undefined ? [entrypoint, ...command] : [...config.entrypoint, ...(command.length > 0 ? command : config.command)];
+}
+/** The program that has to be process 1, if there is one. */
+export function initOf(o: Options, config: ImageConfig): string[] | 'auto' | null {
+  const argv = programOf(o, config);
+  return argv.length === 0 ? 'auto' : o.has('init') || isInit(argv) ? argv : null;
+}
+
 export async function run(args: string[]): Promise<number> {
   const o = new Options(RUN_OPTIONS, args, true);
-  const [image, ...command] = o.rest;
+  const [image] = o.rest;
   if (image === undefined && !o.has('disk')) throw new UsageError('which image? Try: linux-ts run alpine');
   if (o.has('tty') && !isTerminal()) throw new UsageError('there is no terminal here that the program could use');
-  const entrypoint = o.get('entrypoint');
-  const programOf = (config: ImageConfig): string[] =>
-    entrypoint !== undefined ? [entrypoint, ...command] : [...config.entrypoint, ...(command.length > 0 ? command : config.command)];
-  const linux = await boot({
-    ...(await bootOptions(o, image)),
-    init: (config) => {
-      const argv = programOf(config);
-      return argv.length === 0 ? 'auto' : o.has('init') || isInit(argv) ? argv : null;
-    },
-  });
-  process.stderr.isTTY && !o.has('quiet') && process.stderr.write('\r\x1b[K');
+  const line = progressLine(image ?? '', o.has('quiet'));
+  const linux = await boot({ ...(await bootOptions(o, image, line.update)), init: (config) => initOf(o, config) }).finally(line.end);
   for (const p of o.all('publish').map(parsePublish)) {
     const f = await linux.forward(p);
     if (p.host === 0) process.stderr.write(`port ${p.guest} is http://${p.address}:${f.port}\n`);
   }
   if (linux.init) return onConsole(linux);
-  const argv = programOf(linux.config);
+  const argv = programOf(o, linux.config);
   return attached(linux, argv.length > 0 ? argv : ['/bin/sh'], { cwd: o.get('workdir'), user: o.get('user') }, isTerminal() && !o.has('no-tty'));
 }
 
