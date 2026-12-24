@@ -4,10 +4,11 @@
  * from the same bytes; a frame that changed is dropped as a whole.
  */
 import { decode } from './decode.ts';
-import { PAGE_SIZE, TLB_ENTRIES, TLB_ENTRY_BYTES, TLB_FETCH } from './layout.ts';
+import { PAGE_SIZE } from './layout.ts';
 import { OP_INFO } from './ops.ts';
 import { DECODED_FRAME, DECODED_MAP, DECODED_MAP_ENTRIES, DECODED_PAGES, DECODED_POOL, DECODED_STRIDE } from './private.ts';
 import { SLOT_EMPTY, SLOT_PAGE_END, SLOT_STRADDLE, writeSlot } from './slots.ts';
+import { clearFetchTlb } from './tlb.ts';
 
 const WORDS = PAGE_SIZE / 4;
 
@@ -32,12 +33,6 @@ export class Views {
     this.f64 = new Float64Array(memory.buffer);
     this.data = new DataView(memory.buffer);
   }
-}
-
-/** Empties a translation cache. An empty entry holds a page that belongs to another entry, so it never matches. */
-export function clearTlb(mem: Views, tlb: number): void {
-  mem.i32.fill(0, tlb >> 2, (tlb + TLB_ENTRIES * TLB_ENTRY_BYTES) >> 2);
-  mem.i32[tlb >> 2] = PAGE_SIZE;
 }
 
 export class CodePages {
@@ -103,7 +98,7 @@ export class CodePages {
     this.inUse.splice(this.inUse.indexOf(code), 1);
     this.freeSlots.push(code.slots);
     code.slots = 0;
-    clearTlb(this.mem, TLB_FETCH);
+    clearFetchTlb(this.mem);
   }
 
   /** Address of the decoded copy of a physical page. */

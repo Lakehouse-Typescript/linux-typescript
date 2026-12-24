@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import { decode, disassemble } from '../../src/cpu/decode.ts';
 import {
   ACCESS_EXEC, ACCESS_READ, ACCESS_WRITE, EXIT_BREAK, EXIT_ECALL, EXIT_FAULT, EXIT_FUEL, EXIT_ILLEGAL, EXIT_STEP, PTE_ACCESSED, PTE_DIRTY, STATE_FAULT_ACCESS, STATE_FAULT_ADDR,
-  STATE_FAULT_MISALIGNED, STATE_FUEL, STATE_INSTRET, TASK_SIZE,
+  STATE_FAULT_MISALIGNED, STATE_FUEL, STATE_INSTRET, STATE_SAVE_BYTES, TASK_SIZE,
 } from '../../src/cpu/layout.ts';
 import type { CpuOptions } from '../../src/cpu/types.ts';
 import { A0, A1, A2, A3, asm, li, RA, S0, T0 } from './support/asm.ts';
@@ -321,4 +321,58 @@ both('state can be taken out and put back', (options) => {
   assert.notEqual(m.x(A0), a0);
   m.cpu.loadState(saved);
   assert.deepEqual([m.x(A0), m.pc, m.x(S0), m.x(T0)], [a0, pc, 5n, 0n]);
+});
+
+test('code gets compiled when two address spaces take short turns', () => {
+  const m = new Machine();
+  const code = m.frame();
+  m.map(CODE, R | W | X, code);
+  m.code(CODE, [asm.addi(A0, A0, 1), asm.jal(0, -4)]);
+  const threads = [m.root, m.newRoot()].map((root) => {
+    m.map(CODE, R | X, code, root);
+    m.reset();
+    m.pc = CODE;
+    const state = new Uint8Array(STATE_SAVE_BYTES);
+    m.cpu.saveState(state);
+    return { root, state };
+  });
+  // Far fewer rounds per turn than it takes to get hot.
+  for (let turn = 0; turn < 400; turn++) {
+    const { root, state } = threads[turn % 2]!;
+    m.cpu.setPageTable(root);
+    m.cpu.loadState(state);
+    assert.equal(m.cpu.run(20), EXIT_FUEL);
+    m.cpu.saveState(state);
+  }
+  assert.equal(m.cpu.stats.compiledRegions, 1);
+  assert.equal(m.x(A0), 2000n);
+});
+
+both('changes to a page table that is not in use are seen when it comes back', (options) => {
+  const m = new Machine(options);
+  const [one, two] = [m.root, m.newRoot()];
+  const frames = [1, 2].map((value) => {
+    m.map(0x90000, R | W);
+    m.code(0x90000, [asm.addi(A0, 0, value), asm.ecall()]);
+    return m.phys(0x90000) / 4096;
+  });
+  m.map(CODE, R | X, frames[0], one);
+  m.map(CODE, R | X, frames[1], two);
+  const run = (root: number): bigint => {
+    m.cpu.setPageTable(root);
+    m.pc = CODE;
+    assert.equal(m.cpu.run(100), EXIT_ECALL);
+    return m.x(A0);
+  };
+  assert.equal(run(one), 1n);
+  assert.equal(run(two), 2n);
+  assert.equal(run(one), 1n);
+  // Written straight into the table, and nobody tells the CPU.
+  m.i32[m.pte(CODE, two) >> 2] = m.i32[m.pte(CODE, one) >> 2]!;
+  assert.equal(run(two), 1n);
+  m.i32[m.pte(CODE, one) >> 2] = 0;
+  m.cpu.setPageTable(one);
+  m.pc = CODE;
+  assert.equal(m.cpu.run(100), EXIT_FAULT);
+  assert.equal(m.pc, CODE);
 });

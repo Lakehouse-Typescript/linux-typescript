@@ -19,6 +19,9 @@ export const DEPENDS_FULL = STATE_PRIVATE + 16;
 /** Counter for jumps to pages that are not mapped. They have to reach the interpreter, which reports the fault. */
 export const NO_HEAT = STATE_PRIVATE + 20;
 
+/** How many translation cache entries were filled since they were last emptied (i32). Their addresses are in TLB_LOG. */
+export const TLB_FILLED = STATE_PRIVATE + 24;
+
 /** Bytes gathered from two pages for a load that straddles them. */
 export const STRADDLE_DATA = SCRATCH;
 /** Decoded form of an instruction that straddles two pages. */
@@ -36,6 +39,10 @@ export const MAX_DEPTH = 128;
 /** Frame -> decoded page, direct-mapped by the low bits of the frame number (i32 each). */
 export const DECODED_MAP = 0x10000;
 export const DECODED_MAP_ENTRIES = 4096;
+/** Addresses of filled translation cache entries (i32 each), as long as they fit. */
+export const TLB_LOG = 0x14000;
+export const TLB_LOG_ENTRIES = 1024;
+
 /**
  * Compiled entry points by physical address, open addressing.
  * i32 key (physical address | 1 for precise code), i32 descriptor,

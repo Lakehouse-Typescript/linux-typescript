@@ -9,7 +9,7 @@ import { execFileSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { EXIT_ECALL, EXIT_FUEL, STATE_INSTRET } from '../src/cpu/layout.ts';
+import { EXIT_ECALL, EXIT_FUEL, STATE_INSTRET, STATE_SAVE_BYTES } from '../src/cpu/layout.ts';
 import type { CpuOptions } from '../src/cpu/types.ts';
 import { loadElf } from '../test/cpu/support/elf.ts';
 import { Machine, R, W } from '../test/cpu/support/machine.ts';
@@ -78,6 +78,58 @@ PROGRAMS.forEach(([name, n], which) => {
   console.log(`${name.padEnd(24)}${slow.toFixed(0).padStart(12)}${fast.toFixed(0).padStart(12)}`);
 });
 
+/** CPU time of this thread where the system tells, so that other programs disturb less. */
+function now(): number {
+  try {
+    return Number(readFileSync('/proc/thread-self/schedstat', 'utf8').split(' ')[0]) / 1e6;
+  } catch {
+    return performance.now();
+  }
+}
+
+/** Programs in address spaces of their own that take turns, like the two ends of a pipe. */
+if ('switching'.includes(filter)) {
+  console.log(`\n${'two programs take turns'.padEnd(24)}${'interpreter'.padStart(12)}${'compiler'.padStart(12)}${'per switch'.padStart(12)}`);
+  for (const slice of [2_000, 20_000, 200_000]) {
+    const slow = takeTurns(slice, 20e6, { interpretOnly: true });
+    const fast = takeTurns(slice, 200e6, {});
+    console.log(`${`every ${slice} instructions`.padEnd(24)}${slow.speed.toFixed(0).padStart(12)}${fast.speed.toFixed(0).padStart(12)}${`${fast.switchCost.toFixed(2)} us`.padStart(12)}`);
+  }
+}
+
+function takeTurns(slice: number, total: number, options: CpuOptions): { speed: number; switchCost: number } {
+  const m = new Machine(options);
+  const threads = ['fib', 'quicksort'].map((name) => {
+    m.root = m.newRoot();
+    m.cpu.setPageTable(m.root);
+    m.reset();
+    m.pc = loadElf(m, program);
+    m.mapRange(0x7f000000, 0x7f010000, R | W);
+    m.setX(2, 0x7f010000);
+    m.setX(10, PROGRAMS.findIndex(([n]) => n === name));
+    m.setX(11, 100);
+    const state = new Uint8Array(STATE_SAVE_BYTES);
+    m.cpu.saveState(state);
+    return { root: m.root, state };
+  });
+  const run = (turns: number, instructions: number, isSwitching: boolean): number => {
+    const start = now();
+    for (let turn = 0; turn < turns; turn++) {
+      const t = threads[isSwitching ? turn % 2 : (turn * 2 / turns) | 0]!;
+      if (isSwitching || turn % (turns / 2) === 0) m.cpu.setPageTable(t.root);
+      m.cpu.loadState(t.state);
+      m.cpu.run(instructions);
+      m.cpu.saveState(t.state);
+    }
+    return now() - start;
+  };
+  // Rounded so that both halves are the same.
+  const turns = Math.ceil(total / slice / 2) * 2;
+  const ms = run(turns, slice, true);
+  const alone = run(turns, slice, false);
+  return { speed: (turns * slice) / ms / 1000, switchCost: ((ms - alone) * 1000) / turns };
+}
+
 function measure(which: number, n: number, options: CpuOptions): number {
   const m = new Machine(options);
   m.pc = loadElf(m, program);
@@ -85,11 +137,11 @@ function measure(which: number, n: number, options: CpuOptions): number {
   m.setX(2, 0x7f010000);
   m.setX(10, which);
   m.setX(11, n);
-  const start = performance.now();
+  const start = now();
   let reason;
   // Time slices of the size a kernel would use.
   while ((reason = m.cpu.run(2_000_000)) === EXIT_FUEL);
-  const ms = performance.now() - start;
+  const ms = now() - start;
   if (reason !== EXIT_ECALL) throw new Error(`stopped with reason ${reason} at 0x${m.pc.toString(16)}`);
   return m.view.getFloat64(STATE_INSTRET, true) / ms / 1000;
 }

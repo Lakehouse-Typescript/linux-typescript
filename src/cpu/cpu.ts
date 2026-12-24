@@ -1,15 +1,16 @@
 /** Puts the processor together: core module, decoded pages and compiled regions behind the `Cpu` interface. */
-import { clearTlb, CodePages, Views } from './codepages.ts';
+import { CodePages, Views } from './codepages.ts';
 import { buildCore, type CoreExports, type CoreImports } from './core.ts';
 import { decode } from './decode.ts';
 import {
   ACCESS_EXEC, EXIT_STEP, type ExitReason, PAGE_SIZE, STATE, STATE_FUEL, STATE_INSTRET, STATE_PC, STATE_PT_ROOT, STATE_SAVE_BYTES,
-  TASK_SIZE, TLB_ENTRIES, TLB_FETCH, TLB_LOAD, TLB_STORE, type Access,
+  TASK_SIZE, type Access,
 } from './layout.ts';
 import { EXIT_HOT, EXIT_SYNC, RUN_FUEL, STRADDLE_SLOT } from './private.ts';
 import { Regions } from './regions.ts';
 import { writeSlot } from './slots.ts';
 import { Spaces } from './spaces.ts';
+import { clearTlbPage, clearTlbs, resetTlbs } from './tlb.ts';
 import type { Cpu, CpuHost, CpuOptions, CpuStats } from './types.ts';
 import { F32, F64, ModuleBuilder, relaxedMadd32, relaxedMadd64 } from './wasm.ts';
 
@@ -63,7 +64,7 @@ class Processor implements Cpu {
     this.regions = new Regions(this.mem, this.pages, table, { env, core: this.core }, this.core.walk, this.core.translate, fused, this.stats, options);
     this.regions.onRemove = () => this.spaces.forgetAll();
     this.pages.onDrop = (frame) => this.regions.dropFrame(frame);
-    this.flushAll();
+    resetTlbs(this.mem);
   }
 
   run(fuel: number): ExitReason {
@@ -126,23 +127,13 @@ class Processor implements Cpu {
 
   setPageTable(rootPhys: number): void {
     this.mem.i32[STATE_PT_ROOT >> 2] = rootPhys;
-    this.clearTlbs();
+    clearTlbs(this.mem);
     this.spaces.switchTo(rootPhys);
   }
 
   flushPage(va: number): void {
-    const { i32 } = this.mem;
     const page = Math.floor(va / PAGE_SIZE);
-    const index = page % TLB_ENTRIES;
-    const low = (page * PAGE_SIZE) | 0;
-    const high = Math.floor(page / 2 ** 20) | 0;
-    for (const tlb of [TLB_LOAD, TLB_STORE, TLB_FETCH]) {
-      const at = (tlb >> 2) + index * 4;
-      if (i32[at] === low && i32[at + 1] === high) {
-        i32[at] = index === 0 ? PAGE_SIZE : 0;
-        i32[at + 1] = 0;
-      }
-    }
+    clearTlbPage(this.mem, page);
     this.spaces.touch(page);
   }
 
@@ -154,12 +145,8 @@ class Processor implements Cpu {
   }
 
   flushAll(): void {
-    this.clearTlbs();
+    clearTlbs(this.mem);
     this.spaces.touchAll();
-  }
-
-  private clearTlbs(): void {
-    for (const tlb of [TLB_LOAD, TLB_STORE, TLB_FETCH]) clearTlb(this.mem, tlb);
   }
 
   dropCode(frame: number): void {

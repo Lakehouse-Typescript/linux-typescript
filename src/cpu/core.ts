@@ -12,7 +12,7 @@ import { buildCarefulInterpreter, buildFastInterpreter, jumpIndex, tlbIndex } fr
 import { CSR_CYCLE, CSR_TIME } from './ops.ts';
 import {
   DECODED_FRAME, DECODED_MAP, DECODED_MAP_ENTRIES, DEPENDS, DEPENDS_FULL, ENTRY_BITS, EXIT_CAREFUL, EXIT_HOT, HEAT, HEAT_ENTRIES, HOT_LIMIT, JUMP_GEN, MAX_DEPTH, NO_HEAT, REGION_MAP, REGION_MAP_ENTRIES,
-  REGION_MAP_PROBES, RUN_FUEL, SPACE_BYTES, SPACE_PROBES, STRADDLE_DATA,
+  REGION_MAP_PROBES, RUN_FUEL, SPACE_BYTES, SPACE_PROBES, STRADDLE_DATA, TLB_FILLED, TLB_LOG, TLB_LOG_ENTRIES,
 } from './private.ts';
 import { buildSoftFloat } from './softfloat.ts';
 import { call, callIndirect, F64, f64, type Fn, type Func, I32, i32, type I32x, I64, i64, type I64x, ifElse, type Local, ModuleBuilder, select, tee } from './wasm.ts';
@@ -113,6 +113,13 @@ export function buildCore(fusedMadd: boolean): Uint8Array<ArrayBuffer> {
     f.push(zero);
   });
 
+  /** (entry): remembers that a translation cache entry is in use. */
+  const logTlb = m.func([I32], 0, (f) => {
+    const count = f.keep(i32.load(zero, TLB_FILLED));
+    f.if(i32.ltU(count, n32(TLB_LOG_ENTRIES)), () => f.storeI32(i32.shl(count, n32(2)), f.param(0, I32), TLB_LOG));
+    f.storeI32(zero, i32.add(count, n32(1)), TLB_FILLED);
+  });
+
   /** (va, access, tlb) -> physical page or 0, through the translation cache. */
   const cached = m.func([I64, I32, I32], I32, (f) => {
     const page = f.keep(pageOf(f.param(0, I64)));
@@ -122,6 +129,7 @@ export function buildCore(fusedMadd: boolean): Uint8Array<ArrayBuffer> {
     f.if(phys, () => {
       f.storeI64(entry, page);
       f.storeI32(entry, i32.sub(phys, i32.wrap(page)), 8);
+      f.call(logTlb, entry);
     });
     f.push(phys);
   });
@@ -216,6 +224,7 @@ export function buildCore(fusedMadd: boolean): Uint8Array<ArrayBuffer> {
       f.storeI64(entry, pageOf(pc));
       f.storeI32(entry, slots, 8);
       f.storeI32(entry, phys, 12);
+      f.call(logTlb, entry);
     });
     f.push(entry);
   });
