@@ -18,6 +18,9 @@ This table names the document behind each part.
 | Unix sockets | unix(7), queue lengths and errors observed on a real system |
 | Mount tree, mount calls | mount(2), umount(2), pivot_root(2), mount_setattr(2), mount_namespaces(7), the kernel document on shared subtrees |
 | tmpfs, page cache, regular files | tmpfs(5), read(2), write(2), fallocate(2), mmap(2), posix_fadvise(2) |
+| ext4, ext3, ext2: layout, journal, checksums | the kernel documents on the ext4 disk layout and on ext4 mount options, ext4(5), mke2fs(8), images made and checked with mke2fs, debugfs, dumpe2fs and e2fsck |
+| ext4: name hashes | RFC 1320 for MD4, Wheeler and Needham: TEA, a Tiny Encryption Algorithm (1994), compared with the dx_hash command of debugfs |
+| ext4: details the documents leave open | loop mounts on a real system: sizes in statfs, limits of links and times, device numbers, error numbers, sharing of attributes, what fsync(2) and fdatasync(2) keep after a crash. Allocation, caching and the undo of failed operations are designed here |
 | Pipes, FIFOs, splice | pipe(7), fifo(7), splice(2), tee(2), vmsplice(2) |
 | File locks and leases | fcntl(2), flock(2) |
 | inotify, directory notices | inotify(7), fcntl(2) |
