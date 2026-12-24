@@ -337,7 +337,7 @@ function table(fs: ProcFs): Record<string, Sysctl> {
 /** Only the owner bits count for the root user of the machine: these files know no other privileges. */
 class SysctlInode extends TextInode {
   constructor(fs: ProcFs, mode: number, spec: Sysctl) {
-    super(fs, mode, strict(spec, fs.kernel.settings));
+    super(fs, mode, { ...strict(spec, fs.kernel.settings), positions: Infinity });
   }
   override permission(task: unknown, mask: number): boolean | null {
     const { cred } = task as Task;
@@ -350,7 +350,7 @@ class SysctlInode extends TextInode {
 class NetSysctlInode extends TextInode {
   private readonly ns: NetNamespace;
   constructor(fs: ProcFs, ns: NetNamespace, s: NetSysctl) {
-    super(fs, s.set ? 0o644 : 0o444, strict({ read: () => `${s.get()}\n`, write: s.set ? (_t, text): Maybe<void> => s.set!(text) : undefined }, fs.kernel.settings));
+    super(fs, s.set ? 0o644 : 0o444, { ...strict({ read: () => `${s.get()}\n`, write: s.set ? (_t, text): Maybe<void | number> => s.set!(text) : undefined }, fs.kernel.settings), positions: Infinity });
     this.ns = ns;
   }
   override permission(task: unknown, mask: number): boolean | null {

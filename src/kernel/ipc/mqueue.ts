@@ -219,6 +219,7 @@ class QueueDir extends VirtualDir {
   }
   override create(name: ByteString, mode: number, owner: Owner): Inode {
     if (!isReg(mode)) fail(EPERM);
+    if (this.sb.ns.ended) fail(EACCES);
     return this.make(this.sb.caller, name, mode & 0o7777, owner, null);
   }
   override unlink(name: ByteString, target: Inode): void {

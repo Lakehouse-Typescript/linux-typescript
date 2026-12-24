@@ -14,7 +14,7 @@ import { IN_MODIFY } from './inotify.ts';
 import { devMajor, devMinor, dirType, makeDev, S_IFDIR, S_IFREG } from './vfs.ts';
 import type { DirEmit, FileSystemType, Inode, MountRequest, OpenFile, Owner, Path, SuperBlock } from './vfs.ts';
 import { MAY_WRITE, permittedFor } from './walk.ts';
-import { TextFile, VirtualFs, VirtualInode } from './virtual.ts';
+import { POSITIONS, TextFile, VirtualFs, VirtualInode } from './virtual.ts';
 import type { TextSpec } from './virtual.ts';
 
 const PAGE = 4096;
@@ -377,6 +377,7 @@ class CgroupFile extends TextFile {
     const { group, spec } = inode;
     const { read, write } = spec;
     const text: TextSpec = {
+      positions: POSITIONS,
       ...(read ? { read: (t: Task) => (group.removed ? fail(ENODEV) : read(group, t, this)) } : {}),
       ...(write ? { write: (t: Task, s: ByteString) => {
         if (group.removed) fail(ENODEV);

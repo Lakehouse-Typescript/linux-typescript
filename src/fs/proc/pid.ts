@@ -29,7 +29,7 @@ import { readPages, RegularFile } from '../regular.ts';
 import { MemFs } from '../tmpfs.ts';
 import { devMajor, devMinor, dirType, O_CLOEXEC, OpenFile, SEEK_CUR, SEEK_SET } from '../vfs.ts';
 import type { DirEmit, Inode, Path } from '../vfs.ts';
-import { beforeZero, LinkInode, parseNumber, TextInode, VirtualDir, VirtualInode } from '../virtual.ts';
+import { beforeZero, POSITIONS, LinkInode, parseNumber, TextInode, VirtualDir, VirtualInode } from '../virtual.ts';
 import type { TextSpec } from '../virtual.ts';
 import { pathString } from '../walk.ts';
 import type { Place } from '../walk.ts';
@@ -741,6 +741,12 @@ const text = (mode: number, spec: (who: Subject) => TextSpec): Maker => (who) =>
 const show = (mode: number, read: (who: Subject, t: Task) => string | Uint8Array): Maker => text(mode, (who) => ({ read: (t) => read(who, t) }));
 const memory = (mode: number, read: (who: Subject, t: Task) => string | Uint8Array): Maker =>
   text(mode, (who) => ({ open: (t) => who.survey(t), read: (t) => read(who, t) }));
+/** One of the files where lseek(2) knows an end. */
+const ended = (maker: Maker, positions = POSITIONS): Maker => (who) => {
+  const inode = maker(who) as TextInode;
+  inode.spec.positions = positions;
+  return inode;
+};
 /** Only for those who might trace the process. */
 const secret = (mode: number, error: number, read: (who: Subject, t: Task) => string | Uint8Array): Maker =>
   text(mode, (who) => ({
@@ -790,7 +796,7 @@ const PER_THREAD: Record<string, Maker> = {
   attr: (who) => {
     const dir = new AttrDir(who, 0o555);
     for (const n of ['current', 'prev', 'exec', 'fscreate', 'keycreate', 'sockcreate']) {
-      dir.add(n, new PidText(who, n === 'prev' ? 0o444 : 0o666, { read: () => fail(EINVAL), write: () => fail(EINVAL) }));
+      dir.add(n, new PidText(who, n === 'prev' ? 0o444 : 0o666, { read: () => fail(EINVAL), write: () => fail(EINVAL), positions: POSITIONS }));
     }
     return dir;
   },
@@ -901,10 +907,12 @@ const PER_THREAD: Record<string, Maker> = {
   })),
   wchan: show(0o444, () => '0'),
 };
+for (const name of ['auxv', 'clear_refs', 'cmdline', 'environ', 'loginuid', 'sessionid']) PER_THREAD[name] = ended(PER_THREAD[name]!);
+for (const name of ['oom_adj', 'oom_score_adj']) PER_THREAD[name] = ended(PER_THREAD[name]!, Infinity);
 
 const PER_PROCESS: Record<string, Maker> = {
   autogroup: text(0o644, () => ({ read: () => '/autogroup-1 nice 0\n', write: (_t, v) => void parseNumber(v, { min: -20, max: 19 }) })),
-  coredump_filter: note(0o644, 'coredump_filter', '00000033\n', (v) => `${hex(parseNumber(v, { max: 0xffffffff, bare: true }) & 0x1ff)}\n`),
+  coredump_filter: ended(note(0o644, 'coredump_filter', '00000033\n', (v) => `${hex(parseNumber(v, { max: 0xffffffff, bare: true }) & 0x1ff)}\n`)),
   map_files: (who) => new MapFilesDir(who, 0o500),
   mountstats: mountTable(0o400, mountStats),
   task: (who) => new TaskDir(who),

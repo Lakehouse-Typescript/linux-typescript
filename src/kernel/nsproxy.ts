@@ -19,6 +19,8 @@ import type { FsContext, Task } from './task.ts';
 export const CLONE_NEW_ALL = CLONE_NEWTIME | CLONE_NEWNS | CLONE_NEWCGROUP | CLONE_NEWUTS | CLONE_NEWIPC | CLONE_NEWUSER | CLONE_NEWPID | CLONE_NEWNET;
 /** Nesting of pid and user namespaces, see pid_namespaces(7) and user_namespaces(7). */
 const MAX_LEVEL = 32;
+/** One more than user_namespaces(7) says. */
+const MAX_USER_LEVEL = 33;
 
 const has = (flags: number, bit: number): boolean => Math.floor(flags / bit) % 2 === 1;
 
@@ -89,7 +91,7 @@ export function makeNamespaces(t: Task, flags: number, cred: Cred, fs: FsContext
 export function makeUserNamespace(t: Task): Cred {
   const { cred, kernel } = t;
   const parent = cred.userns;
-  if (parent.level >= MAX_LEVEL) fail(ENOSPC);
+  if (parent.level >= MAX_USER_LEVEL) fail(ENOSPC);
   if (kernel.settings.maxUserNamespaces === 0) fail(ENOSPC);
   if (!kernel.settings.unprivilegedUsernsClone && !t.capable(CAP_SYS_ADMIN)) fail(EPERM);
   // A changed root would make the mounts of the new owner a way out.

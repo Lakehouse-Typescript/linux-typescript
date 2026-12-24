@@ -154,7 +154,7 @@ export function fillRoot(fs: ProcFs, root: VirtualDir): void {
   empty('ioports', 0o400);
   empty('kallsyms');
   root.add('kmsg', new KmsgInode(fs, 0o100400));
-  file('config.gz', configFile);
+  root.add('config.gz', new TextInode(fs, 0o444, { read: configFile, positions: Infinity })).size = configFile().length;
   for (const [name, inode] of frameFiles(fs)) root.add(name, inode);
   file('keys', (t) => kernel.keys.list(t));
   file('key-users', (t) => kernel.keys.listUsers(t));

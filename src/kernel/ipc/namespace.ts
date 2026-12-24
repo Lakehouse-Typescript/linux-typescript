@@ -31,6 +31,10 @@ export class IpcNamespace {
   readonly msgs = new IpcTable<MsgQueue>();
   /** The filesystem with the POSIX message queues, made when it is needed. */
   queues: SuperBlock | null = null;
+  /** Without users: a mounted queue filesystem may still show what is left. */
+  get ended(): boolean {
+    return this.users <= 0;
+  }
   private users = 1;
   constructor(inum: number, userns: UserNamespace) {
     this.inum = inum;

@@ -4,6 +4,7 @@ import type { Errno } from '../../src/kernel/errno.ts';
 import type { NumberStyle } from '../../src/fs/virtual.ts';
 import { parseNumber, takeNumbers } from '../../src/fs/virtual.ts';
 import { inside, online } from '../library/support.ts';
+import { Puppet } from '../support/puppet.ts';
 
 const EINVAL = (e: unknown): boolean => (e as Errno).errno === 22;
 
@@ -49,4 +50,18 @@ test('/proc takes values that end with a zero byte', { skip: !(await online()) &
     unshare -U sleep 100 & sleep 0.2; p=$!
     printf 'deny\\0' > /proc/$p/setgroups; printf '0 1000 1\\n\\0' > /proc/$p/uid_map; cat /proc/$p/setgroups /proc/$p/uid_map; kill $p`);
   assert.equal(stdout.replace(/ +/g, ' '), '300\ndeny\n 0 1000 1\n');
+});
+
+test('where special files end', { skip: !(await online()) && 'Docker Hub cannot be reached' }, async (t) => {
+  const { linux } = await inside();
+  t.after(() => linux.shutdown());
+  const puppet = await Puppet.start(linux);
+  const [openat, lseek, AT_FDCWD, END] = [56, 62, -100, 2];
+  // fopen(3) goes to the end to append.
+  for (const [path, end] of [['/sys/fs/cgroup/cgroup.procs', 0], ['/proc/self/oom_score_adj', 0], ['/proc/sys/vm/swappiness', 0], ['/sys/class/net/lo/mtu', 4096], ['/proc/self/uid_map', -22]] as const) {
+    const fd = await puppet.call(openat, [AT_FDCWD, `${path}\0`, 1, 0]);
+    assert.ok(fd >= 0, path);
+    assert.equal(await puppet.call(lseek, [fd, 0, END]), end, path);
+  }
+  await puppet.end();
 });

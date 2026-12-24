@@ -28,3 +28,17 @@ test('a namespace ends with its last user', options, async (t) => {
   assert.equal(entered, held);
   assert.equal(mountNamespaces.size, before);
 });
+
+test('user namespaces nest 33 deep', options, async (t) => {
+  const { linux } = await inside();
+  t.after(() => linux.shutdown());
+  const { stdout } = await linux.exec(`printf '#!/bin/sh\nunshare -Ur /tmp/deep $(($1 + 1)) 2>/dev/null || echo $1\n' > /tmp/deep; chmod +x /tmp/deep; /tmp/deep 0`);
+  assert.equal(stdout, '33\n');
+});
+
+test('a mount of message queues outlives its namespace', options, async (t) => {
+  const { linux } = await inside();
+  t.after(() => linux.shutdown());
+  const { stdout } = await linux.exec(`mkdir /tmp/q; unshare -i sh -c 'mount -t mqueue mqueue /tmp/q; > /tmp/q/one'; ls /tmp/q; (> /tmp/q/two) 2>&1 | grep -o 'Permission denied'; rm /tmp/q/one; ls /tmp/q; umount /tmp/q`);
+  assert.equal(stdout, 'one\nPermission denied\n');
+});

@@ -16,7 +16,7 @@ import type { Place } from './walk.ts';
 import type { MemInode } from './tmpfs.ts';
 import { devMajor, devMinor, dirType, S_IFCHR, S_IFDIR, S_IFMT } from './vfs.ts';
 import type { DirEmit, FileSystemType, Inode, MountRequest, SuperBlock } from './vfs.ts';
-import { LinkInode, parseNumber, TextInode, VirtualDir, VirtualFs } from './virtual.ts';
+import { LinkInode, parseNumber, POSITIONS, TextInode, VirtualDir, VirtualFs } from './virtual.ts';
 
 type Value = string | number;
 type Attribute = Value | (() => Value) | [() => Value, (t: Task, text: string) => void];
@@ -27,6 +27,7 @@ function attributes(dir: VirtualDir, list: Record<string, Attribute>): VirtualDi
     const get = Array.isArray(a) ? a[0] : typeof a === 'function' ? a : (): Value => a;
     const set = Array.isArray(a) ? a[1] : undefined;
     const spec = {
+      positions: POSITIONS,
       read: () => {
         const v = String(get());
         return v === '' || v.endsWith('\n') ? v : `${v}\n`;

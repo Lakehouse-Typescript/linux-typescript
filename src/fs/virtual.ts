@@ -1,6 +1,6 @@
 /** Files whose content is made when somebody reads them: the base of /proc, /sys and the cgroup tree. */
 import type { TaskContext } from '../kernel/context.ts';
-import { EINVAL, EIO, fail } from '../kernel/errno.ts';
+import { EINVAL, EIO, ENXIO, fail } from '../kernel/errno.ts';
 import type { IoBuf } from '../kernel/iobuf.ts';
 import type { Kernel } from '../kernel/kernel.ts';
 import type { Task } from '../kernel/task.ts';
@@ -8,7 +8,7 @@ import { after, POLLERR, POLLIN, POLLPRI, POLLRDNORM } from '../kernel/wait.ts';
 import type { Maybe, WaitQueue } from '../kernel/wait.ts';
 import { fromBytes, toBytes } from '../lib/bytes.ts';
 import type { ByteString } from '../lib/bytes.ts';
-import { dirType, Inode, OpenFile, S_IFDIR, S_IFLNK, S_IFREG, SEEK_CUR, SEEK_SET, SuperBlock } from './vfs.ts';
+import { dirType, Inode, OpenFile, S_IFDIR, S_IFLNK, S_IFREG, SEEK_CUR, SEEK_DATA, SEEK_END, SEEK_HOLE, SEEK_SET, SuperBlock } from './vfs.ts';
 import type { DirEmit, FileSystemType, Path, StatFs } from './vfs.ts';
 
 export abstract class VirtualFs extends SuperBlock {
@@ -98,7 +98,10 @@ export interface TextSpec {
   /** For files that poll(2) can watch for changes: the queue, and a number that grows with each change. */
   watch?: { queue: WaitQueue; version(): number };
   ioctl?(t: Task, request: number, arg: number): number;
+  /** The largest position, for files where lseek(2) knows an end. Most of /proc has none. */
+  positions?: number;
 }
+export const POSITIONS = 2 ** 31 - 1;
 
 export class TextInode extends VirtualInode {
   readonly spec: TextSpec;
@@ -144,9 +147,15 @@ export class TextFile extends OpenFile {
     return after(this.spec.write(task as Task, fromBytes(data), at), (used) => used ?? data.length);
   }
   override seek(_task: TaskContext, offset: number, whence: number): number {
+    const { positions } = this.spec;
+    const { size } = this.inode;
     if (whence === SEEK_CUR) offset += this.pos;
-    else if (whence !== SEEK_SET) fail(EINVAL);
-    if (offset < 0) fail(EINVAL);
+    else if (positions !== undefined && whence === SEEK_END) offset += size;
+    else if (positions !== undefined && (whence === SEEK_DATA || whence === SEEK_HOLE)) {
+      if (offset < 0 || offset >= size) fail(ENXIO);
+      if (whence === SEEK_HOLE) offset = size;
+    } else if (whence !== SEEK_SET) fail(EINVAL);
+    if (offset < 0 || offset > (positions ?? Infinity)) fail(EINVAL);
     return (this.pos = offset);
   }
   override poll(): number {
