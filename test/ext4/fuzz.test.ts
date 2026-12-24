@@ -4,7 +4,7 @@
  */
 import { test } from 'node:test';
 import { crashTest } from './crash.ts';
-import { damageTest } from './damage.ts';
+import { damageTest, failingDiskTest } from './damage.ts';
 import { FLAVOURS, fuzz } from './fuzz.ts';
 import { noTools } from './support.ts';
 
@@ -29,5 +29,17 @@ for (const flavour of seeds ? journaled : ['default', 'orphan-file']) {
 for (const flavour of seeds ? all : ['default', 'no-checksums']) {
   test(`damaged ${flavour}`, { skip: noTools }, () => {
     for (let seed = 1; seed <= (seeds || 1); seed++) damageTest(flavour, seed, seeds ? 300 : 40);
+  });
+}
+
+for (const flavour of seeds ? journaled : ['no-checksums']) {
+  test(`damaged journal of ${flavour}`, { skip: noTools }, () => {
+    for (let seed = 1; seed <= (seeds || 1); seed++) damageTest(flavour, seed, seeds ? 300 : 40, true);
+  });
+}
+
+for (const flavour of seeds ? journaled : ['default']) {
+  test(`a failing disk with ${flavour}`, { skip: noTools }, () => {
+    for (let seed = 1; seed <= (seeds || 1); seed++) failingDiskTest(flavour, seed, seeds ? 100 : 8);
   });
 }
