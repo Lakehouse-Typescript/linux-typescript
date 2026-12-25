@@ -102,7 +102,7 @@ function files(t: Task): Uint8Array | null {
 function wanted(v: Vma, filter: number): number {
   const size = v.end - v.start;
   if (v.dontDump) return 0;
-  if (v.label === '[vdso]') return size;
+  if (v.ofKernel) return size;
   const isFile = v.file?.path != null;
   if (!isFile) return filter & (v.shared ? ANON_SHARED : ANON_PRIVATE) ? size : 0;
   if (filter & (v.shared ? FILE_SHARED : FILE_PRIVATE)) return size;

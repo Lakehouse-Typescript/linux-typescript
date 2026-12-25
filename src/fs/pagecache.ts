@@ -162,7 +162,11 @@ export class PageCache {
       // A later store through a mapping has to be noticed again.
       for (const u of this.users) u.unmapPage(index, true);
       const frame = this.frames.get(index);
-      if (frame !== undefined && index * PAGE_SIZE < this.inode.size) this.inode.writePage(index, this.phys.page(frame));
+      const within = this.inode.size - index * PAGE_SIZE;
+      if (frame === undefined || within <= 0) continue;
+      // What a mapping left behind the end of the file is not part of it.
+      if (within < PAGE_SIZE) this.phys.u8.fill(0, (frame << PAGE_SHIFT) + within, (frame + 1) * PAGE_SIZE);
+      this.inode.writePage(index, this.phys.page(frame));
     }
   }
 

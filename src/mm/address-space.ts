@@ -634,12 +634,14 @@ export class AddressSpace implements UserMemory {
       this.map({ ...describe(v, old), start: at, length: newLength });
       return at;
     }
+    if (target === null && !keepOld && newLength < oldLength && old + newLength <= v.end) {
+      if (old + oldLength > TASK_SIZE) fail(EINVAL);
+      this.unmap(old + newLength, old + oldLength);
+      return old;
+    }
     if (old + oldLength > v.end) fail(EFAULT);
     if (target === null && !keepOld) {
-      if (newLength <= oldLength) {
-        if (newLength < oldLength) this.unmap(old + newLength, old + oldLength);
-        return old;
-      }
+      if (newLength === oldLength) return old;
       const grown = old + newLength;
       if (old + oldLength === v.end && grown <= TASK_SIZE && this.isFree(v.end, grown)) {
         const more = (grown - v.end) / PAGE_SIZE;

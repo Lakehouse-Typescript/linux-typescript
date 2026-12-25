@@ -74,6 +74,10 @@ export class Vma implements PageUser {
   get pageCount(): number {
     return (this.end - this.start) / PAGE_SIZE;
   }
+  /** The page with the kernel's own functions. */
+  get ofKernel(): boolean {
+    return this.label === '[vdso]';
+  }
   /** Private and writable memory counts against the commit limit. */
   get accounted(): boolean {
     return !this.shared && (this.prot & PROT_WRITE) !== 0 && !this.noReserve;

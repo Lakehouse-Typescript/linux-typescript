@@ -44,7 +44,9 @@ const MAP_HUGETLB = 0x40000;
 const MAP_SYNC = 0x80000;
 const MAP_FIXED_NOREPLACE = 0x100000;
 /** Flags that every kernel knows and MAP_SHARED_VALIDATE therefore accepts. */
-const MAP_OLD_FLAGS = 0x393f | MAP_NORESERVE | MAP_POPULATE | MAP_NONBLOCK | 0x20000 | MAP_HUGETLB | 0x4000000;
+const MAP_OLD_FLAGS = 0x393f | MAP_NORESERVE | MAP_POPULATE | MAP_NONBLOCK | 0x20000 | MAP_HUGETLB | 0x7c000000;
+/** Sizes of huge pages that a program can ask for, as powers of two. 0 is the usual one. */
+const HUGE_SIZES = [0, 21, 30];
 
 const PROT_GROWSDOWN = 0x01000000;
 const PROT_GROWSUP = 0x02000000;
@@ -63,7 +65,7 @@ function mmap(t: Task, addr: number, length: number, prot: number, flags: number
   if (offset % PAGE_SIZE !== 0) fail(EINVAL);
   const file = flags & MAP_ANONYMOUS ? null : t.files.get(fd);
   if (length <= 0) return length === 0 ? fail(EINVAL) : fail(ENOMEM);
-  if (flags & MAP_HUGETLB) fail(file || (flags & MAP_TYPE) === MAP_DROPPABLE ? EINVAL : ENOMEM);
+  if (flags & MAP_HUGETLB && (file || !HUGE_SIZES.includes((flags >>> 26) & 63))) fail(EINVAL);
   const size = pageUp(length);
   if (size > TASK_SIZE) fail(ENOMEM);
   if (offset < 0 || offset + size > 2 ** 63) fail(EOVERFLOW);
@@ -73,6 +75,8 @@ function mmap(t: Task, addr: number, length: number, prot: number, flags: number
 
   const type = flags & MAP_TYPE;
   if (type !== MAP_SHARED && type !== MAP_PRIVATE && type !== MAP_SHARED_VALIDATE && !(type === MAP_DROPPABLE && !file)) fail(EINVAL);
+  // Nobody has set huge pages aside.
+  if (flags & MAP_HUGETLB && type !== MAP_DROPPABLE) fail(ENOMEM);
   if (type === MAP_SHARED_VALIDATE && !file) fail(EINVAL);
   const droppable = type === MAP_DROPPABLE;
   if (droppable && flags & (MAP_LOCKED | MAP_GROWSDOWN | MAP_HUGETLB)) fail(EINVAL);
@@ -104,6 +108,7 @@ function mmap(t: Task, addr: number, length: number, prot: number, flags: number
     pages = found.pages;
     offset = found.offset ?? offset;
     if (found.mayWrite === false) maxProt &= ~PROT_WRITE;
+    if (flags & MAP_SYNC && pages && !pages.permanent) fail(EOPNOTSUPP);
   } else if (shared && flags & MAP_GROWSDOWN) {
     fail(EINVAL);
   }
@@ -212,6 +217,19 @@ function range(addr: number, length: number, onOverflow = EINVAL): { start: numb
   return { start: addr, end: addr + size };
 }
 
+/** A range as 64-bit registers count it: sizes round up to 0 at the very end, and the end can lie before the start. */
+function modular(addr: number, length: number): { start: number; end: number } {
+  const start = addr < 0 ? addr + 2 ** 64 : addr;
+  const size = pageUp(length);
+  const end = start + (size < 0 ? size + 2 ** 64 : size);
+  return { start, end: end >= 2 ** 64 ? end - 2 ** 64 : end };
+}
+/** The same for calls that also take the rest of the pages in which the range begins and ends. */
+function modularPages(addr: number, length: number): { start: number; end: number } {
+  const into = ((addr % PAGE_SIZE) + PAGE_SIZE) % PAGE_SIZE;
+  return modular(addr - into, length + into);
+}
+
 function mprotect(t: Task, addr: number, length: number, prot: number): number {
   const grows = prot & (PROT_GROWSDOWN | PROT_GROWSUP);
   prot &= ~grows;
@@ -252,8 +270,8 @@ function mremap(t: Task, old: number, oldLength: number, newLength: number, flag
   checkFlags(flags, 7);
   if (flags & MREMAP_FIXED && !(flags & MREMAP_MAYMOVE)) fail(EINVAL);
   if (flags & MREMAP_DONTUNMAP && (!(flags & MREMAP_MAYMOVE) || pageUp(oldLength) !== pageUp(newLength))) fail(EINVAL);
-  if (old % PAGE_SIZE !== 0 || oldLength < 0 || newLength <= 0) fail(EINVAL);
-  oldLength = pageUp(oldLength);
+  if (old % PAGE_SIZE !== 0 || newLength <= 0) fail(EINVAL);
+  oldLength = modular(0, oldLength).end;
   newLength = pageUp(newLength);
   const fixed = (flags & MREMAP_FIXED) !== 0;
   if (fixed) {
@@ -261,12 +279,12 @@ function mremap(t: Task, old: number, oldLength: number, newLength: number, flag
     if (target < old + oldLength && old < target + newLength) fail(EINVAL);
     if (target < t.kernel.settings.mmapMinAddr && !t.capable(CAP_SYS_RAWIO)) fail(EPERM);
   }
-  if (newLength > TASK_SIZE) fail(ENOMEM);
+  if (newLength > TASK_SIZE) fail(EINVAL);
   const space = t.space!;
   const v = space.find(old);
   if (!v) return fail(EFAULT);
   if (flags & MREMAP_DONTUNMAP && v.pages !== null && !v.shared) fail(EINVAL);
-  if (newLength > oldLength && v.pages && oldLength > 0 && old + oldLength > v.end) fail(EFAULT);
+  if (newLength > oldLength && (v.ofKernel || (v.pages && oldLength > 0 && old + oldLength > v.end))) fail(EFAULT);
   if (newLength > oldLength) {
     const more = (newLength - oldLength) / PAGE_SIZE;
     if (v.locked) checkLock(t, space, more, EAGAIN);
@@ -278,9 +296,9 @@ function mremap(t: Task, old: number, oldLength: number, newLength: number, flag
 function msync(t: Task, addr: number, length: number, flags: number): number {
   checkFlags(flags, 7);
   if (addr % PAGE_SIZE !== 0 || (flags & 5) === 5) fail(EINVAL);
-  if (addr < 0 || length < 0 || addr + pageUp(length) > 2 ** 63) fail(ENOMEM);
-  const { start, end } = { start: addr, end: addr + pageUp(length) };
+  const { start, end } = modular(addr, length);
   if (start === end) return 0;
+  if (end < start) fail(ENOMEM);
   const space = t.space!;
   let at = start;
   let hole = false;
@@ -299,16 +317,26 @@ function msync(t: Task, addr: number, length: number, flags: number): number {
   return 0;
 }
 
+/** Locking stops where nothing is mapped, while advice goes on behind it. */
+function updateUntilGap(space: AddressSpace, start: number, end: number, change: (v: Vma) => void): void {
+  let at = start;
+  for (const v of space.overlapping(start, end)) {
+    if (v.start > at) break;
+    at = Math.min(v.end, end);
+  }
+  if (at > start) space.update(start, at, change);
+  if (at < end) fail(ENOMEM);
+}
+
 function mlock(t: Task, addr: number, length: number, onFault: boolean): number {
   if (!mayLock(t)) fail(EPERM);
-  const start = pageDown(addr);
-  const end = pageUp(addr + length);
-  if (length < 0 || addr < 0 || end > 2 ** 63) fail(EINVAL);
+  const { start, end } = modularPages(addr, length);
   if (start === end) return 0;
+  if (end < start) fail(EINVAL);
   if (end > TASK_SIZE) fail(ENOMEM);
   const space = t.space!;
   checkLock(t, space, space.wouldLock(start, end), ENOMEM);
-  space.update(start, end, (v) => {
+  updateUntilGap(space, start, end, (v) => {
     if (v.droppable) return;
     v.locked = true;
     v.lockOnFault = onFault;
@@ -332,9 +360,10 @@ const KNOWN_ADVICE = new Set<number>(Object.values(MADV));
 function madvise(t: Task, space: AddressSpace, addr: number, length: number, advice: number): Maybe<number> {
   if (!KNOWN_ADVICE.has(advice)) return advice === 100 || advice === 101 ? (t.capable(CAP_SYS_ADMIN) ? fail(EINVAL) : fail(EPERM)) : fail(EINVAL);
   if (addr % PAGE_SIZE !== 0) fail(EINVAL);
-  const end = addr + pageUp(length);
-  if (length < 0 || addr < 0 || end > 2 ** 63) fail(EINVAL);
-  if (addr === end) return 0;
+  const { start, end } = modular(addr, length);
+  if (end < start || (length !== 0 && end === start)) fail(EINVAL);
+  if (length === 0) return 0;
+  if (end > TASK_SIZE && start >= TASK_SIZE) fail(ENOMEM);
   if (advice === MADV.POPULATE_READ || advice === MADV.POPULATE_WRITE) return populate(space, addr, end, advice === MADV.POPULATE_WRITE);
   // Advice is given to what is mapped. A hole in between is an error, but only at the end.
   let hole = false;
@@ -417,7 +446,7 @@ function adviseOne(t: Task, space: AddressSpace, v: Vma, from: number, to: numbe
     case MADV.DONTDUMP:
       return change((m) => (m.dontDump = true));
     case MADV.DODUMP:
-      if (v.droppable) fail(EINVAL);
+      if (v.droppable || v.ofKernel) fail(EINVAL);
       return change((m) => (m.dontDump = false));
     case MADV.WIPEONFORK:
       if (v.pages || v.shared) fail(EINVAL);
@@ -437,9 +466,10 @@ function adviseOne(t: Task, space: AddressSpace, v: Vma, from: number, to: numbe
       t.kernel.phys.evictor.takeFrom(space, from, to);
       return;
     case MADV.GUARD_INSTALL:
-      if (v.locked) fail(EINVAL);
+      if (v.locked || v.ofKernel) fail(EINVAL);
       return space.guard(from, to);
     case MADV.GUARD_REMOVE:
+      if (v.ofKernel) fail(EINVAL);
       return space.unguard(from, to);
     case MADV.COLLAPSE:
       return fail(EINVAL);
@@ -515,11 +545,11 @@ export const memoryCalls: Table = {
     return mlock(t, addr, length, flags === 1);
   },
   munlock: (t, addr, length) => {
-    const start = pageDown(addr);
-    const end = pageUp(addr + length);
-    if (length < 0 || addr < 0) fail(EINVAL);
+    const { start, end } = modularPages(addr, length);
+    if (end < start) fail(EINVAL);
     if (end > start) {
-      t.space!.update(start, end, (v) => {
+      if (start >= TASK_SIZE) fail(ENOMEM);
+      updateUntilGap(t.space!, start, end, (v) => {
         v.locked = false;
         v.lockOnFault = false;
       });
