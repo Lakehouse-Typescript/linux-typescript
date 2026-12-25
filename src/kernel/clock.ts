@@ -50,6 +50,10 @@ export class Clock {
   realtime(): bigint {
     return this.offset + BigInt(this.now());
   }
+  /** Nanoseconds since 1970 as the computer around this one has it, whatever was set here. */
+  outside(): bigint {
+    return BigInt(Math.round(this.source.epoch() * 1000)) * 1000n;
+  }
   /** Realtime at boot. */
   get bootTime(): bigint {
     return this.offset;

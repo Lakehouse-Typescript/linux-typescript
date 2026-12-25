@@ -7,6 +7,7 @@ import { EINVAL, EPERM, fail } from '../kernel/errno.ts';
 import type { Kernel } from '../kernel/kernel.ts';
 import type { Task } from '../kernel/task.ts';
 import { decodeText, encodeText } from '../lib/bytes.ts';
+import { LAST_SECOND } from '../kernel/rtc.ts';
 import type { ByteString } from '../lib/bytes.ts';
 import type { NetDevice } from '../net/device.ts';
 import type { NetNamespace } from '../net/namespace.ts';
@@ -77,6 +78,8 @@ interface CharNode {
   mode: number;
   subsystem: string;
 }
+/** Classes of character devices by major number. */
+const SUBSYSTEMS = new Map([[1, 'mem'], [10, 'misc'], [254, 'rtc']]);
 /** IF_OPER_*, see RFC 2863. */
 const OPER_STATES = ['unknown', 'notpresent', 'down', 'lowerlayerdown', 'testing', 'dormant', 'up'];
 const hex = (b: Uint8Array): string => [...b].map((x) => x.toString(16).padStart(2, '0')).join(':');
@@ -138,8 +141,8 @@ export class SysFs extends VirtualFs {
       let c = this.chars.get(inode);
       if (!c) {
         const major = devMajor(inode.rdev);
-        const subsystem = major === 1 ? 'mem' : major === 10 ? 'misc' : 'tty';
-        this.chars.set(inode, (c = { path, name: path.split('/').pop()!, rdev: inode.rdev, mode: inode.mode & 0o777, subsystem }));
+        const subsystem = SUBSYSTEMS.get(major) ?? 'tty';
+        this.chars.set(inode, (c = { path, name: path.split('/').pop()!, rdev: inode.rdev, mode: this.kernel.devices.modes.get(inode) ?? 0o600, subsystem }));
       }
       yield c;
     }
@@ -154,10 +157,20 @@ export class SysFs extends VirtualFs {
     });
     // Where messages of the kernel go, which is also where to put a login.
     if (c.name === 'console') attributes(dir, { active: 'ttyS0' });
+    if (c.subsystem === 'rtc') this.clockFiles(dir);
     dir.add('subsystem', this.link(`../../../../class/${c.subsystem}`));
     return dir;
   }
 
+  /** See Documentation/ABI/testing/sysfs-class-rtc. */
+  private clockFiles(dir: VirtualDir): void {
+    const { clock } = this.kernel.devices;
+    const now = (): string => new Date(clock.seconds * 1000).toISOString();
+    attributes(dir, {
+      date: () => now().split('T')[0]!, hctosys: 1, name: 'outside', range: `[0,${LAST_SECOND}]`, since_epoch: () => clock.seconds, time: () => now().split('T')[1]!.slice(0, 8),
+      max_user_freq: [() => clock.maxUserFrequency, (_t, text) => void (clock.maxUserFrequency = parseNumber(text, { min: 1, max: 4095 }))],
+    });
+  }
   /** What a loop device shows only while a file is attached. */
   private loopDir(device: LoopDisk): VirtualDir {
     return attributes(new VirtualDir(this, 0o755), {
@@ -251,7 +264,7 @@ export class SysFs extends VirtualFs {
     root.add('block', new ListDir(this, disks, (name) => this.link(`../devices/virtual/block/${name}`)));
     classes.add('block', new ListDir(this, () => this.disks(true), (_n, d) => this.link(`../../devices/virtual/block/${d.sysPath}`)));
     numbers.add('block', new ListDir(this, () => this.disks(true).map(([, d]) => [devText(d.dev), d]), (_n, d) => this.link(`../../devices/virtual/block/${d.sysPath}`)));
-    for (const s of ['mem', 'misc', 'tty']) {
+    for (const s of ['mem', 'misc', 'rtc', 'tty']) {
       const some = (): [string, CharNode][] => [...this.charNodes()].filter((c) => c.subsystem === s).map((c) => [c.name, c]);
       virtual.add(s, new ListDir(this, some, (_n, c) => this.charDir(c)));
       classes.add(s, new ListDir(this, some, (name) => this.link(`../../devices/virtual/${s}/${name}`)));

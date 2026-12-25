@@ -4,6 +4,7 @@ import { CAP_SYSLOG } from '../../kernel/cred.ts';
 import { EPERM, fail } from '../../kernel/errno.ts';
 import type { IoBuf } from '../../kernel/iobuf.ts';
 import type { Kernel } from '../../kernel/kernel.ts';
+import { clockReport } from '../../kernel/rtc.ts';
 import { RELEASE, takeRecords, VERSION } from '../../kernel/sys/system.ts';
 import type { Task } from '../../kernel/task.ts';
 import { POLLIN, POLLRDNORM } from '../../kernel/wait.ts';
@@ -211,5 +212,6 @@ export function fillRoot(fs: ProcFs, root: VirtualDir): void {
   file('ldiscs', () => 'n_tty       0\n', 0o444, {}, tty);
   tty.dir('driver');
   tty.dir('ldisc');
-  for (const name of ['bus', 'driver', 'fs', 'irq']) root.dir(name);
+  for (const name of ['bus', 'fs', 'irq']) root.dir(name);
+  file('rtc', () => clockReport(devices.clock), 0o444, {}, root.dir('driver'));
 }

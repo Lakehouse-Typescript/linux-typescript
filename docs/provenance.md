@@ -48,7 +48,7 @@ This table names the document behind each part.
 | Waiting for files | poll(2), select(2), epoll(7), eventfd(2) |
 | Tracing and filters | ptrace(2), seccomp(2), the kernel document on seccomp filters |
 | Namespaces | namespaces(7), pid_namespaces(7), user_namespaces(7), uts_namespaces(7), time_namespaces(7), setns(2), unshare(2), ioctl_ns(2) |
-| Terminals | termios(3), ioctl_tty(2), vhangup(2), pty(7), credentials(7), POSIX.1-2017 chapter 11; hangups, flushing and stopped output tried on a real 6.18 system |
+| Terminals | termios(3), ioctl_tty(2), vhangup(2), pty(7), credentials(7), POSIX.1-2017 chapter 11; hangups, flushing, stopped output and locked settings tried on a real 6.18 system |
 | Device files, loop devices | null(4), random(4), loop(4), tty(4), kmsg in the kernel's ABI documents |
 | Limits, machine information | getrlimit(2), sysinfo(2), syslog(2), reboot(2), uname(2), the kernel document on riscv hwprobe |
 | Archives | POSIX.1-2017 pax interchange format, the GNU tar manual |
@@ -88,6 +88,9 @@ This table names the document behind each part.
 | FUSE | fuse(4), `Documentation/filesystems/fuse/fuse.rst`, `fuse-io.rst` and `fuse-passthrough.rst`, numbers and layouts from the library part of github.com/cberner/fuser (MIT), 16 small programs that record what a real 6.18 system asks its server; tried with sshfs, fuse-overlayfs, squashfuse and bindfs |
 | Pipes that refer to pages: vmsplice, splice, tee, sendfile | splice(2), vmsplice(2), tee(2), pipe(7), six small programs on a real 6.18 system, one of them with 4800 random steps |
 | mseal and droppable mappings | `Documentation/userspace-api/mseal.rst`, programs run on a real 6.18 system |
+| Events of processes, statistics of tasks | `Documentation/driver-api/connector.rst`, `Documentation/accounting/taskstats.rst` and `taskstats-struct.rst`, layouts of the Go packages vishvananda/netlink (Apache-2.0) and golang.org/x/sys (BSD), messages of a real 6.18 system |
+| System calls that a program handles itself | `Documentation/admin-guide/syscall-user-dispatch.rst`, programs run on a real 6.18 system |
+| Hardware clock | rtc(4), `Documentation/admin-guide/rtc.rst`, `Documentation/ABI/testing/sysfs-class-rtc`, programs run on a real riscv64 system with 6.17 |
 
 Results that the documents leave open, mostly which error comes first, were also
 learned by running the tests of the Linux Test Project here and on a real system

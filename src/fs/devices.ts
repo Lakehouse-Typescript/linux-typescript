@@ -9,6 +9,7 @@ import {
 import { KernelBuf } from '../kernel/iobuf.ts';
 import type { IoBuf } from '../kernel/iobuf.ts';
 import type { Kernel, LogRecord } from '../kernel/kernel.ts';
+import { ClockFile, HardwareClock } from '../kernel/rtc.ts';
 import type { Task } from '../kernel/task.ts';
 import { UserfaultDevice } from '../kernel/userfaultfd.ts';
 import { POLLERR, POLLIN, POLLPRI, POLLRDNORM, WaitQueue } from '../kernel/wait.ts';
@@ -33,7 +34,7 @@ import type { PartitionEntry } from './partitions.ts';
 import { checkSeek, readPages, writePages } from './regular.ts';
 import { MemFs, MemInode } from './tmpfs.ts';
 import {
-  devMajor, devMinor, isDir, makeDev, O_CLOEXEC, O_DIRECT, O_EXCL, O_NOCTTY, OpenFile, S_IFBLK, S_IFCHR, S_IFMT, SEEK_CUR, SEEK_END, SEEK_SET,
+  devMajor, devMinor, isDir, makeDev, O_CLOEXEC, O_DIRECT, O_EXCL, O_NOCTTY, OpenFile, S_IFBLK, S_IFCHR, S_IFMT, SEEK_CUR, SEEK_DATA, SEEK_END, SEEK_SET,
 } from './vfs.ts';
 import type { FileSystemType, Inode, Mappable, Path } from './vfs.ts';
 
@@ -167,6 +168,8 @@ class LogDevice extends OpenFile {
     const { logRecords } = this.kernel;
     if (whence === SEEK_SET) this.next = logRecords[0]?.sequence ?? 0;
     else if (whence === SEEK_END) this.next = (logRecords[logRecords.length - 1]?.sequence ?? -1) + 1;
+    // What `dmesg -c` has not shown yet.
+    else if (whence === SEEK_DATA) this.next = Math.max(this.kernel.logCleared, logRecords[0]?.sequence ?? 0);
     else fail(EINVAL);
     return 0;
   }
@@ -536,7 +539,7 @@ export class Disk implements BlockDevice {
     if (this.whole) return;
     const { cgroups, scheduler } = this.kernel;
     const task = scheduler.current;
-    if (kind === 'r' && task) task.process.io.readBytes += bytes;
+    if (kind === 'r' && task) task.io.readBytes += bytes;
     (task?.cgroup ?? cgroups.root).transfer(this.dev, kind, bytes);
   }
   read(offset: number, dst: Uint8Array): void {
@@ -570,7 +573,10 @@ export class Devices {
   /** The filesystem behind /dev. */
   readonly tree: MemFs;
   console: Terminal | null = null;
+  readonly clock: HardwareClock;
   readonly loops: LoopDisk[] = [];
+  /** Rights that drivers gave to their nodes. */
+  readonly modes = new WeakMap<MemInode, number>();
   /** Names for /proc/devices and /proc/misc. */
   readonly misc = new Map<number, string>();
   /** /proc/sys/kernel/pty/nr and max */
@@ -580,6 +586,7 @@ export class Devices {
 
   constructor(kernel: Kernel) {
     this.kernel = kernel;
+    this.clock = new HardwareClock(kernel);
     const type = new DevTmpFsType();
     this.tree = new MemFs(type, kernel, { mode: 0o755 });
     this.tree.source = 'devtmpfs';
@@ -612,6 +619,7 @@ export class Devices {
       const pty = fs instanceof DevPts ? fs.ptys.get(devMinor(inode.rdev)) : undefined;
       return openSlave(t, pty ?? fail(EIO), path, flags);
     });
+    this.addChar('rtc', 254, 0, 'rtc0', 0o600, (_t, inode, path, flags) => new ClockFile(this.clock, inode, path, flags));
     this.addMisc('net/tun', 200, 0o666, (t, inode, path, flags) => openTun(t, inode, path, flags));
     this.addMisc('fuse', 229, 0o666, (t, inode, path, flags) => new FuseDevice(t, inode, path, flags));
     this.addMisc('userfaultfd', 257, 0o600, (_t, inode, path, flags) => new UserfaultDevice(inode, path, flags));
@@ -639,7 +647,9 @@ export class Devices {
     const last = parts.pop()!;
     let dir = this.tree.root;
     for (const p of parts) dir = (dir.lookup(p) as MemInode | null) ?? (dir.mkdir(p, 0o755, { uid: 0, gid: 0 }) as MemInode);
-    return dir.create(last, mode, { uid: 0, gid: 0 }, rdev) as MemInode;
+    const inode = dir.create(last, mode, { uid: 0, gid: 0 }, rdev) as MemInode;
+    this.modes.set(inode, mode & 0o777);
+    return inode;
   }
   addDisk(device: BlockDevice, dev = makeDev(254, 16 * this.lastDisk++)): number {
     const disk = new Disk(this.kernel, this.blockFs, dev, device);
