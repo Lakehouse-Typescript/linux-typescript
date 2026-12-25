@@ -26,7 +26,7 @@ Behaviour is measured against a real system: the same programs run there and her
 
 | | |
 | --- | --- |
-| Linux Test Project, system calls | 1362 of 1366 programs that pass on Linux 6.18 pass here |
+| Linux Test Project, system calls | 1363 of 1366 programs that pass on Linux 6.18 pass here |
 | Open POSIX test suite | the same results as Linux in 1631 of 1636 programs |
 | pjdfstest | the same results on ext4, tmpfs and overlay, 8,799 checks |
 | riscv-tests | all of the official instruction tests for RV64GC |
