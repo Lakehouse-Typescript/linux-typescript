@@ -71,6 +71,16 @@ describe('memory calls', { skip: !(await online()) && 'Docker Hub cannot be reac
     await puppet.call(CLOSE, [fd]);
   });
 
+  test('mapping a file and running a program count as access', async () => {
+    const accessed = async (name: string): Promise<number> => Number((await linux.exec(['stat', '-c', '%X', name])).stdout);
+    await linux.exec("cd /root; cp /bin/busybox true; printf '#!/root/true' > script; chmod +x script; touch -d 2001-01-01 flags true script");
+    const fd = await open('/root/flags');
+    assert.equal(await map(PRIVATE | FIXED, fd), BASE);
+    assert.equal((await linux.exec(['/root/script'])).exitCode, 0);
+    for (const name of ['flags', 'true', 'script']) assert.ok((await accessed(`/root/${name}`)) > 1e9, name);
+    await puppet.call(CLOSE, [fd]);
+  });
+
   test('what is written behind the end of a file goes when the file is saved', async () => {
     const fd = await open('/root/tail');
     await puppet.call(WRITE, [fd, '0123456789', 10]);

@@ -9,12 +9,10 @@ import type { Task } from '../kernel/task.ts';
 import type { Maybe } from '../kernel/wait.ts';
 import type { ByteString } from '../lib/bytes.ts';
 import { MS_SYNCHRONOUS, ownerOfFile } from './mount.ts';
-import type { PathRef } from './mount.ts';
 import {
   O_APPEND,
   O_DIRECT,
   O_DSYNC,
-  O_NOATIME,
   OpenFile,
   SEEK_CUR,
   SEEK_DATA,
@@ -167,7 +165,7 @@ export class RegularFile extends OpenFile {
     if (this.flags & O_DIRECT && at < this.inode.size) this.checkDirect(buf, at);
     const n = at >= this.inode.size ? 0 : readPages(this.inode, buf, at);
     // Reading at the end of the file counts as well.
-    if (!(this.flags & O_NOATIME) && this.path) (task as Task).touchAtime(this.path as PathRef);
+    (task as Task).touchAtimeOf(this);
     return n;
   }
   private checkDirect(buf: IoBuf, at: number): void {

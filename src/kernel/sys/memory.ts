@@ -4,7 +4,7 @@ import { AnonFile } from '../../fs/anon.ts';
 import { MS_NOEXEC, ownerOfFile } from '../../fs/mount.ts';
 import type { PageCache } from '../../fs/pagecache.ts';
 import { F_SEAL_FUTURE_WRITE, F_SEAL_WRITE, MemInode, FALLOC_FL_KEEP_SIZE, FALLOC_FL_PUNCH_HOLE } from '../../fs/tmpfs.ts';
-import { FS_APPEND_FL } from '../../fs/vfs.ts';
+import { FS_APPEND_FL, isReg } from '../../fs/vfs.ts';
 import type { OpenFile } from '../../fs/vfs.ts';
 import { permitted, MAY_WRITE } from '../../fs/walk.ts';
 import { pageDown, pageUp } from '../../mm/address-space.ts';
@@ -142,6 +142,7 @@ function mmap(t: Task, addr: number, length: number, prot: number, flags: number
   } finally {
     if (backing !== own) backing!.drop();
   }
+  if (file && isReg(file.inode.mode)) t.touchAtimeOf(file);
   if (flags & MAP_LOCKED && !space.lockFuture) space.update(start, start + size, (v) => (v.locked = true));
   if (flags & MAP_LOCKED || (flags & MAP_POPULATE && !(flags & MAP_NONBLOCK))) space.populate(start, start + size, false);
   return start;

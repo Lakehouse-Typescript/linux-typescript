@@ -4,7 +4,8 @@ import { PathRef } from '../fs/mount.ts';
 import { NsFile } from '../fs/nsfs.ts';
 import type { MountNode } from '../fs/mount.ts';
 import type { Place } from '../fs/walk.ts';
-import type { Inode, Owner } from '../fs/vfs.ts';
+import { O_NOATIME } from '../fs/vfs.ts';
+import type { Inode, OpenFile, Owner } from '../fs/vfs.ts';
 import type { HeapItem } from '../lib/heap.ts';
 import { getI64, setU64 } from '../lib/struct.ts';
 import type { ProcessIdentity, TaskContext } from './context.ts';
@@ -571,6 +572,10 @@ export class Task implements TaskContext, HeapItem, Waiter {
   }
   touchAtime(place: Place): void {
     this.kernel.files.touchAtime(this, place);
+  }
+  /** The same for an open file, which can be without a name. */
+  touchAtimeOf(file: OpenFile): void {
+    if (!(file.flags & O_NOATIME)) this.kernel.files.touchAtime(this, (file.path as Place | null) ?? { mount: { flags: 0 }, dentry: file });
   }
 
   get memoryPages(): number {

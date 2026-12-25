@@ -106,6 +106,7 @@ export class Exec {
   /** The kernel reads the headers for the program, and those who watch the file see that. */
   private *readable(t: Task, program: Program, at: number, length: number): Blocking<Reader> {
     const { files, filesystems } = t.kernel;
+    if (at === 0) t.touchAtime(program.place);
     if (files.notifier.total > 0) {
       const asked = files.guard(t, program.file, true, at, length);
       if (asked) yield* asked;
