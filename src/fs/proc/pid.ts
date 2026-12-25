@@ -814,9 +814,9 @@ const place = (who: Subject, pick: (t: Task) => Place): Inode => {
     },
   );
 };
-const mountTable = (mode: number, make: (root: Place) => string): Maker =>
+const mountTable = (mode: number, make: (root: Place, reader: Task) => string): Maker =>
   text(mode, (who) => ({
-    read: () => (who.task.space ? make(who.task.fs.root) : fail(EINVAL)),
+    read: (t) => (who.task.space ? make(who.task.fs.root, t) : fail(EINVAL)),
     watch: { queue: who.task.ns.mount.queue, version: () => who.find()?.ns.mount.version ?? 0 },
     ready: readyToRead,
     spliceable: true,

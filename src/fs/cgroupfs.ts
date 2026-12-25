@@ -541,6 +541,9 @@ export class CgroupFs extends VirtualFs {
   override rootFor(task: TaskContext): ByteString {
     return (task as Task).ns.cgroup.root.path();
   }
+  override rootSeenBy(task: TaskContext, root: Inode): ByteString | null {
+    return root instanceof CgroupDir ? root.group.path((task as Task).ns.cgroup.root) : null;
+  }
   /** Who may move threads from one group to another, see "Delegation Containment". */
   checkMove(t: Task, who: Cred, from: Cgroup, to: Cgroup): void {
     if (from === to) return;

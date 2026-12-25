@@ -175,7 +175,7 @@ function newMount(t: Task, type: string, source: ByteString | null, on: Place, f
   if (sb.mounts === 0) sb.syncFlags |= flags & SYNC_FLAGS;
   const tree = filesystems.mountOf(sb, mountFlags(flags), t);
   tree.source = source ?? 'none';
-  if (isMountPoint(on) && on.mount.sb === sb && on.mount.root === tree.root) {
+  if (isMountPoint(on) && on.mount.sb === sb) {
     removeTree(tree);
     fail(EBUSY);
   }

@@ -1,3 +1,4 @@
+import type { Task } from '../../kernel/task.ts';
 import type { ByteString } from '../../lib/bytes.ts';
 import type { MountNode, PeerGroup } from '../mount.ts';
 import {
@@ -40,7 +41,9 @@ export function mounts(root: Place): string {
 }
 
 /** The part of the filesystem that a mount shows. */
-export function mountRootPath(m: MountNode): ByteString {
+export function mountRootPath(m: MountNode, reader: Task): ByteString {
+  const seen = m.sb.rootSeenBy(reader, m.root.inode);
+  if (seen !== null) return seen;
   let path = '';
   for (let d = m.root; d.parent; d = d.parent) path = `/${d.name}${path}`;
   if (path !== '') return m.root.gone ? `${path}//deleted` : path;
@@ -59,7 +62,7 @@ export function upstream(m: MountNode, root: Place): PeerGroup | null {
   return null;
 }
 
-export function mountInfo(root: Place): string {
+export function mountInfo(root: Place, reader: Task): string {
   let out = '';
   for (const [m, at] of visible(root)) {
     const { sb } = m;
@@ -72,7 +75,7 @@ export function mountInfo(root: Place): string {
     }
     if (m.unbindable) tags += ' unbindable';
     out +=
-      `${m.id} ${m.parent?.id ?? m.id} ${devMajor(sb.dev)}:${devMinor(sb.dev)} ${escapeName(mountRootPath(m))} ${escapeName(at)} ` +
+      `${m.id} ${m.parent?.id ?? m.id} ${devMajor(sb.dev)}:${devMinor(sb.dev)} ${escapeName(mountRootPath(m, reader))} ${escapeName(at)} ` +
       `${m.flags & MS_RDONLY ? 'ro' : 'rw'}${mountOptions(m)}${tags} - ${sb.typeName} ${escapeName(m.source)} ` +
       `${sb.readOnly ? 'ro' : 'rw'}${syncOptions(sb)}${sb.showOptions()}\n`;
   }

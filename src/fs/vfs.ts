@@ -508,6 +508,10 @@ export abstract class SuperBlock {
   rootFor(task: TaskContext): ByteString {
     return '/';
   }
+  /** What mount tables call a directory where a mount begins, when that depends on who reads them. */
+  rootSeenBy(_task: TaskContext, _root: Inode): ByteString | null {
+    return null;
+  }
   /** Bring everything to stable storage. */
   sync(): void {}
   /** Called now and then, so that written data does not stay in memory only. */
