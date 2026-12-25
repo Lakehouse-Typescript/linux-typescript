@@ -2,21 +2,22 @@
 import type { Linux, LinuxProcess } from '../../src/api.ts';
 import { A0, A1, A2, A3, A4, A5, A7, asm, li, S0 } from '../cpu/support/asm.ts';
 
-const CODE = 0x10000;
+/** Where programs are. */
+export const CODE = 0x10000;
 const DATA = 0x20000;
 const DATA_SIZE = 1 << 20;
 /** The call: number, six arguments, and where the result goes. */
 const CALL = 64;
 
-/** A static program made of these instructions. It has DATA_SIZE bytes of memory at DATA. */
-export function programOf(words: readonly number[]): Uint8Array {
+/** A static program made of these instructions, which starts `entry` bytes into them. It has DATA_SIZE bytes of memory at DATA. */
+export function programOf(words: readonly number[], entry = 0): Uint8Array {
   const file = new Uint8Array(4096 + words.length * 4);
   const v = new DataView(file.buffer);
   file.set([0x7f, 0x45, 0x4c, 0x46, 2, 1, 1]);
   v.setUint16(16, 2, true);
   v.setUint16(18, 243, true);
   v.setUint32(20, 1, true);
-  v.setBigUint64(24, BigInt(CODE), true);
+  v.setBigUint64(24, BigInt(CODE + entry), true);
   v.setBigUint64(32, 64n, true);
   v.setUint16(52, 64, true);
   v.setUint16(54, 56, true);

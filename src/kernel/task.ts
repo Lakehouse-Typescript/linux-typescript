@@ -1,4 +1,4 @@
-import { PAGE_SIZE, STATE, STATE_F, STATE_FFLAGS, STATE_FRM, STATE_PC, STATE_RES_ADDR, STATE_SAVE_BYTES, STATE_X } from '../cpu/layout.ts';
+import { PAGE_SIZE, STATE, STATE_F, STATE_FFLAGS, STATE_FP_PRECISE, STATE_FRM, STATE_PC, STATE_RES_ADDR, STATE_SAVE_BYTES, STATE_X } from '../cpu/layout.ts';
 import type { AddressSpace } from '../mm/address-space.ts';
 import { PathRef } from '../fs/mount.ts';
 import { NsFile } from '../fs/nsfs.ts';
@@ -434,6 +434,9 @@ export class Task implements TaskContext, HeapItem, Waiter {
   set fcsr(v: number) {
     this.regs.setUint32(this.base + STATE_FRM, (v >>> 5) & 7, true);
     this.regs.setUint32(this.base + STATE_FFLAGS, v & 31, true);
+    // Fast floating point only knows how to round to nearest.
+    const precise = this.regs.getUint32(this.base + STATE_FP_PRECISE, true) & 1;
+    this.regs.setUint32(this.base + STATE_FP_PRECISE, precise | (v >>> 5 ? 2 : 0), true);
   }
   clearReservation(): void {
     this.regs.setBigInt64(this.base + STATE_RES_ADDR, -1n, true);

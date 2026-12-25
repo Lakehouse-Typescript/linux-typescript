@@ -35,7 +35,7 @@ export const STATE_PC = STATE + 0x208;
 export const STATE_FFLAGS = STATE + 0x210;
 /** Dynamic rounding mode (u32). */
 export const STATE_FRM = STATE + 0x214;
-/** 0: fast floating point. 1: every operation tracks flags and rounding mode. */
+/** 0: fast floating point. Otherwise every operation tracks flags and rounding mode, because the program uses flags (1) or another mode (2). */
 export const STATE_FP_PRECISE = STATE + 0x218;
 /** Address of the live LR reservation, or -1 (i64). */
 export const STATE_RES_ADDR = STATE + 0x220;

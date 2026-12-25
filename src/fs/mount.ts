@@ -490,10 +490,10 @@ export function setPropagation(m: MountNode, type: number, recursive: boolean): 
   }
 }
 
-/** A path that keeps its mount and name in use until it is released. */
 /** Owner of an open file, as seen through the mount it was opened on. */
 export const ownerOfFile = (f: { inode: Inode; path: Path | null }): Owner => (f.path ? (f.path.mount as MountNode).ownerOf(f.inode) : f.inode);
 
+/** A path that keeps its mount and name in use until it is released. */
 export class PathRef implements Path {
   readonly mount: MountNode;
   readonly dentry: DentryNode;
