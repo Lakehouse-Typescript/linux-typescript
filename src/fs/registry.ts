@@ -24,6 +24,7 @@ import { MountNode, MS_NODEV, PathRef } from './mount.ts';
 import { NsFs } from './nsfs.ts';
 import { OverlayType } from './overlay/fs.ts';
 import { PipeQuota } from './pipe.ts';
+import { SecretFs } from './secret.ts';
 import { RegularFile } from './regular.ts';
 import { MemFs, memoryFile, TmpFsType } from './tmpfs.ts';
 import type { MemInode } from './tmpfs.ts';
@@ -67,6 +68,7 @@ export class FileSystems implements Keeper {
   readonly anonFs: HiddenFs;
   readonly nsFs: NsFs;
   readonly pidFs: HiddenFs;
+  readonly secretFs: SecretFs;
   /** Shared by all files of `anonFs`. */
   readonly anonInode: Inode;
   /** Shared memory without a name. */
@@ -89,6 +91,8 @@ export class FileSystems implements Keeper {
     this.nsFs = new NsFs(kernel, this.newDev());
     this.nsFs.keeper = this;
     this.pidFs = hidden('pidfs', 0x50494446);
+    this.secretFs = new SecretFs(this.newDev());
+    this.secretFs.keeper = this;
     this.anonInode = new HiddenInode(this.anonFs, 0o600, kernel.realtime());
     this.anonInode.pin();
     this.shmFs = new MemFs(new TmpFsType(kernel), kernel, { mode: 0o1777 });

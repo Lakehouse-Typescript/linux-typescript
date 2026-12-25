@@ -842,6 +842,7 @@ export class FileOps {
   /** The new length of a file, after all checks. `via` is the open file it is done with. */
   setSize(t: Task, inode: Inode, size: number, owner: Owner, via?: OpenFile): void {
     if (inode.swapping) fail(ETXTBSY);
+    inode.checkSize();
     if (size > inode.sb.maxFileSize) fail(EFBIG);
     if (size > inode.size && size > t.limit(RLIMIT_FSIZE)) {
       t.raise(SIGXFSZ);

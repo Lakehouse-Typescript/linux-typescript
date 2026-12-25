@@ -1425,8 +1425,14 @@ export class AddressSpace implements UserMemory {
     }
     return -1;
   }
-  /** The frame behind an address, or -1 when the program cannot read there. */
+  /** How much of a range comes before the first secret memory. */
+  beforeSecrets(va: number, length: number): number {
+    const v = this.overlapping(va, va + length).find((m) => m.secret);
+    return v ? Math.max(0, v.start - va) : length;
+  }
+  /** The frame behind an address, or -1 when the program cannot read there or keeps it secret. */
   frameAt(va: number): number {
+    if (this.find(va)?.secret) return -1;
     const p = this.locate(va, false);
     return p < 0 ? -1 : Math.floor(p / PAGE_SIZE);
   }
@@ -1595,7 +1601,7 @@ export class AddressSpace implements UserMemory {
       const va = addr + done;
       const n = Math.min(length - done, PAGE_SIZE - ((va >>> 0) & PAGE_MASK));
       const vma = this.find(va);
-      if (!vma || vma.label === '[vvar]') break;
+      if (!vma || vma.label === '[vvar]' || vma.secret) break;
       const need = write ? PROT_WRITE : PROT_READ;
       let p: number;
       if (vma.prot & need) {

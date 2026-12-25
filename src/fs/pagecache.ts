@@ -23,6 +23,8 @@ export class PageCache {
   readonly permanent: boolean;
   /** Such pages may go to swap instead. */
   swappable = false;
+  /** Nobody but the programs that mapped them may look at the pages, not even through the kernel. */
+  secret = false;
   /** Control groups that pay for pages in memory, and how many. */
   readonly payers = new Map<number, number>();
   /** Pages that tell the filesystem when a program gets to them through a mapping. */

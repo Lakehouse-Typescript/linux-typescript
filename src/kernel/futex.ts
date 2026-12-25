@@ -1,7 +1,7 @@
 /** futex(2), futex_waitv(2) and robust lists, see get_robust_list(2). */
 import type { AddressSpace } from '../mm/address-space.ts';
 import {
-  EAGAIN, EDEADLK, EINVAL, ENOSYS, EPERM, Errno, ESRCH, ETIMEDOUT, fail, RESTART_IF_ALLOWED, RESTART_WITH_BLOCK,
+  EAGAIN, EDEADLK, EFAULT, EINVAL, ENOSYS, EPERM, Errno, ESRCH, ETIMEDOUT, fail, RESTART_IF_ALLOWED, RESTART_WITH_BLOCK,
 } from './errno.ts';
 import { Scheduler } from './scheduler.ts';
 import type { Task } from './task.ts';
@@ -73,6 +73,7 @@ export class Futexes {
     let map: Map<number | string, Word> | undefined;
     let key: number | string = addr;
     if (isShared) {
+      if (space.find(addr)?.secret) fail(EFAULT);
       const name = space.shareKey(addr);
       if (name !== '') {
         map = this.shared;

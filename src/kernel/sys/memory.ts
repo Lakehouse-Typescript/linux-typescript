@@ -3,6 +3,7 @@ import { PAGE_SIZE, TASK_SIZE } from '../../cpu/layout.ts';
 import { AnonFile } from '../../fs/anon.ts';
 import { MS_NOEXEC, ownerOfFile } from '../../fs/mount.ts';
 import type { PageCache } from '../../fs/pagecache.ts';
+import { SecretFile } from '../../fs/secret.ts';
 import { F_SEAL_FUTURE_WRITE, F_SEAL_WRITE, MemInode, FALLOC_FL_KEEP_SIZE, FALLOC_FL_PUNCH_HOLE } from '../../fs/tmpfs.ts';
 import { FS_APPEND_FL, isReg } from '../../fs/vfs.ts';
 import type { OpenFile } from '../../fs/vfs.ts';
@@ -83,7 +84,7 @@ function mmap(t: Task, addr: number, length: number, prot: number, flags: number
   const shared = type === MAP_SHARED || type === MAP_SHARED_VALIDATE;
 
   if (flags & MAP_LOCKED && !mayLock(t)) fail(EPERM);
-  const lock = !droppable && ((flags & MAP_LOCKED) !== 0 || space.lockFuture);
+  let lock = !droppable && ((flags & MAP_LOCKED) !== 0 || space.lockFuture);
   if (lock) checkLock(t, space, size / PAGE_SIZE, EAGAIN);
 
   let pages: PageCache | null = null;
@@ -98,7 +99,7 @@ function mmap(t: Task, addr: number, length: number, prot: number, flags: number
     }
     if (shared && prot & PROT_WRITE && file.inode.attributes & FS_APPEND_FL) fail(EACCES);
     if (shared && prot & PROT_WRITE && file.inode.swapping) fail(ETXTBSY);
-    if (file.path ? file.path.mount.flags & MS_NOEXEC : file instanceof AnonFile) {
+    if (file.path ? file.path.mount.flags & MS_NOEXEC : file instanceof AnonFile || file instanceof SecretFile) {
       if (prot & PROT_EXEC) fail(EPERM);
       maxProt &= ~PROT_EXEC;
     }
@@ -109,6 +110,8 @@ function mmap(t: Task, addr: number, length: number, prot: number, flags: number
     offset = found.offset ?? offset;
     if (found.mayWrite === false) maxProt &= ~PROT_WRITE;
     if (flags & MAP_SYNC && pages && !pages.permanent) fail(EOPNOTSUPP);
+    if (found.locked && !lock) checkLock(t, space, size / PAGE_SIZE, EAGAIN);
+    lock ||= found.locked === true;
   } else if (shared && flags & MAP_GROWSDOWN) {
     fail(EINVAL);
   }
@@ -143,7 +146,7 @@ function mmap(t: Task, addr: number, length: number, prot: number, flags: number
     if (backing !== own) backing!.drop();
   }
   if (file && isReg(file.inode.mode)) t.touchAtimeOf(file);
-  if (flags & MAP_LOCKED && !space.lockFuture) space.update(start, start + size, (v) => (v.locked = true));
+  if (lock && !space.lockFuture) space.update(start, start + size, (v) => (v.locked = true));
   if (flags & MAP_LOCKED || (flags & MAP_POPULATE && !(flags & MAP_NONBLOCK))) space.populate(start, start + size, false);
   return start;
 }
@@ -306,6 +309,7 @@ function msync(t: Task, addr: number, length: number, flags: number): number {
   for (const v of space.overlapping(start, end)) {
     if (v.start > at) hole = true;
     if (flags & 2 && v.locked) fail(EBUSY);
+    if (v.secret && flags & 4) fail(EINVAL);
     if (v.shared && v.pages && flags & 4) {
       const from = Math.max(v.start, start);
       v.pages.writeOut(v.objectPage(from), v.objectPage(Math.min(v.end, end)));
@@ -329,6 +333,13 @@ function updateUntilGap(space: AddressSpace, start: number, end: number, change:
   if (at < end) fail(ENOMEM);
 }
 
+/** Some memory is never locked, and some always. */
+function setLock(v: Vma, on: boolean, onFault = false): void {
+  if (v.droppable || v.secret) return;
+  v.locked = on;
+  v.lockOnFault = onFault;
+}
+
 function mlock(t: Task, addr: number, length: number, onFault: boolean): number {
   if (!mayLock(t)) fail(EPERM);
   const { start, end } = modularPages(addr, length);
@@ -337,12 +348,10 @@ function mlock(t: Task, addr: number, length: number, onFault: boolean): number 
   if (end > TASK_SIZE) fail(ENOMEM);
   const space = t.space!;
   checkLock(t, space, space.wouldLock(start, end), ENOMEM);
-  updateUntilGap(space, start, end, (v) => {
-    if (v.droppable) return;
-    v.locked = true;
-    v.lockOnFault = onFault;
-  });
-  if (!onFault) space.populate(start, end, true);
+  updateUntilGap(space, start, end, (v) => setLock(v, true, onFault));
+  const open = space.beforeSecrets(start, end - start);
+  if (!onFault) space.populate(start, start + open, true);
+  if (open < end - start) fail(ENOMEM);
   return 0;
 }
 
@@ -396,6 +405,7 @@ function madvise(t: Task, space: AddressSpace, addr: number, length: number, adv
 function populate(space: AddressSpace, start: number, end: number, write: boolean): number {
   if (!space.covers(start, end)) fail(ENOMEM);
   for (const v of space.overlapping(start, end)) {
+    if (v.secret) fail(EINVAL);
     if (write ? !(v.prot & PROT_WRITE) : !(v.prot & (PROT_READ | PROT_WRITE))) fail(EINVAL);
   }
   space.populate(start, end, true, write);
@@ -550,10 +560,7 @@ export const memoryCalls: Table = {
     if (end < start) fail(EINVAL);
     if (end > start) {
       if (start >= TASK_SIZE) fail(ENOMEM);
-      updateUntilGap(t.space!, start, end, (v) => {
-        v.locked = false;
-        v.lockOnFault = false;
-      });
+      updateUntilGap(t.space!, start, end, (v) => setLock(v, false));
     }
     return 0;
   },
@@ -565,9 +572,7 @@ export const memoryCalls: Table = {
       if (space.totalPages * PAGE_SIZE > t.limit(RLIMIT_MEMLOCK) && !t.capable(CAP_IPC_LOCK)) fail(ENOMEM);
       for (const v of [...space.vmas]) {
         space.update(v.start, v.end, (m) => {
-          if (m.droppable) return;
-          m.locked = true;
-          m.lockOnFault = (flags & MCL_ONFAULT) !== 0;
+          setLock(m, true, (flags & MCL_ONFAULT) !== 0);
         });
       }
       if (!(flags & MCL_ONFAULT)) space.populate(0, TASK_SIZE, false);
@@ -579,7 +584,7 @@ export const memoryCalls: Table = {
   munlockall: (t) => {
     const space = t.space!;
     space.lockFuture = space.lockFutureOnFault = false;
-    for (const v of [...space.vmas]) space.update(v.start, v.end, (m) => (m.locked = m.lockOnFault = false));
+    for (const v of [...space.vmas]) space.update(v.start, v.end, (m) => setLock(m, false));
     return 0;
   },
   mseal: (t, addr, length, flags) => {

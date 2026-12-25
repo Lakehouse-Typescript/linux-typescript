@@ -348,6 +348,8 @@ export abstract class Inode {
     this.size = size;
     this.markDirty();
   }
+  /** Fails when the length has to stay as it is. */
+  checkSize(): void {}
   /** fallocate(2). `mode` holds FALLOC_FL_* bits. Cached pages in the range were written out and dropped where needed. */
   allocate(mode: number, offset: number, length: number, via?: OpenFile): void {
     fail(EOPNOTSUPP);
@@ -606,6 +608,8 @@ export interface Mappable {
   pages: PageCache | null;
   /** False when mprotect(2) must not make them writable either. */
   mayWrite?: boolean;
+  /** The mapping counts as locked from the start. */
+  locked?: boolean;
   /** The offset that the mapping has in them, if not the one that was asked for. */
   offset?: number;
 }

@@ -4,11 +4,12 @@ import { FileLocks, F_RDLCK, F_UNLCK, F_WRLCK, LOCK_EX, LOCK_NB, LOCK_SH, LOCK_U
 import type { RangeLock } from '../../fs/locks.ts';
 import { FIONREAD, makePipe, PipeFile } from '../../fs/pipe.ts';
 import { RegularFile } from '../../fs/regular.ts';
+import { SecretFile } from '../../fs/secret.ts';
 import {
   F_SEAL_EXEC, F_SEAL_FUTURE_WRITE, F_SEAL_GROW, F_SEAL_SEAL, F_SEAL_SHRINK, F_SEAL_WRITE, memoryFile, MemInode,
 } from '../../fs/tmpfs.ts';
 import {
-  FS_APPEND_FL, FS_IOC_FSGETXATTR, FS_IOC_FSSETXATTR, FS_IOC_GETFLAGS, FS_IOC_SETFLAGS, isDir, isReg, O_APPEND, O_ASYNC, O_CLOEXEC, O_DIRECT, O_NOATIME, O_NONBLOCK, O_PATH, O_RDWR, S_IFMT, S_IFSOCK, SEEK_CUR, SEEK_END, SEEK_SET,
+  FS_APPEND_FL, FS_IOC_FSGETXATTR, FS_IOC_FSSETXATTR, FS_IOC_GETFLAGS, FS_IOC_SETFLAGS, isDir, isReg, O_APPEND, O_ASYNC, O_CLOEXEC, O_DIRECT, O_LARGEFILE, O_NOATIME, O_NONBLOCK, O_PATH, O_RDWR, S_IFMT, S_IFSOCK, SEEK_CUR, SEEK_END, SEEK_SET,
 } from '../../fs/vfs.ts';
 import type { ForeignLock, OpenFile } from '../../fs/vfs.ts';
 import { MAY_READ, permittedAt } from '../../fs/walk.ts';
@@ -687,9 +688,15 @@ function memfdCreate(t: Task, name: number, flags: number): number {
   const inode = memoryFile(fs, 0, flags & MFD_NOEXEC_SEAL ? 0o666 : 0o777, { uid: t.cred.fsuid, gid: t.cred.fsgid });
   if (flags & MFD_NOEXEC_SEAL) inode.seals = F_SEAL_EXEC;
   else if (flags & MFD_ALLOW_SEALING) inode.seals = 0;
-  const f = new RegularFile(inode, null, O_RDWR);
+  const f = new RegularFile(inode, null, O_RDWR | O_LARGEFILE);
   f.title = `/memfd:${title} (deleted)`;
   return t.files.install(f, (flags & MFD_CLOEXEC) !== 0);
+}
+
+function memfdSecret(t: Task, flags: number): number {
+  if (flags & ~O_CLOEXEC) fail(EINVAL);
+  const f = new SecretFile(t.kernel, t.kernel.filesystems.secretFs, { uid: t.cred.fsuid, gid: t.cred.fsgid }, O_RDWR | O_LARGEFILE);
+  return t.files.install(f, flags !== 0);
 }
 
 export const fdCalls: Table = {
@@ -871,6 +878,7 @@ export const fdCalls: Table = {
     f.removeWatch(wd | 0);
     return 0;
   },
+  memfd_secret: (t, flags) => memfdSecret(t, flags >>> 0),
   memfd_create: (t, name, flags) => memfdCreate(t, name, flags >>> 0),
 };
 

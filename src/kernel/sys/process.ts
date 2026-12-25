@@ -737,7 +737,8 @@ function* processVm(t: Task, nr: number, local: number, localCount: number, remo
     let at = v.addr;
     let left = v.length;
     while (left > 0 && mine.left > 0) {
-      const part = new Uint8Array(Math.min(left, mine.left, 65536));
+      const part = new Uint8Array(space.beforeSecrets(at, Math.min(left, mine.left, 65536)));
+      if (part.length === 0) return done > 0 ? done : -EFAULT;
       let n: number;
       if (write) {
         n = mine.take(part);

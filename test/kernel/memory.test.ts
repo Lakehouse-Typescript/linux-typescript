@@ -102,4 +102,22 @@ describe('memory calls', { skip: !(await online()) && 'Docker Hub cannot be reac
     assert.equal(await puppet.call(READ, [fd, bytes, 200]), 100);
     assert.equal(bytes[20], 0);
   });
+
+  test('secret memory is for those who mapped it, and for nobody else', async () => {
+    const fd = await puppet.call(447, [0]);
+    const mapped = await puppet.call(MMAP, [BASE, 2 * PAGE, 3, SHARED | FIXED, fd, 0]);
+    assert.deepEqual([mapped, await puppet.call(FTRUNCATE, [fd, 2 * PAGE]), await puppet.call(FTRUNCATE, [fd, 2 * PAGE])], [BASE, 0, EINVAL]);
+    assert.equal(await puppet.call(MMAP, [0, PAGE, 3, PRIVATE, fd, 0]), EINVAL);
+    assert.equal(await puppet.call(278, [BASE, 16, 0]), 16);
+    assert.deepEqual([await puppet.call(READ, [fd, BASE, 1]), await puppet.call(LSEEK, [fd, 0, 0])], [EINVAL, -29]);
+
+    const pid = await puppet.call(172, []);
+    const outside = await linux.exec(`dd if=/proc/${pid}/mem bs=4096 skip=$((0x${BASE.toString(16)} / 4096)) count=1 of=/dev/null 2>&1 | head -n 1; grep -c 'secretmem (deleted)' /proc/${pid}/maps`);
+    assert.match(outside.stdout, /I\/O error\n1\n$/);
+    // It stays in memory, whatever anybody says.
+    assert.deepEqual([await puppet.call(MUNLOCK, [BASE, PAGE]), await puppet.call(MADVISE, [BASE, PAGE, 4])], [0, EINVAL]);
+    assert.match((await linux.exec(`grep VmLck /proc/${pid}/status`)).stdout, / 8 kB/);
+    await puppet.call(MUNMAP, [BASE, 2 * PAGE]);
+    await puppet.call(CLOSE, [fd]);
+  });
 });

@@ -78,6 +78,10 @@ export class Vma implements PageUser {
   get ofKernel(): boolean {
     return this.label === '[vdso]';
   }
+  /** Memory that only programs who mapped it can use, see memfd_secret(2). */
+  get secret(): boolean {
+    return this.pages?.secret === true;
+  }
   /** Private and writable memory counts against the commit limit. */
   get accounted(): boolean {
     return !this.shared && (this.prot & PROT_WRITE) !== 0 && !this.noReserve;
