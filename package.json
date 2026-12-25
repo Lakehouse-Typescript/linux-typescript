@@ -3,6 +3,12 @@
   "version": "0.1.0",
   "description": "A Linux-compatible kernel written in TypeScript. Runs unmodified riscv64 Linux programs in Node and the browser.",
   "license": "Apache-2.0",
+  "homepage": "https://github.com/Lakehouse-Typescript/linux-typescript#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Lakehouse-Typescript/linux-typescript.git"
+  },
+  "bugs": "https://github.com/Lakehouse-Typescript/linux-typescript/issues",
   "type": "module",
   "engines": {
     "node": ">=22.18"
