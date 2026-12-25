@@ -41,7 +41,7 @@ linux-ts run --disk work.img debian
 linux-ts run --disk work.img
 ```
 
-`--init` makes the program process 1 on the console of the machine. Images whose command is an init system like `/sbin/init` start this way on their own. Ctrl-C from outside and Ctrl-] tell it to switch the machine off. With `--disk`, `reboot` starts the machine again.
+`--init` makes the program process 1 on the console of the machine. Images whose command is an init system like `/sbin/init` start this way on their own. Ctrl-C from outside and Ctrl-] tell it to switch the machine off. With `--disk`, `reboot` starts the machine again. [Ubuntu with systemd and Docker](systems.md)
 
 `--host-access` lets programs reach services of this computer, under the address 10.0.2.2, the name `host.internal`, or its own addresses.
 

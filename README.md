@@ -8,7 +8,8 @@ $ linux-ts run alpine
 Linux riscv64
 ```
 
-* **Real programs.** Alpine, Debian, Python: the riscv64 builds from Docker Hub run as they are.
+* **Real programs.** Alpine, Debian, Python, PostgreSQL, nginx, Node.js, Java: the riscv64 builds from Docker Hub run as they are.
+* **Whole systems.** Ubuntu boots with systemd, and Docker and Podman run containers in it. [How to](docs/systems.md)
 * **A real kernel.** Processes, signals, virtual memory, ext4 with a journal, TCP/IP, terminals, namespaces, control groups. 96.5% of the system call tests of the Linux Test Project that pass on Linux 6.18 also pass here.
 * **Fast.** Programs are compiled to WebAssembly while they run. A shell in Alpine is up in half a second, in Node and on a web page.
 * **Self-contained.** No native code, no root rights, no runtime dependencies.
@@ -67,13 +68,13 @@ document.body.textContent = (await linux.exec('uname -a')).stdout;
 | | |
 | --- | --- |
 | Processor | RV64GC, interpreted and then compiled to WebAssembly |
-| Memory | paging, copy on write, shared mappings, a page cache, overcommit rules |
+| Memory | paging, copy on write, shared mappings, a page cache, swap, overcommit rules |
 | Processes | threads, sessions, signals, ptrace, seccomp, scheduling classes, core dumps |
-| Files | ext4 with journal and checksums, tmpfs, overlay, proc, sysfs, inotify, fanotify, locks, access control lists |
+| Files | ext4 with journal and checksums, tmpfs, overlay, FUSE, proc, sysfs, io_uring, inotify, fanotify, locks, access control lists |
 | Network | IPv4 and IPv6, TCP with CUBIC and SACK, UDP, raw and packet sockets, netlink, bridges, VLANs, nftables |
 | Containers | all eight kinds of namespaces, cgroup v2, seccomp filters, Landlock |
 
-[How it works](docs/architecture.md) · [Where the code comes from](docs/provenance.md) · [Development](docs/development.md)
+[Whole systems](docs/systems.md) · [How it works](docs/architecture.md) · [Where the code comes from](docs/provenance.md) · [Development](docs/development.md)
 
 ## License
 
