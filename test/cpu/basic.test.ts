@@ -566,6 +566,23 @@ test('code that jumps back and forth over more than 4 GB', () => {
   assert.ok(m.cpu.stats.compiledRegions >= 2);
 });
 
+both('memory above 2 GiB', (options) => {
+  const m = new Machine(options, 2100, 2 ** 31 / 4096 + 16);
+  m.map(CODE, R | X);
+  m.map(CODE + 4096, R | X);
+  m.map(DATA, R | W);
+  m.map(DATA + 4096, R | W);
+  // Halfwords first, so that one instruction lies on two pages, and data that does, too.
+  const at = CODE + 4096 - 12;
+  m.code(at, [0x0001, asm.ld(A2, A1, 0), asm.add(A2, A2, A0), asm.sd(A2, A1, 0), asm.addi(A0, A0, -1), asm.bne(A0, 0, -16), asm.ecall()]);
+  m.pc = at;
+  m.setX(A0, 100);
+  m.setX(A1, DATA + 4092);
+  assert.equal(m.cpu.run(10_000), EXIT_ECALL);
+  assert.equal(m.x(A2), 5050n);
+  assert.deepEqual([...m.read(DATA + 4092, 8)], [0xba, 0x13, 0, 0, 0, 0, 0, 0]);
+});
+
 test('code that gets hot while its page is away comes back', () => {
   const m = start({}, [asm.ecall()]);
   const run = (): number => {

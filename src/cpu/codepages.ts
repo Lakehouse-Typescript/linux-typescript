@@ -161,12 +161,12 @@ export class CodePages {
     for (let at = offset; at < PAGE_SIZE; ) {
       const slot = slots + at * 4;
       if (u16[slot >> 1] !== SLOT_EMPTY) return;
-      const low = u16[(start + at) >> 1]!;
+      const low = u16[(start + at) >>> 1]!;
       if ((low & 3) === 3 && at === PAGE_SIZE - 2) {
         u16[slot >> 1] = SLOT_STRADDLE;
         return;
       }
-      const insn = decode((low & 3) === 3 ? low | (u16[(start + at + 2) >> 1]! << 16) : low);
+      const insn = decode((low & 3) === 3 ? low | (u16[(start + at + 2) >>> 1]! << 16) : low);
       writeSlot(data, slot, insn, at);
       const { kind } = OP_INFO[insn.op]!;
       if (kind === 'branch' || kind === 'jump' || kind === 'system') return;

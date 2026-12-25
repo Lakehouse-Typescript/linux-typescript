@@ -1,6 +1,6 @@
 import { ENOMEM, fail } from '../kernel/errno.ts';
 import type { PageCache } from '../fs/pagecache.ts';
-import { PAGE_SHIFT, PAGE_SIZE } from '../cpu/layout.ts';
+import { PAGE_SIZE } from '../cpu/layout.ts';
 import type { AddressSpace } from './address-space.ts';
 import { Evictor } from './evictor.ts';
 import { SwapSpace } from './swap.ts';
@@ -90,7 +90,7 @@ export class PhysMem {
       this.payers[frame] = payer;
       this.onCharge!(payer, 1);
     }
-    if (zeroed) this.u8.fill(0, frame << PAGE_SHIFT, (frame << PAGE_SHIFT) + PAGE_SIZE);
+    if (zeroed) this.page(frame).fill(0);
     return frame;
   }
 

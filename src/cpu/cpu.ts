@@ -117,7 +117,7 @@ class Processor implements Cpu {
       // Mapping the second page may have cost us the first.
       const first = this.core.walk(pc, ACCESS_EXEC) >>> 0;
       if (!first) continue;
-      const word = u16[(first + PAGE_SIZE - 2) >> 1]! | (u16[second >> 1]! << 16);
+      const word = u16[(first + PAGE_SIZE - 2) >>> 1]! | (u16[second >>> 1]! << 16);
       writeSlot(data, STRADDLE_SLOT, decode(word), 0, true);
       return STRADDLE_SLOT;
     }

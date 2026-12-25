@@ -91,7 +91,7 @@ export class RingMemory {
     return this.pages.users.size > 0;
   }
   private at(offset: number): number {
-    return (this.pages.load(offset >>> PAGE_SHIFT) << PAGE_SHIFT) + (offset & (PAGE_SIZE - 1));
+    return this.pages.load(offset >>> PAGE_SHIFT) * PAGE_SIZE + (offset & (PAGE_SIZE - 1));
   }
   u32(offset: number): number {
     return this.services.phys.view.getUint32(this.at(offset), true);

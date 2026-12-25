@@ -23,10 +23,12 @@ export class Machine {
   onFault: (va: number, access: Access) => boolean = () => false;
   time = 0n;
   root: number;
-  private nextFrame = FIRST_FRAME;
+  private nextFrame: number;
   private copier: { root: number; from: number; code: number } | null = null;
 
-  constructor(options: CpuOptions = {}, megabytes = 16) {
+  /** `first` is the first frame to use. */
+  constructor(options: CpuOptions = {}, megabytes = 16, first = FIRST_FRAME) {
+    this.nextFrame = first;
     this.memory = new WebAssembly.Memory({ initial: megabytes * 16, maximum: megabytes * 16 });
     this.u8 = new Uint8Array(this.memory.buffer);
     this.i32 = new Int32Array(this.memory.buffer);
@@ -65,23 +67,23 @@ export class Machine {
     let table = root;
     for (const index of [Math.floor(page / 2 ** 20) & 1023, (page >>> 10) & 1023]) {
       const at = table + index * 4;
-      if (!(this.i32[at >> 2]! & PTE_PRESENT)) this.i32[at >> 2] = (this.frame() * PAGE_SIZE) | PTE_PRESENT;
-      table = this.i32[at >> 2]! & -PAGE_SIZE;
+      if (!(this.i32[at >>> 2]! & PTE_PRESENT)) this.i32[at >>> 2] = (this.frame() * PAGE_SIZE) | PTE_PRESENT;
+      table = (this.i32[at >>> 2]! & -PAGE_SIZE) >>> 0;
     }
     return table + (page & 1023) * 4;
   }
   /** Maps one page and returns its frame. */
   map(va: number, flags = R | W | X, frame = this.frame(), root = this.root): number {
-    this.i32[this.pte(va, root) >> 2] = (frame * PAGE_SIZE) | flags | PTE_PRESENT;
+    this.i32[this.pte(va, root) >>> 2] = (frame * PAGE_SIZE) | flags | PTE_PRESENT;
     this.cpu.flushPage(va);
     return frame;
   }
   unmap(va: number): void {
-    this.i32[this.pte(va) >> 2] = 0;
+    this.i32[this.pte(va) >>> 2] = 0;
     this.cpu.flushPage(va);
   }
   phys(va: number): number {
-    const entry = this.i32[this.pte(va) >> 2]!;
+    const entry = this.i32[this.pte(va) >>> 2]!;
     if (!(entry & PTE_PRESENT)) throw new Error(`0x${va.toString(16)} is not mapped`);
     return ((entry & -PAGE_SIZE) >>> 0) + (va % PAGE_SIZE);
   }

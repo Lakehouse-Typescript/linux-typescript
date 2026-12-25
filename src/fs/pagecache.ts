@@ -1,4 +1,4 @@
-import { PAGE_SHIFT, PAGE_SIZE } from '../cpu/layout.ts';
+import { PAGE_SIZE } from '../cpu/layout.ts';
 import type { PhysMem } from '../mm/phys.ts';
 import { areaOf } from '../mm/swap.ts';
 import type { Inode } from './vfs.ts';
@@ -165,7 +165,7 @@ export class PageCache {
       const within = this.inode.size - index * PAGE_SIZE;
       if (frame === undefined || within <= 0) continue;
       // What a mapping left behind the end of the file is not part of it.
-      if (within < PAGE_SIZE) this.phys.u8.fill(0, (frame << PAGE_SHIFT) + within, (frame + 1) * PAGE_SIZE);
+      if (within < PAGE_SIZE) this.phys.page(frame).fill(0, within);
       this.inode.writePage(index, this.phys.page(frame));
     }
   }
@@ -197,7 +197,7 @@ export class PageCache {
     if (within !== 0) {
       if (this.isSwapped(keep - 1)) this.comeBack(keep - 1);
       const frame = this.frames.get(keep - 1);
-      if (frame !== undefined) this.phys.u8.fill(0, (frame << PAGE_SHIFT) + within, (frame + 1) * PAGE_SIZE);
+      if (frame !== undefined) this.phys.page(frame).fill(0, within);
     }
   }
 

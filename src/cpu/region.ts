@@ -139,11 +139,11 @@ export class RegionFinder {
       if (!code) return undefined;
       const offset = va % PAGE_SIZE;
       if (!this.everything && code.slots && va !== pc && u16[(code.slots + offset * 4) >> 1] === 0) return undefined;
-      const low = u16[(code.frame * PAGE_SIZE + offset) >> 1]!;
+      const low = u16[(code.frame * PAGE_SIZE + offset) >>> 1]!;
       if ((low & 3) !== 3) return decode(low);
-      if (offset < PAGE_SIZE - 2) return decode(low | (u16[(code.frame * PAGE_SIZE + offset + 2) >> 1]! << 16));
+      if (offset < PAGE_SIZE - 2) return decode(low | (u16[(code.frame * PAGE_SIZE + offset + 2) >>> 1]! << 16));
       const next = pageOf(va + 2);
-      return next && decode(low | (u16[(next.frame * PAGE_SIZE) >> 1]! << 16));
+      return next && decode(low | (u16[(next.frame * PAGE_SIZE) >>> 1]! << 16));
     };
 
     let insns = new Map<number, Insn>();
