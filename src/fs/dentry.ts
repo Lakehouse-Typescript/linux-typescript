@@ -1,5 +1,6 @@
 import type { ByteString } from '../lib/bytes.ts';
 import { ENOENT, fail } from '../kernel/errno.ts';
+import type { MountNode } from './mount.ts';
 import type { Dentry, Inode } from './vfs.ts';
 
 /** A cached name in a directory. Mount points, working directories and open files hold on to these. */
@@ -12,8 +13,8 @@ export class DentryNode implements Dentry {
   private pins = 0;
   /** The name is gone from its directory. */
   gone = false;
-  /** Number of mounts, in any namespace, that sit on top of it. */
-  covered = 0;
+  /** The mounts, in any namespace, that sit on top of it. */
+  covers: Set<MountNode> | null = null;
   /** In remote filesystems: how long nobody has to be asked about it. */
   until = 0;
 
@@ -96,8 +97,11 @@ export class DentryNode implements Dentry {
     if (this.children) for (const c of [...this.children.values()]) c.forget();
     this.inode.unpin();
   }
+  get covered(): boolean {
+    return this.covers !== null && this.covers.size > 0;
+  }
   get used(): boolean {
-    return this.pins > 0 || this.covered > 0;
+    return this.pins > 0 || this.covered;
   }
 
   isBelow(top: DentryNode): boolean {

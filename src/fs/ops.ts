@@ -49,7 +49,7 @@ import { ACL_ACCESS, ACL_DEFAULT, aclMode, chmodAcl, convertAcl, forgetAcl, form
 import { DentryNode } from './dentry.ts';
 import { FAN_ACCESS_PERM, FAN_OPEN_EXEC, FAN_OPEN_EXEC_PERM, FAN_OPEN_PERM, FAN_PRE_ACCESS } from './fanotify.ts';
 import type { Happening } from './fanotify.ts';
-import { MS_NOATIME, MS_NODEV, MS_NODIRATIME, MS_RELATIME, PathRef } from './mount.ts';
+import { detachMountsAt, MS_NOATIME, MS_NODEV, MS_NODIRATIME, MS_RELATIME, PathRef } from './mount.ts';
 import type { MountNode } from './mount.ts';
 import type { Notifier } from './inotify.ts';
 import { IN_ATTRIB, IN_CREATE, IN_DELETE, IN_ISDIR, IN_MODIFY, IN_MOVED_FROM, IN_MOVED_TO, IN_OPEN, IN_SAME_DIR } from './inotify.ts';
@@ -566,7 +566,7 @@ export class FileOps {
     if (slot.mustBeDir) fail(isDir(victim.inode.mode) ? EISDIR : ENOTDIR);
     t.cred.domain?.demandRemove(slot.dir, victim);
     this.mayDelete(t, slot.dir, victim, false);
-    if (this.isMountpoint(victim)) fail(EBUSY);
+    if (this.isMountpoint(t, victim)) fail(EBUSY);
     this.remove(victim);
   }
 
@@ -579,12 +579,13 @@ export class FileOps {
     const victim = slot.found ?? fail(ENOENT);
     t.cred.domain?.demandRemove(slot.dir, victim);
     this.mayDelete(t, slot.dir, victim, true);
-    if (this.isMountpoint(victim)) fail(EBUSY);
+    if (this.isMountpoint(t, victim)) fail(EBUSY);
     this.remove(victim);
   }
 
-  private isMountpoint(d: DentryNode): boolean {
-    return d.covered > 0;
+  /** For this program. What others have mounted does not count. */
+  private isMountpoint(t: Task, d: DentryNode): boolean {
+    return d.covered && [...d.covers!].some((m) => m.namespace === t.ns.mount);
   }
 
   rename(t: Task, from: ByteString, to: ByteString, fromOptions: WalkOptions, toOptions: WalkOptions, flags: number): void {
@@ -612,7 +613,7 @@ export class FileOps {
     } else {
       demandNewFile(t, b.dir);
     }
-    if (this.isMountpoint(source) || (target && this.isMountpoint(target))) fail(EBUSY);
+    if (this.isMountpoint(t, source) || (target && this.isMountpoint(t, target))) fail(EBUSY);
     // Moving a directory changes its "..", so it has to be writable itself.
     if (a.dir.dentry !== b.dir.dentry && sourceIsDir && !permittedAt(t, { mount: a.dir.mount, dentry: source }, MAY_WRITE)) fail(EACCES);
     if (flags & RENAME_EXCHANGE && a.dir.dentry !== b.dir.dentry && isDir(target!.inode.mode) && !permittedAt(t, { mount: b.dir.mount, dentry: target! }, MAY_WRITE)) fail(EACCES);
@@ -674,6 +675,7 @@ export class FileOps {
     this.touchTimes(dir, true);
     if (!isDirectory) this.notifier.inodeEvent(inode, IN_ATTRIB);
     this.notifier.event(victim, isDirectory ? IN_DELETE | IN_ISDIR : IN_DELETE);
+    detachMountsAt(victim);
     victim.forget();
   }
 
@@ -702,6 +704,7 @@ export class FileOps {
     } else {
       if (target) {
         this.touchTimes(target.inode, false);
+        detachMountsAt(target);
         target.forget();
         this.notifier.inodeEvent(target.inode, IN_ATTRIB);
       }

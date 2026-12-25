@@ -458,7 +458,7 @@ export class FuseFs extends SuperBlock {
       d.forget();
       fail(ENOENT);
     }
-    if (d.covered > 0) fail(EBUSY);
+    if (d.covered) fail(EBUSY);
     if (isDir(inode.mode)) {
       d.prune();
       if (d.children && d.children.size > 0) fail(ENOTEMPTY);

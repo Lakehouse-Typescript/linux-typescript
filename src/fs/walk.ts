@@ -93,7 +93,7 @@ export const demandAccess = (task: Task, place: Place, mask: number): void =>
 /** The top mount on a directory. */
 export function descend(place: Place): Place {
   let { mount, dentry } = place;
-  while (dentry.covered > 0) {
+  while (dentry.covered) {
     const next = mount.children.get(dentry);
     if (!next) break;
     mount = next;

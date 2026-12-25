@@ -209,12 +209,12 @@ export class MountNode implements Mount {
     this.parent = parent;
     this.mountpoint = at;
     parent.children.set(at, this);
-    at.covered++;
+    (at.covers ??= new Set()).add(this);
   }
   unhook(): void {
     if (!this.parent || !this.mountpoint) return;
     if (this.parent.children.get(this.mountpoint) === this) this.parent.children.delete(this.mountpoint);
-    this.mountpoint.covered--;
+    this.mountpoint.covers?.delete(this);
     this.parent = null;
     this.mountpoint = null;
   }
@@ -437,6 +437,14 @@ export function detachMount(m: MountNode, lazy: boolean): void {
   takeOut([...others].map((c) => ({ c, d: depth(c) })).sort((a, b) => b.d - a.d).map(({ c }) => c));
   for (const { m: above, on, at } of down) above.placeOn(on, at);
   ns?.changed();
+}
+
+/**
+ * The directory or file is gone. What other namespaces have mounted on it goes
+ * as well: a mount does not protect a name from others, see mount_namespaces(7).
+ */
+export function detachMountsAt(at: DentryNode): void {
+  for (const m of [...(at.covers ?? [])]) removeTree(m);
 }
 
 /** Take a tree of mounts apart. Also for trees that were never attached. */

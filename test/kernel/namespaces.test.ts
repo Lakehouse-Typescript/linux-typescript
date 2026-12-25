@@ -42,3 +42,30 @@ test('a mount of message queues outlives its namespace', options, async (t) => {
   const { stdout } = await linux.exec(`mkdir /tmp/q; unshare -i sh -c 'mount -t mqueue mqueue /tmp/q; > /tmp/q/one'; ls /tmp/q; (> /tmp/q/two) 2>&1 | grep -o 'Permission denied'; rm /tmp/q/one; ls /tmp/q; umount /tmp/q`);
   assert.equal(stdout, 'one\nPermission denied\n');
 });
+
+// See the notes of mount_namespaces(7). The answers are those of a real 6.18 system.
+test('mounts of others do not hold on to a name', { skip: !(await online()) && 'Docker Hub cannot be reached' }, async (t) => {
+  const { linux } = await inside();
+  t.after(() => linux.shutdown());
+  const { stdout } = await linux.exec(`exec 2>&1; mkdir /w; mount -t tmpfs none /w; mount --make-private /w; cd /w; mkdir gone moved over new top; touch file; echo below > top/x
+    mkfifo ready go
+    unshare -m sh -c 'for d in gone moved over; do mount --bind top $d; done; mount --bind top/x file; echo > ready; read x < go
+      ls; cat to/x; ls over; grep -c " /w/" /proc/self/mountinfo; rmdir to' &
+    read x < ready
+    rmdir gone; rm file; mv moved to; mv -T new over; ls to; echo > go; wait
+    mount --bind top to; rmdir to; umount to; rmdir to; ls`);
+  assert.equal(stdout, `go
+over
+ready
+to
+top
+below
+1
+rmdir: 'to': Resource busy
+rmdir: 'to': Resource busy
+go
+over
+ready
+top
+`);
+});
