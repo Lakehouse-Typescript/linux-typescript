@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
+import { once } from 'node:events';
 import { mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
+import { setTimeout } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { Options, parsePublish, parseSize, parseVolume, UsageError } from '../../src/cli/options.ts';
 import { online } from './support.ts';
@@ -61,6 +63,39 @@ test('folders, disks and archives', options, () => {
   assert.equal(linux(['run', archive, 'cat', '/root/f']).out, 'shared');
   assert.match(linux(['images']).out, /^IMAGE .*\n[^]*alpine:latest/);
   assert.match(linux(['rm', archive]).out, /removed/);
+});
+
+test('a machine with an init system restarts and is told to switch off', options, async () => {
+  const init = join(top, 'init');
+  writeFileSync(init, `#!/bin/sh
+echo x >> /count
+echo "start $(wc -l < /count)"
+read line
+echo "heard $line"
+[ $(wc -l < /count) = 1 ] && exec reboot -f
+trap 'echo asked; exit 3' TERM
+echo ready
+while :; do sleep 0.1; done
+`, { mode: 0o755 });
+  const p = spawn(process.execPath, [cli, 'run', '--init', '--disk', join(top, 'init.img'), '-v', `${top}:/s`, 'alpine', '/s/init']);
+  let out = '';
+  p.stdout.on('data', (b) => (out += b));
+  const until = async (text: string): Promise<void> => {
+    while (!out.includes(text)) {
+      assert.equal(p.exitCode, null, out);
+      await setTimeout(20);
+    }
+  };
+  for (const n of [1, 2]) {
+    await until(`start ${n}`);
+    p.stdin.write(`line ${n}\n`);
+    await until(`heard line ${n}`);
+  }
+  await until('ready');
+  const closed = once(p, 'close');
+  p.kill('SIGINT');
+  await until('asked');
+  assert.equal((await closed)[0], 3);
 });
 
 test('signals reach the program, and a reader that goes away ends it', options, async () => {

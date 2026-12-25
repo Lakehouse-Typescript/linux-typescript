@@ -16,7 +16,6 @@ import type { InitOptions } from '../kernel/boot.ts';
 import { ENXIO, Errno, fail } from '../kernel/errno.ts';
 import type { Host, Kernel } from '../kernel/kernel.ts';
 import { makeDirectories, readWhole, writeWhole } from '../kernel/outside.ts';
-import { SIGTERM } from '../kernel/signals.ts';
 import type { Task } from '../kernel/task.ts';
 import type { Blocking } from '../kernel/wait.ts';
 import { decodeText, encodeText, fromBytes, toBytes } from '../lib/bytes.ts';
@@ -346,7 +345,7 @@ export class Machine implements Backend {
   private async stop(grace: number): Promise<void> {
     if (this.end) return;
     const { outside } = this.kernel;
-    const signo = (this.config.stopSignal && signalNumber(this.config.stopSignal)) || SIGTERM;
+    const signo = (this.config.stopSignal && signalNumber(this.config.stopSignal)) || null;
     // It may go off by itself on the way.
     if (grace > 0) await this.run('stop', (t) => outside.stopAll(t, signo, grace * 1e6)).catch(() => {});
     if (this.end) return;

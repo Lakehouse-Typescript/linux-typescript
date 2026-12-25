@@ -727,7 +727,7 @@ const LIMITS: [string, string, scale?: number][] = [
 ];
 function limits(p: Process): string {
   const show = (n: number): string => (n === Infinity ? 'unlimited' : String(n));
-  const row = (a: string, b: string, c: string, d: string): string => `${a.padEnd(25)} ${b.padEnd(20)} ${c.padEnd(20)} ${d.padEnd(10)}\n`;
+  const row = (a: string, b: string, c: string, d: string): string => `${a.padEnd(25)} ${b.padEnd(20)} ${c.padEnd(20)} ${d && d.padEnd(10)}\n`;
   return row('Limit', 'Soft Limit', 'Hard Limit', 'Units') + LIMITS.map(([name, unit], i) => row(name, show(p.limits[i]!.soft), show(p.limits[i]!.hard), unit)).join('');
 }
 

@@ -26,7 +26,7 @@ import type { Namespaces } from './namespaces.ts';
 import { holdNamespaces } from './nsproxy.ts';
 import { Pid, PidNamespace } from './pid.ts';
 import { exitedStatus } from './processes.ts';
-import { SI_USER, SIGCONT, SIGKILL } from './signals.ts';
+import { SI_USER, SIG_IGN, sigBit, SIGCONT, SIGKILL, SIGRTMIN, SIGTERM, SIGUSR2 } from './signals.ts';
 import type { FsContext, Process, Task } from './task.ts';
 import { POLLERR, POLLHUP, settle, WaitQueue } from './wait.ts';
 import type { Blocking, Maybe } from './wait.ts';
@@ -138,6 +138,16 @@ export class Program {
   }
 }
 
+/** What makes an init system switch the machine off. To many, SIGTERM means something else. */
+function powerOffSignal(p: Process): number {
+  const program = p.leader.space?.exe?.path?.dentry.name;
+  // What systemd(1) calls SIGRTMIN+4: the C library keeps the first two for itself.
+  if (program === 'systemd') return SIGRTMIN + 6;
+  // A shell script in the place of init is run by the same file, but does not wait for this one.
+  if (program === 'busybox' && (p.leader.blocked & sigBit(SIGUSR2) || p.leader.handlers.actions[SIGUSR2]!.handler > SIG_IGN)) return SIGUSR2;
+  return SIGTERM;
+}
+
 export class Outside {
   private readonly kernel: Kernel;
   private readonly workers: PidNamespace;
@@ -223,8 +233,8 @@ export class Outside {
     return program;
   }
 
-  /** Ask all programs to end, and make them do so after `grace` nanoseconds. */
-  *stopAll(t: Task, signo: number, grace: number): Blocking<void> {
+  /** Ask all programs to end, and make them do so after `grace` nanoseconds. Without a signal, each gets what it understands. */
+  *stopAll(t: Task, signo: number | null, grace: number): Blocking<void> {
     const { kernel, quietInit } = this;
     const { processes, signals, initPidns } = kernel;
     const left = (): Process[] => [...processes.all(initPidns)].filter((p) => !p.zombie && !(quietInit && p.isInit));
@@ -233,7 +243,7 @@ export class Outside {
     };
     // An init system knows best how to stop what it started.
     const first = quietInit ? left() : left().filter((p) => p.isInit);
-    send(first, signo);
+    for (const p of first) send([p], signo ?? (p.isInit ? powerOffSignal(p) : SIGTERM));
     send(first, SIGCONT);
     const wait = function* (until: number): Blocking<void> {
       while (left().length > 0 && kernel.now() < until) yield* t.sleep([], { deadline: kernel.now() + 2e6 });

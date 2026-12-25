@@ -1,9 +1,10 @@
 import { readFileSync } from 'node:fs';
-import type { BootOptions, ImageConfig, Linux, Progress } from '../api.ts';
+import type { BootOptions, End, ImageConfig, Linux, Progress } from '../api.ts';
 import { LinuxError } from '../error.ts';
 import { imageSource, ImageStore } from '../host/images-node.ts';
 import { isInit } from '../machine/root.ts';
 import { boot } from '../node.ts';
+import type { NodeBootOptions } from '../node.ts';
 import { Options, parsePublish, parseSize, parseVolume, UsageError } from './options.ts';
 import type { OptionSpec } from './options.ts';
 import { flushed, isTerminal, progressLine, rawKeys, windowSize, write } from './terminal.ts';
@@ -94,14 +95,25 @@ export async function run(args: string[]): Promise<number> {
   if (image === undefined && !o.has('disk')) throw new UsageError('which image? Try: linux-ts run alpine');
   if (o.has('tty') && !isTerminal()) throw new UsageError('there is no terminal here that the program could use');
   const line = progressLine(image ?? '', o.has('quiet'));
-  const linux = await boot({ ...(await bootOptions(o, image, line.update)), init: (config) => initOf(o, config) }).finally(line.end);
-  for (const p of o.all('publish').map(parsePublish)) {
-    const f = await linux.forward(p);
-    if (p.host === 0) process.stderr.write(`port ${p.guest} is http://${p.address}:${f.port}\n`);
+  const options: NodeBootOptions = { ...(await bootOptions(o, image, line.update)), init: (config) => initOf(o, config) };
+  for (;;) {
+    const linux = await boot(options).finally(line.end);
+    for (const p of o.all('publish').map(parsePublish)) {
+      const f = await linux.forward(p);
+      if (p.host === 0) process.stderr.write(`port ${p.guest} is http://${p.address}:${f.port}\n`);
+    }
+    if (!linux.init) {
+      const argv = programOf(o, linux.config);
+      return attached(linux, argv.length > 0 ? argv : ['/bin/sh'], { cwd: o.get('workdir'), user: o.get('user') }, isTerminal() && !o.has('no-tty'));
+    }
+    const end = await onConsole(linux);
+    if (end.reason === 'panic') throw new LinuxError('PANIC', end.message);
+    // A disk remembers what was done before the restart.
+    if (end.reason !== 'restart' || !o.has('disk')) {
+      process.stdin.destroy();
+      return end.exitCode;
+    }
   }
-  if (linux.init) return onConsole(linux);
-  const argv = programOf(o, linux.config);
-  return attached(linux, argv.length > 0 ? argv : ['/bin/sh'], { cwd: o.get('workdir'), user: o.get('user') }, isTerminal() && !o.has('no-tty'));
 }
 
 /** Run one program with the input and output of this command. The machine ends with it. */
@@ -160,23 +172,26 @@ async function attached(linux: Linux, argv: string[], options: { cwd?: string; u
 }
 
 /** An init system runs everything. This is the console of the machine. */
-async function onConsole(linux: Linux): Promise<number> {
+async function onConsole(linux: Linux): Promise<End> {
   const { stdin, stdout } = process;
   const { console: c } = linux;
-  c.resize(windowSize());
-  stdout.on('resize', () => c.resize(windowSize()));
-  let back = (): void => {};
+  const resize = (): void => c.resize(windowSize());
+  resize();
+  stdout.on('resize', resize);
+  const type = (b: Buffer): void => c.write(new Uint8Array(b));
+  let back = (): void => void stdin.off('data', type).pause();
   const stop = (): void => void linux.shutdown({ timeout: 10000 });
   if (stdin.isTTY) back = rawKeys((b) => c.write(b), stop);
-  else stdin.on('data', (b: Buffer) => c.write(new Uint8Array(b)));
-  for (const s of ['SIGINT', 'SIGTERM', 'SIGHUP'] as const) process.on(s, stop);
+  else stdin.on('data', type).resume();
+  const signals = ['SIGINT', 'SIGTERM', 'SIGHUP'] as const;
+  for (const s of signals) process.on(s, stop);
   void (async () => {
     for await (const chunk of c.output as unknown as AsyncIterable<Uint8Array>) await write(stdout, chunk);
   })();
   const end = await linux.ended;
   await flushed(stdout);
   back();
-  stdin.destroy();
-  if (end.reason === 'panic') throw new LinuxError('PANIC', end.message);
-  return end.exitCode;
+  stdout.off('resize', resize);
+  for (const s of signals) process.off(s, stop);
+  return end;
 }
