@@ -546,6 +546,8 @@ export interface Mappable {
   pages: PageCache | null;
   /** False when mprotect(2) must not make them writable either. */
   mayWrite?: boolean;
+  /** The offset that the mapping has in them, if not the one that was asked for. */
+  offset?: number;
 }
 
 /**
@@ -587,6 +589,10 @@ export abstract class OpenFile {
   }
   get nonBlocking(): boolean {
     return (this.flags & O_NONBLOCK) !== 0;
+  }
+  /** Whether a message can carry it to another process. */
+  get travels(): boolean {
+    return true;
   }
   /** Whether it can be opened with O_DIRECT. */
   get direct(): boolean {

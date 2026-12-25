@@ -392,10 +392,10 @@ export class AddressSpace implements UserMemory {
   }
 
   /** True when every byte of [start, end) is mapped. */
-  covers(start: number, end: number): boolean {
+  covers(start: number, end: number, writable = false): boolean {
     let at = start;
     for (const v of this.overlapping(start, end)) {
-      if (v.start > at) return false;
+      if (v.start > at || (writable && !(v.prot & PROT_WRITE))) return false;
       at = v.end;
     }
     return at >= end;

@@ -1,5 +1,6 @@
 /** Memory mappings: mmap(2) and what changes them afterwards. */
 import { PAGE_SIZE, TASK_SIZE } from '../../cpu/layout.ts';
+import { AnonFile } from '../../fs/anon.ts';
 import { MS_NOEXEC, ownerOfFile } from '../../fs/mount.ts';
 import type { PageCache } from '../../fs/pagecache.ts';
 import { F_SEAL_FUTURE_WRITE, F_SEAL_WRITE, MemInode, FALLOC_FL_KEEP_SIZE, FALLOC_FL_PUNCH_HOLE } from '../../fs/tmpfs.ts';
@@ -93,7 +94,7 @@ function mmap(t: Task, addr: number, length: number, prot: number, flags: number
     }
     if (shared && prot & PROT_WRITE && file.inode.attributes & FS_APPEND_FL) fail(EACCES);
     if (shared && prot & PROT_WRITE && file.inode.swapping) fail(ETXTBSY);
-    if (file.path && file.path.mount.flags & MS_NOEXEC) {
+    if (file.path ? file.path.mount.flags & MS_NOEXEC : file instanceof AnonFile) {
       if (prot & PROT_EXEC) fail(EPERM);
       maxProt &= ~PROT_EXEC;
     }
@@ -101,6 +102,7 @@ function mmap(t: Task, addr: number, length: number, prot: number, flags: number
     if (shared && file.inode instanceof MemInode) maxProt &= sealedProt(file, prot);
     const found = file.mappable(t, shared, (prot & PROT_WRITE) !== 0, offset, size);
     pages = found.pages;
+    offset = found.offset ?? offset;
     if (found.mayWrite === false) maxProt &= ~PROT_WRITE;
   } else if (shared && flags & MAP_GROWSDOWN) {
     fail(EINVAL);

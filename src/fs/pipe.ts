@@ -114,7 +114,6 @@ export class Pipe {
 
   pull(buf: IoBuf): number {
     let done = 0;
-    const wasFull = this.full;
     while (buf.left > 0 && this.slots.length > 0) {
       const s = this.slots[0]!;
       const want = Math.min(buf.left, s.end - s.start);
@@ -134,7 +133,7 @@ export class Pipe {
         if (packet) break;
       }
     }
-    if (done > 0 && (wasFull || !this.full)) this.roomQueue.wake(POLLOUT | POLLWRNORM);
+    if (done > 0 && !this.full) this.roomQueue.wake(POLLOUT | POLLWRNORM);
     return done;
   }
 
@@ -316,8 +315,8 @@ export class PipeFile extends OpenFile {
     const { pipe } = this;
     if (this.readable) pipe.readers--;
     if (this.writable) pipe.writers--;
-    if (pipe.readers === 0) pipe.roomQueue.wakeAll(POLLERR | POLLOUT);
-    if (pipe.writers === 0) pipe.dataQueue.wakeAll(POLLHUP | POLLIN);
+    if (pipe.readers === 0) pipe.roomQueue.wakeAll();
+    if (pipe.writers === 0) pipe.dataQueue.wakeAll();
     if (pipe.readers > 0 || pipe.writers > 0) return;
     // The content of a FIFO is gone when nobody has it open.
     if (this.named) this.inode.attached.delete(fifoPipe);

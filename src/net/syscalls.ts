@@ -46,7 +46,7 @@ function* guarded(s: Socket, result: Blocking<number>): Blocking<number> {
   }
 }
 
-function readName(task: TaskContext, addr: number, length: number): Uint8Array {
+export function readName(task: TaskContext, addr: number, length: number): Uint8Array {
   length |= 0;
   if (length < 0 || length > MAX_NAME) fail(EINVAL);
   return length === 0 ? new Uint8Array(0) : task.mem.read(addr, length);
@@ -99,9 +99,9 @@ function readHeader(task: TaskContext, at: number): Header {
   return { name, nameLength, vecs, control, controlLength };
 }
 
-function sendMessage(task: TaskContext, s: Socket, at: number, flags: number): Maybe<number> {
+export function sendMessage(task: TaskContext, s: Socket, at: number, flags: number, nonBlocking = s.nonBlocking): Maybe<number> {
   const h = readHeader(task, at);
-  const m = new Message(new UserBuf(task.mem, h.vecs), flags, s.nonBlocking);
+  const m = new Message(new UserBuf(task.mem, h.vecs), flags, nonBlocking);
   if (h.name !== 0 && h.nameLength > 0) m.name = readName(task, h.name, Math.min(h.nameLength, MAX_NAME));
   if (h.controlLength > 0) {
     if (h.controlLength > s.ns.sysctl.optmem_max) fail(ENOBUFS);
@@ -110,9 +110,9 @@ function sendMessage(task: TaskContext, s: Socket, at: number, flags: number): M
   return s.send(task, m);
 }
 
-function receiveMessage(task: TaskContext, s: Socket, at: number, flags: number): Maybe<number> {
+export function receiveMessage(task: TaskContext, s: Socket, at: number, flags: number, nonBlocking = s.nonBlocking): Maybe<number> {
   const h = readHeader(task, at);
-  const m = new Message(new UserBuf(task.mem, h.vecs), flags, s.nonBlocking);
+  const m = new Message(new UserBuf(task.mem, h.vecs), flags, nonBlocking);
   m.wantsName = h.name !== 0;
   m.wantsControl = true;
   const result = s.receive(task, m);
@@ -220,8 +220,11 @@ function accept(task: TaskContext, fd: number, addr: number, lengthAt: number, f
   // Without a place for it the connection stays in the queue.
   task.files.reserve();
   const s = socketAt(task, fd);
+  return acceptOn(task, s, addr, lengthAt, flags, s.nonBlocking);
+}
+export function acceptOn(task: TaskContext, s: Socket, addr: number, lengthAt: number, flags: number, nonBlocking: boolean): Maybe<number> {
   expectLength(task, addr, lengthAt);
-  const result = s.accept(task, s.nonBlocking);
+  const result = s.accept(task, nonBlocking);
   if (isBlocking(result)) return guard(s, task.files.installLater(acceptLater(task, result, addr, lengthAt, flags), (flags & SOCK_CLOEXEC) !== 0));
   return typeof result === 'number' ? result : install(task, adopt(task, result, addr, lengthAt), flags);
 }

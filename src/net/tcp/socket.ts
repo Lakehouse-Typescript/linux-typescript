@@ -720,7 +720,7 @@ export class TcpSocket extends InetSocket {
 
   override shutdown(how: number): void {
     const { conn } = this;
-    if (this.progress === CONNECTING && (this.state === SYN_SENT || this.state === CLOSE)) this.spent = true;
+    if (this.progress === CONNECTING && this.state === CLOSE) this.spent = true;
     if (this.accepting) {
       if (how === C.SHUT_WR) return;
       this.stopListening();
@@ -733,13 +733,10 @@ export class TcpSocket extends InetSocket {
       return fail(ENOTCONN);
     }
     if (conn.state === SYN_SENT) {
-      if (how === C.SHUT_RD) {
-        this.readShut = true;
-        return;
-      }
+      // That was only the attempt. The socket is as good as new, and whoever waited for it hears the error.
       conn.finish();
-      this.pendingError = ECONNRESET;
-      this.writeShut = true;
+      this.setError(ECONNRESET);
+      this.readShut = this.writeShut = false;
       this.progress = IDLE;
       this.wakeAll();
       return;

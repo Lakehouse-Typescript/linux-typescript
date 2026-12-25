@@ -158,6 +158,15 @@ function ioTargets(t: Task, which: number, who: number): Task[] {
   return list.length > 0 ? list : fail(ESRCH);
 }
 
+/** Whether a thread may work with this priority for input and output. */
+export function checkIoPriority(t: Task, value: number): void {
+  const kind = value >> 13;
+  const data = value & 0x1fff;
+  if (kind < 0 || kind > 3) fail(EINVAL);
+  if (kind === 1 && !t.capable(CAP_SYS_NICE) && !t.capable(21)) fail(EPERM);
+  if (kind === 0 && (data & 7) !== 0) fail(EINVAL);
+}
+
 export const schedCalls: Table = {
   sched_yield: (t) => {
     t.kernel.scheduler.yield(t);
@@ -223,14 +232,7 @@ export const schedCalls: Table = {
     return best < 0 ? fail(ESRCH) : best;
   },
   ioprio_set: (t, which, who, value) => {
-    value |= 0;
-    const kind = value >> 13;
-    const data = value & 0x1fff;
-    if (kind < 0 || kind > 3) fail(EINVAL);
-    if (kind === 1 && !t.capable(CAP_SYS_NICE) && !t.capable(21)) fail(EPERM);
-    if ((kind === 1 || kind === 2) && (data & 7) !== (data & 0x1fff & 7)) fail(EINVAL);
-    if (kind === 0 && data !== 0) fail(EINVAL);
-    if (data > 7 && kind !== 3 && (data & 0x1fff) >= 0x40) fail(EINVAL);
+    checkIoPriority(t, (value |= 0));
     for (const o of ioTargets(t, which | 0, who | 0)) {
       if (!mayChange(t, o)) fail(EPERM);
       o.ioPriority = value;

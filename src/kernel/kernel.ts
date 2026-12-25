@@ -147,6 +147,9 @@ export class Kernel implements KernelServices, Machine, CpuHost {
   readonly logQueue = new WaitQueue();
   /** Nanoseconds without work. */
   idleTime = 0;
+  /** The part of the rest during which somebody waited for input or output, and how many do now. */
+  ioWaitTime = 0;
+  ioWaits = 0;
   private idleSince = 0;
   /** Nanoseconds in user and kernel mode, since boot. */
   userTime = 0;
@@ -287,7 +290,8 @@ export class Kernel implements KernelServices, Machine, CpuHost {
     if (this.halted) return;
     this.running = true;
     const begin = this.now();
-    this.idleTime += begin - this.idleSince;
+    if (this.ioWaits > 0) this.ioWaitTime += begin - this.idleSince;
+    else this.idleTime += begin - this.idleSince;
     const end = begin + TURN_MS * 1e6;
     let more = true;
     try {

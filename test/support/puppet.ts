@@ -86,6 +86,17 @@ export class Puppet {
     return nr === 64 && args[0] === 1 ? this.take(Number(args[2])) : new Uint8Array(0);
   }
 
+  /** Look at the program's memory and change it. */
+  async peek(at: number, length: number): Promise<Uint8Array> {
+    const bytes = await this.raw(64, [1, at, length]);
+    await this.take(8);
+    return bytes;
+  }
+  async poke(at: number, bytes: Uint8Array): Promise<void> {
+    await this.raw(63, [0, at, bytes.length], bytes);
+    await this.take(8);
+  }
+
   /** Where a buffer is while a call runs. Buffers of one call follow each other. */
   static at(index: number): number {
     return DATA + 4096 * (1 + index * 16);

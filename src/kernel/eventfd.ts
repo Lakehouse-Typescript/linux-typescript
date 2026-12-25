@@ -41,11 +41,11 @@ export class EventFile extends AnonFile {
       return self.take(buf);
     })();
   }
-  /** Add from inside the kernel. */
-  signal(n = 1): void {
+  /** Add from inside the kernel. `mark` goes to those who wait, with the poll events. */
+  signal(n = 1, mark = 0): void {
     const next = this.count + BigInt(n);
     this.count = next > MAX ? MAX + 1n : next;
-    this.queue.wakeAll(POLLIN | POLLRDNORM);
+    this.queue.wakeAll(POLLIN | POLLRDNORM | mark);
   }
   override write(task: TaskContext, buf: IoBuf, _at: number, nonBlocking: boolean): Maybe<number> {
     if (buf.left < 8) fail(EINVAL);

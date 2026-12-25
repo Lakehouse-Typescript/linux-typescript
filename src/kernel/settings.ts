@@ -48,6 +48,9 @@ export class Settings {
   kptrRestrict = 0;
   perfEventParanoid = 2;
   aioMaxNr = 65536;
+  /** 0: everybody may use io_uring, 1: only a group and administrators, 2: nobody. */
+  ioUringDisabled = 0;
+  ioUringGroup = -1;
   keysGcDelay = 300;
   keysMaxBytes = 20000;
   keysMax = 200;

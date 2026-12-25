@@ -57,8 +57,8 @@ function meminfo(kernel: Kernel): string {
 }
 
 function stat(kernel: Kernel): string {
-  const { userTime, systemTime, idleTime, scheduler, processes } = kernel;
-  const row = `${ticks(userTime)} 0 ${ticks(systemTime)} ${ticks(idleTime)} 0 0 0 0 0 0\n`;
+  const { userTime, systemTime, idleTime, ioWaitTime, scheduler, processes } = kernel;
+  const row = `${ticks(userTime)} 0 ${ticks(systemTime)} ${ticks(idleTime)} ${ticks(ioWaitTime)} 0 0 0 0 0\n`;
   const boot = Number(kernel.realtime() / 1000000000n) - Math.floor(kernel.now() / 1e9);
   let blocked = 0;
   for (const p of processes.all()) for (const t of p.tasks) if (t.state === 'blocked') blocked++;

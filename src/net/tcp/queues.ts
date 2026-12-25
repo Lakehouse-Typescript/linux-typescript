@@ -104,14 +104,16 @@ export class SendQueue {
     this.end = s.end;
   }
 
-  /** Take bytes from the program, at most `room`. Segments get no longer than `goal`. */
+  /** Take bytes from the program while there is `room`. The last segment is filled up in any case, but none gets longer than `goal`. */
   write(from: IoBuf, room: number, goal: number): number {
     let done = 0;
-    while (done < room && from.left > 0) {
-      const want = Math.min(from.left, room - done);
+    while (from.left > 0) {
       const tail = this.unsent < this.items.length ? this.items[this.items.length - 1]! : null;
+      const fills = tail !== null && tail.used < goal && tail.flags === 0;
+      if (done >= room && !fills) break;
+      const want = Math.min(from.left, goal - (fills ? tail.used : 0));
       let n: number;
-      if (tail !== null && tail.used < goal && tail.flags === 0) {
+      if (fills) {
         if (tail.used === tail.buffer.length) this.grow(tail, Math.min(goal, Math.max(SMALL, tail.used * 2, tail.used + want)));
         const space = tail.buffer.subarray(tail.used, Math.min(tail.buffer.length, tail.used + want));
         n = from.take(space);
@@ -119,7 +121,7 @@ export class SendQueue {
         tail.data = tail.buffer.subarray(tail.used - tail.data.length - n, tail.used);
         this.end += n;
       } else {
-        const buffer = new Uint8Array(Math.min(want, goal));
+        const buffer = new Uint8Array(want);
         n = from.take(buffer);
         if (n === 0) break;
         this.push(new Segment(this.end, buffer, n));

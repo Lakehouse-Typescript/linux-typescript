@@ -82,6 +82,7 @@ This table names the document behind each part.
 | Swap: areas, what /proc and smaps show, discarding, MADV_PAGEOUT and MADV_FREE | swapon(2), mkswap(8), madvise(2), proc(5), `Documentation/admin-guide/mm/pagemap.rst`, `Documentation/admin-guide/sysctl/vm.rst`, the kernel document "Control Group v2"; header layout, messages and error order from programs run on a real 6.18 system |
 | Which pages go when memory runs short | the clock algorithm of textbooks: pages that were used since the last round stay for one more |
 | Process accounting | acct(2), acct(5), proc(5), records of a real 6.18 system |
+| io_uring | io_uring(7), io_uring_setup(2), io_uring_enter(2), io_uring_register(2) and the manual pages of the library liburing, numbers and layouts from github.com/tokio-rs/io-uring (MIT), about 900 results of small programs on a real 6.18 system; checked with the tests of liburing |
 | mseal and droppable mappings | `Documentation/userspace-api/mseal.rst`, programs run on a real 6.18 system |
 
 Results that the documents leave open, mostly which error comes first, were also

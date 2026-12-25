@@ -354,7 +354,11 @@ export class UnixSocket extends Socket {
           const n = data.length >> 2;
           if (n + (files?.length ?? 0) > MAX_FILES) fail(EINVAL);
           const r = new StructReader(data);
-          for (let i = 0; i < n; i++) (files ??= []).push(task.files.get(r.i32(), true).hold());
+          for (let i = 0; i < n; i++) {
+            const file = task.files.get(r.i32(), true);
+            if (!file.travels) fail(EINVAL);
+            (files ??= []).push(file.hold());
+          }
         } else if (type === SCM_CREDENTIALS) cred = this.claimed(task, data);
         else fail(EINVAL);
       }
@@ -562,9 +566,8 @@ export class UnixSocket extends Socket {
     else this.queue.splice(i, 1);
     if (this.oobMark === p) this.oobMark = null;
     const { sender } = p;
-    const before = sender.roomy;
     sender.sent -= p.charge;
-    if (!before && sender.roomy) sender.outgoing.wakeAll(WRITABLE);
+    if (sender.roomy) sender.outgoing.wakeAll(WRITABLE);
     // Datagram senders that hit the limit of our queue wait here.
     if (this.datagram && this.queue.length === this.ns.sysctl.max_dgram_qlen) {
       this.outgoing.wakeAll(WRITABLE);

@@ -39,38 +39,45 @@ export interface Waiter {
   notify(events: number, queue: WaitQueue): boolean;
 }
 
-interface Entry {
-  waiter: Waiter;
-  exclusive: boolean;
-}
+/** Goes with the poll events of a wake that a result of io_uring caused, so that two rings do not wake each other forever. */
+export const FROM_RING = 0x10000;
 
 /** A list of waiters. Any object that can become ready owns one. */
 export class WaitQueue {
-  private entries: Entry[] = [];
+  /** Woken from the last to the first. Whoever came last also leaves first most of the time, which costs nothing here. */
+  private readonly normal: Waiter[] = [];
+  private readonly exclusive: Waiter[] = [];
 
   get empty(): boolean {
-    return this.entries.length === 0;
+    return this.normal.length === 0 && this.exclusive.length === 0;
   }
 
   /** Exclusive waiters are woken one per event, in order, after all others. */
   add(waiter: Waiter, exclusive = false): void {
-    if (exclusive) this.entries.push({ waiter, exclusive });
-    else this.entries.unshift({ waiter, exclusive });
+    (exclusive ? this.exclusive : this.normal).push(waiter);
   }
 
   remove(waiter: Waiter): void {
-    const i = this.entries.findIndex((e) => e.waiter === waiter);
-    if (i >= 0) this.entries.splice(i, 1);
+    let i = this.normal.lastIndexOf(waiter);
+    if (i >= 0) {
+      this.normal.splice(i, 1);
+      return;
+    }
+    i = this.exclusive.indexOf(waiter);
+    if (i >= 0) this.exclusive.splice(i, 1);
   }
 
   /** Wake everyone who waits normally, and up to `exclusive` of those who wait exclusively. */
   wake(events = 0, exclusive = 1): void {
-    if (this.entries.length === 0) return;
+    if (this.empty) return;
+    // Copies, because waking may remove entries.
+    const normal = this.normal.slice();
+    const others = this.exclusive.slice();
+    for (let i = normal.length - 1; i >= 0; i--) normal[i]!.notify(events, this);
     let left = exclusive;
-    // A copy, because waking may remove entries.
-    for (const e of this.entries.slice()) {
-      if (e.exclusive && left <= 0) break;
-      if (e.waiter.notify(events, this) && e.exclusive) left--;
+    for (const w of others) {
+      if (left <= 0) break;
+      if (w.notify(events, this)) left--;
     }
   }
 
