@@ -24,6 +24,7 @@ This table names the document behind each part.
 | Packet filter: nf_tables, extensions of iptables, connection tracking, NAT | nft(8), iptables(8), iptables-extensions(8), conntrack(8), constants and layouts in the uapi headers, Documentation/networking/{nf_conntrack-sysctl,tproxy}.rst, RFC 5382, messages exchanged by `nft`, `iptables` and `conntrack` with a real system, counters of about 110 expressions there |
 | Gateway, DHCP and DNS servers, NAT to the host | RFC 2131, 2132, 1035, 6303, 6761, 6891, 4787. The addresses follow the user network of QEMU as its manual describes it |
 | Browser relay | RFC 6455, a protocol of our own |
+| Terminal page, web server, disks in the browser | the HTML, Fetch and File System standards of the WHATWG, the manual of xterm.js |
 | Outputs in test/net/recorded | written by the scripts next to them on a real 6.18 system |
 | Device ioctls | netdevice(7), arp(7), answers of a real system |
 | VLAN tags beside a frame, frames for foreign VLANs | IEEE 802.1Q, packet(7), nft(8), frames recorded on a real system |
@@ -68,6 +69,7 @@ This table names the document behind each part.
 | Watching files of proc, sys and control groups; pressure triggers | poll(2), epoll_ctl(2), proc(5), the kernel documents "Control Group v2" and `Documentation/accounting/psi.rst`; which files can be watched and what they answer tried on a real 6.18 system |
 | /proc/config.gz | proc(5), RFC 1951 and RFC 1952 for the compression |
 | Process descriptors: PIDFD_GET_INFO | pidfd_open(2), ioctl_pidfd(2), programs run on a real 6.18 system |
+| What files without a name answer, handles of processes and namespaces | open_by_handle_at(2), ioctl_eventpoll(2), xattr(7), fcntl(2), programs that make every call on every kind of file, run on real systems with 6.17 and 6.18 |
 | Landlock | landlock(7), landlock_create_ruleset(2), landlock_add_rule(2), landlock_restrict_self(2), `Documentation/userspace-api/landlock.rst`, `Documentation/security/landlock.rst`, programs run on a real 6.18 system |
 | statmount and listmount, open_tree_attr, ioctls of mount namespaces | statmount(2), listmount(2), open_tree(2), mount_setattr(2) of man-pages 6.17, programs run on a real 6.18 system |
 | file_getattr and file_setattr | ioctl_xfs_fsgetxattr(2), programs run on a real 6.18 system with tmpfs and ext4 |
