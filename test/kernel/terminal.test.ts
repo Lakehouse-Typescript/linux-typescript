@@ -3,10 +3,11 @@ import { test } from 'node:test';
 import { inside, online } from '../library/support.ts';
 import { Puppet } from '../support/puppet.ts';
 
-const [ioctl, openat, close, read, write] = [29, 56, 57, 63, 64];
+const [ioctl, openat, close, read, write, setuid] = [29, 56, 57, 63, 64, 146];
 const [AT_FDCWD, O_RDWR, O_NOCTTY, O_NONBLOCK] = [-100, 2, 0o400, 0o4000];
 const [TCGETS, TCSETS, TCFLSH, TIOCGPTN, TIOCSPTLCK, TIOCVHANGUP, TCXONC] = [0x5401, 0x5402, 0x540b, 0x80045430, 0x40045431, 0x5437, 0x540a];
-const [EIO, EAGAIN] = [-5, -11];
+const TIOCSLCKTRMIOS = 0x5457;
+const [EPERM, EIO, EAGAIN] = [-1, -5, -11];
 const ECHO = 8;
 const options = { skip: !(await online()) && 'Docker Hub cannot be reached' };
 
@@ -99,5 +100,28 @@ test('echo waits while output is stopped, and input for a reader', options, asyn
   await puppet.call(ioctl, [p.master, TCFLSH, 0]);
   assert.equal(await p.read(p.master), EAGAIN);
   await puppet.call(ioctl, [fd, TCXONC, 1]);
+  await puppet.end();
+});
+
+test('locked settings stay as they are', options, async (t) => {
+  const { linux } = await inside();
+  t.after(() => linux.shutdown());
+  const puppet = await Puppet.start(linux);
+  const p = await Pair.make(puppet);
+  const fd = await p.open();
+  const locks = new Uint8Array(36);
+  new DataView(locks.buffer).setUint32(12, ECHO, true);
+  locks[17] = 1;
+  assert.equal(await puppet.call(ioctl, [fd, TIOCSLCKTRMIOS, locks]), 0);
+  const wanted = new Uint8Array(36);
+  await puppet.call(ioctl, [fd, TCGETS, wanted]);
+  const before = wanted.slice();
+  wanted.fill(0, 12, 19);
+  await puppet.call(ioctl, [fd, TCSETS, wanted]);
+  const now = new Uint8Array(36);
+  await puppet.call(ioctl, [fd, TCGETS, now]);
+  assert.deepEqual([new DataView(now.buffer).getUint32(12, true), now[17], now[18]], [ECHO, before[17], 0]);
+  await puppet.call(setuid, [1000]);
+  assert.equal(await puppet.call(ioctl, [fd, TIOCSLCKTRMIOS, new Uint8Array(36)]), EPERM);
   await puppet.end();
 });

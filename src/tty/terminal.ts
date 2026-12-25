@@ -16,7 +16,7 @@ import { StructReader, StructWriter } from '../lib/struct.ts';
 import { OpenFile } from '../fs/vfs.ts';
 import type { Inode, Path } from '../fs/vfs.ts';
 import * as T from './termios.ts';
-import { Termios } from './termios.ts';
+import { Locks, Termios } from './termios.ts';
 import type { WinSize } from './termios.ts';
 
 const NL = 10;
@@ -95,6 +95,8 @@ export class Terminal {
   readonly dev: number;
   readonly name: string;
   termios = new Termios();
+  /** Settings that nobody may change. */
+  readonly locks = new Locks();
   size: WinSize = { rows: 24, cols: 80, xpixel: 0, ypixel: 0 };
 
   /** Input ready for reading. */
@@ -465,8 +467,9 @@ export class Terminal {
   // Settings
   // -------------------------------------------------------------------------
 
-  change(next: Termios): void {
+  change(wanted: Termios): void {
     const was = this.termios;
+    const next = this.locks.apply(wanted, was);
     this.termios = next;
     const wasCanonical = (was.lflag & T.ICANON) !== 0;
     const isCanonical = (next.lflag & T.ICANON) !== 0;
@@ -596,6 +599,8 @@ const TCSBRKP = 0x5425;
 const TIOCSBRK = 0x5427;
 const TIOCCBRK = 0x5428;
 const TIOCGSID = 0x5429;
+const TIOCGLCKTRMIOS = 0x5456;
+const TIOCSLCKTRMIOS = 0x5457;
 const TCGETS2 = 0x802c542a;
 const TCSETS2 = 0x402c542b;
 const TCSETSW2 = 0x402c542c;
@@ -764,6 +769,13 @@ export function terminalIoctl(t: Task, tty: Terminal, request: number, arg: numb
     case TCGETS:
     case TCGETS2:
       mem.write(arg, tty.termios.encode(request === TCGETS2));
+      return 0;
+    case TIOCGLCKTRMIOS:
+      mem.write(arg, tty.locks.bytes);
+      return 0;
+    case TIOCSLCKTRMIOS:
+      if (!t.capable(CAP_SYS_ADMIN)) fail(EPERM);
+      tty.locks.bytes.set(mem.read(arg, tty.locks.bytes.length));
       return 0;
     case TCSETS:
     case TCSETSW:

@@ -119,6 +119,27 @@ export class Termios {
   }
 }
 
+/** What TIOCSLCKTRMIOS holds in place: each bit that is set, each character that is not 0. */
+export class Locks {
+  readonly bytes = new Uint8Array(36);
+
+  /** Settings of `next` that are free to change, and the others as they are. */
+  apply(next: Termios, now: Termios): Termios {
+    const r = new StructReader(this.bytes);
+    const out = next.copy();
+    for (const flags of ['iflag', 'oflag', 'cflag', 'lflag'] as const) {
+      const fixed = r.u32();
+      out[flags] = ((next[flags] & ~fixed) | (now[flags] & fixed)) >>> 0;
+    }
+    if (r.u8()) out.line = now.line;
+    r.raw(NCCS).forEach((fixed, i) => {
+      if (fixed) out.cc[i] = now.cc[i]!;
+    });
+    if ((out.cflag & CBAUD) !== (next.cflag & CBAUD)) [out.ispeed, out.ospeed] = [now.ispeed, now.ospeed];
+    return out;
+  }
+}
+
 export interface WinSize {
   rows: number;
   cols: number;
