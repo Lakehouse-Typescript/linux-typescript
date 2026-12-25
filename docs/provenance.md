@@ -43,7 +43,7 @@ This table names the document behind each part.
 | Program start | execve(2), elf(5), getauxval(3), vdso(7), System V ABI for ELF, RISC-V ELF psABI, the document on binfmt_misc |
 | Signals | signal(7), sigaction(2), sigaltstack(2), sigreturn(2), rt_sigqueueinfo(2), signalfd(2); register layout from musl headers |
 | Futexes | futex(2), get_robust_list(2) |
-| Scheduling | sched(7), sched_setattr(2), setpriority(2), ioprio_set(2). The run queue is designed here: weighted fair shares in a heap |
+| Scheduling | sched(7), sched_setattr(2), setpriority(2), ioprio_set(2). The run queue is designed here: weighted fair shares in a heap. When in a period real-time programs make room was measured on a real system |
 | Clocks and timers | time(7), clock_getres(2), clock_nanosleep(2), timer_create(2), timerfd_create(2), adjtimex(2) |
 | Waiting for files | poll(2), select(2), epoll(7), eventfd(2) |
 | Tracing and filters | ptrace(2), seccomp(2), the kernel document on seccomp filters |

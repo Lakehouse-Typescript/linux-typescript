@@ -6,11 +6,16 @@
  * each collects run time divided by its weight, and the one with the least goes
  * next. Threads that wake up start close to the front, but cannot save up time
  * while they sleep.
+ *
+ * Real-time threads that never sleep would starve all others. So these are sure
+ * to get a small part of every period, at the end if there was no room before:
+ * what sched_rt_runtime_us leaves of sched_rt_period_us.
  */
 import { Heap } from '../lib/heap.ts';
 import { SCHED_DEADLINE, SCHED_FIFO, SCHED_IDLE, SCHED_RR } from './task.ts';
 import type { Task } from './task.ts';
 
+const US = 1e3;
 const MS = 1e6;
 /** How long a thread may run while others wait. */
 export const FAIR_SLICE = 3 * MS;
@@ -39,6 +44,11 @@ export class Scheduler {
   /** Someone more important than `current` is ready. */
   preempt = false;
   switches = 0;
+  /** The period in which the fair threads still have `shareLeft` to come. */
+  private periodEnd = 0;
+  private shareLeft = 0;
+  /** It is their turn, before the real-time threads. */
+  private rescue = false;
 
   static isRealtime(t: Task): boolean {
     return t.policy === SCHED_FIFO || t.policy === SCHED_RR;
@@ -107,7 +117,22 @@ export class Scheduler {
       this.realtimeCount++;
     } else {
       this.fair.push(t);
+      const now = t.kernel.now();
+      if (now >= this.periodEnd) this.newPeriod(t, now);
     }
+  }
+  private newPeriod(t: Task, from: number): void {
+    const { schedRtPeriod, schedRtRuntime } = t.kernel.settings;
+    this.periodEnd = from + schedRtPeriod * US;
+    this.shareLeft = schedRtRuntime < 0 ? 0 : (schedRtPeriod - schedRtRuntime) * US;
+    this.rescue = false;
+  }
+  /** Do the fair threads wait for so long that they have to run now? */
+  private starving(t: Task): boolean {
+    if (this.fair.size === 0) return false;
+    const now = t.kernel.now();
+    if (now >= this.periodEnd) this.newPeriod(t, Math.max(this.periodEnd, now - US));
+    return this.shareLeft > 0 && now >= this.periodEnd - this.shareLeft;
   }
 
   dequeue(t: Task): void {
@@ -152,7 +177,7 @@ export class Scheduler {
   private beats(a: Task, b: Task): boolean {
     const ra = this.rank(a);
     const rb = this.rank(b);
-    if (ra !== rb) return ra > rb;
+    if (ra !== rb) return ra > rb && !(this.rescue && rb === 0 && ra < 1000);
     if (ra === 1000) return a.deadline.due < b.deadline.due;
     if (ra > 0) return false;
     if (b.policy === SCHED_IDLE && a.policy !== SCHED_IDLE) return true;
@@ -174,7 +199,8 @@ export class Scheduler {
       best!.queued = false;
       return best;
     }
-    if (this.realtimeCount > 0) {
+    if (this.realtimeCount > 0 && !(this.rescue && this.fair.size > 0)) {
+      this.rescue = false;
       for (let p = this.realtime.length - 1; p > 0; p--) {
         const t = this.realtime[p]?.shift();
         if (!t) continue;
@@ -196,12 +222,18 @@ export class Scheduler {
       t.deadline.left -= ns;
       if (t.deadline.left <= 0) this.preempt = true;
     } else if (Scheduler.isRealtime(t)) {
+      if (this.starving(t)) this.rescue = this.preempt = true;
       if (t.policy !== SCHED_RR) return;
       t.sliceLeft -= ns;
       if (t.sliceLeft <= 0 && (this.realtime[t.rtPriority]?.length ?? 0) > 0) this.preempt = true;
     } else {
       t.virtualTime += (ns * NICE_0) / (t.cgroup.parent ? this.weight(t) * t.cgroup.share : this.weight(t));
       t.sliceLeft -= ns;
+      this.shareLeft -= ns;
+      if (this.rescue && this.shareLeft <= 0) {
+        this.rescue = false;
+        if (this.realtimeCount > 0) this.preempt = true;
+      }
       if (t.sliceLeft <= 0 && this.contended) this.preempt = true;
     }
   }
