@@ -32,7 +32,10 @@ export function* packTree(root: Inode): Generator<Uint8Array> {
     const { mode, uid, gid, mtime, rdev, size } = inode;
     if ((mode & S_IFMT) === S_IFSOCK) return;
     const xattrs = new Map<ByteString, Uint8Array>();
-    for (const key of inode.listXattr()) if (key !== CONFIG_ATTRIBUTE) xattrs.set(key, inode.getXattr(key));
+    const names = inode.listXattr();
+    // Not part of the image but of the disk.
+    if (isReg(mode) && names.includes(CONFIG_ATTRIBUTE)) return;
+    for (const key of names) if (key !== CONFIG_ATTRIBUTE) xattrs.set(key, inode.getXattr(key));
     const own = { name, mode, uid, gid, mtime, rdev, xattrs };
     const first = links.get(inode);
     if (first !== undefined) return yield tarHeader({ ...own, link: first, hard: true, xattrs: undefined });

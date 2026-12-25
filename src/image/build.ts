@@ -1,9 +1,12 @@
 /** Turns container images and archives into disks that the machine can start from. */
 import type { BlockDevice } from '../fs/block.ts';
 import { formatExt4 } from '../fs/ext4/index.ts';
+import { readPages, writePages } from '../fs/regular.ts';
+import { S_IFDIR, S_IFREG } from '../fs/vfs.ts';
 import type { Inode, SuperBlock } from '../fs/vfs.ts';
 import { createKernel } from '../kernel/boot.ts';
 import { Errno } from '../kernel/errno.ts';
+import { KernelBuf } from '../kernel/iobuf.ts';
 import type { Host, Kernel } from '../kernel/kernel.ts';
 import type { Task } from '../kernel/task.ts';
 import { encodeText, fromBytes, decodeText, toBytes } from '../lib/bytes.ts';
@@ -13,7 +16,9 @@ import { packTree } from './pack.ts';
 import { TarReader, TarUnpacker } from './tar.ts';
 
 /** Attributes that are larger do not fit into one block of the filesystem. */
-const MAX_CONFIG = 3500;
+const MAX_ATTRIBUTE = 3500;
+/** Where a larger config is, in a directory that only root looks into. */
+const [CONFIG_DIRECTORY, CONFIG_FILE] = ['lost+found', 'linux-ts.config'];
 
 /** Size of a new disk. It only takes as much room as its content. */
 export const DISK_SIZE = 16 * 2 ** 30;
@@ -63,7 +68,15 @@ export class DiskBuilder {
     const { kernel, sb } = this;
     if (config) {
       const text = toBytes(encodeText(JSON.stringify(config)));
-      if (text.length <= MAX_CONFIG) sb.root.setXattr(CONFIG_ATTRIBUTE, text, 0);
+      if (text.length <= MAX_ATTRIBUTE) sb.root.setXattr(CONFIG_ATTRIBUTE, text, 0);
+      else {
+        const own = { uid: 0, gid: 0 };
+        const dir = sb.root.lookup(CONFIG_DIRECTORY) ?? sb.root.create(CONFIG_DIRECTORY, S_IFDIR | 0o700, own, 0);
+        const file = dir.create(CONFIG_FILE, S_IFREG | 0o600, own, 0);
+        const buf = new KernelBuf(text);
+        for (let at = 0; buf.left > 0; ) at += writePages(file, buf, at);
+        file.setXattr(CONFIG_ATTRIBUTE, new Uint8Array(0), 0);
+      }
     }
     kernel.filesystems.writeOut(sb);
     sb.shutdown();
@@ -78,10 +91,21 @@ export class DiskBuilder {
 
 export function readConfig(root: Inode): ImageConfig | null {
   try {
-    return JSON.parse(decodeText(fromBytes(root.getXattr(CONFIG_ATTRIBUTE)))) as ImageConfig;
+    return JSON.parse(decodeText(fromBytes(root.listXattr().includes(CONFIG_ATTRIBUTE) ? root.getXattr(CONFIG_ATTRIBUTE) : configFile(root)))) as ImageConfig;
   } catch {
     return null;
   }
+}
+function configFile(root: Inode): Uint8Array {
+  const file = root.lookup(CONFIG_DIRECTORY)!.lookup(CONFIG_FILE)!;
+  const text = new Uint8Array(file.size);
+  const buf = new KernelBuf(text);
+  for (let at = 0; at < text.length; ) {
+    const n = readPages(file, buf, at);
+    if (n <= 0) break;
+    at += n;
+  }
+  return text;
 }
 
 /** What is on a disk, as a tar archive. The pieces are only valid until the next one. */

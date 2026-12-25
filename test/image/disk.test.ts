@@ -118,11 +118,11 @@ test('after a crash, a sparse disk has everything from before the last flush', (
   }
 });
 
-test('a built disk passes e2fsck and gives back its files', () => {
+for (const [size, variable] of [['', 'A=ü'], [' and a long config', `A=${'ü'.repeat(9000)}`]] as const) test(`a built disk${size} passes e2fsck and gives back its files`, () => {
   const disk = memoryDisk(1 << 30);
   const builder = new DiskBuilder(nodeHost(), disk, 'test');
   const files = [{ name: 'etc', mode: 0o040755, mtime: 5n }, { name: 'etc/hosts', data: bytes('localhost'), uid: 3, gid: 4, xattrs: new Map([['user.a', 'b']].map(([k, v]) => [k!, bytes(v!)])) }, { name: 'large', data: new Uint8Array(5e6).fill(7) }];
-  const config = { ...emptyConfig(), command: ['/bin/sh'], env: ['A=ü'] };
+  const config = { ...emptyConfig(), command: ['/bin/sh'], env: [variable] };
   return (async () => {
     await builder.addLayer((async function* () {
       yield packTar(files);
