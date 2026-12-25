@@ -52,16 +52,35 @@ interface Link {
   timer: LazyTimer;
   /** Until when an old router sets the version, by version. */
   old: [first: number, second: number];
+  /** What the last query of the newest version said about its router. */
+  router: Router;
   /** Answers to a query for a group that wait for their random moment. */
   answers: Map<Ip, LazyTimer>;
   answerAll: LazyTimer | null;
 }
 
+/** How a router works: how often it says things, the time between its queries, and how long it waits for answers. */
+export interface Router {
+  robustness: number;
+  interval: number;
+  patience: number;
+}
+export interface Query {
+  version: number;
+  /** Null for all groups. */
+  group: Ip | null;
+  /** Time to answer, in nanoseconds. */
+  time: number;
+  /** It only wants to know about these. */
+  sources: Ip[];
+  /** Null in the older versions, which do not say. */
+  router: Router | null;
+}
+
 /** Changes that happen together travel together. */
 const GATHER = 10e6;
-/** Usual time between two queries of a router, and to answer them. */
-const QUERY_INTERVAL = 125e9;
-const RESPONSE_TIME = 10e9;
+/** Usual time between two queries of a router. */
+export const QUERY_INTERVAL = 125e9;
 
 function together(members: Wish[]): Wish {
   const all = members.filter((m) => m.exclude);
@@ -100,6 +119,8 @@ export abstract class Groups {
   /** How often news are told, in case a packet gets lost. */
   protected abstract get robustness(): number;
   protected abstract forced(dev: NetDevice): number;
+  /** What a router waits for answers, added to the time that an old one is remembered. */
+  protected abstract readonly patience: number;
   /** The version that groups with lists of sources came with. */
   protected abstract readonly newest: number;
 
@@ -153,7 +174,7 @@ export abstract class Groups {
     this.announce(dev, link, group, c);
   }
   private announce(dev: NetDevice, link: Link, group: Ip, c: Change): void {
-    c.left = this.robustness;
+    c.left = link.router.robustness;
     // The latest news come first.
     link.changes.delete(group);
     link.changes.set(group, c);
@@ -169,15 +190,20 @@ export abstract class Groups {
     let link = this.links.get(dev);
     if (!link) {
       const timer = new LazyTimer(this.ns.kernel, () => this.tell(dev));
-      link = { members: new Map(), since: new Map(), wanted: new Map(), changes: new Map(), timer, old: [0, 0], answers: new Map(), answerAll: null };
+      link = { members: new Map(), since: new Map(), wanted: new Map(), changes: new Map(), timer, old: [0, 0], router: this.usual(), answers: new Map(), answerAll: null };
       this.links.set(dev, link);
     }
     return link;
+  }
+  /** What to expect of a router before it asked. */
+  private usual(): Router {
+    return { robustness: this.robustness, interval: QUERY_INTERVAL, patience: this.patience };
   }
   /** Somebody new may be at the other end. */
   linkReady(dev: NetDevice): void {
     const link = this.links.get(dev);
     if (!link || !this.speaks(dev)) return;
+    link.router = this.usual();
     link.changes.clear();
     for (const group of [...link.wanted.keys()]) {
       if (!this.quiet(group)) this.announce(dev, link, group, { turned: true, allow: new Set(), block: new Set(), left: 0 });
@@ -240,14 +266,18 @@ export abstract class Groups {
 
   // ---- queries
 
-  /**
-   * A router asks for one group or for all (`null`), and wants the answer within `ns` nanoseconds.
-   * `sources`: it only wants to know about these.
-   */
-  protected asked(dev: NetDevice, version: number, group: Ip | null, ns: number, sources: Ip[]): void {
+  /** What the last router that spoke the newest version is like. */
+  protected routerOn(dev: NetDevice): Router {
+    return this.links.get(dev)?.router ?? this.usual();
+  }
+  protected asked(dev: NetDevice, { version, group, time: ns, sources, router }: Query): void {
     const link = this.links.get(dev);
     if (!link || !this.speaks(dev)) return;
-    if (version < this.newest) link.old[version - 1] = this.ns.kernel.now() + this.robustness * QUERY_INTERVAL + RESPONSE_TIME;
+    if (router !== null) link.router = router;
+    else {
+      const r = link.router;
+      link.old[version - 1] = this.ns.kernel.now() + r.robustness * r.interval + r.patience;
+    }
     const speak = this.version(dev);
     if (group === null && speak === this.newest) {
       link.answerAll ??= new LazyTimer(this.ns.kernel, () => this.answer(dev, [...link.wanted.keys()].reverse(), []));

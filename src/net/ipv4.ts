@@ -70,8 +70,11 @@ export class Ipv4 {
     this.fragments.clear();
   }
 
-  nextId(): number {
-    return (this.lastId = (this.lastId + 1) & 0xffff);
+  /** The first of `n` numbers in a row. */
+  nextId(n = 1): number {
+    const id = (this.lastId + 1) & 0xffff;
+    this.lastId = (this.lastId + n) & 0xffff;
+    return id;
   }
 
   // ---- receiving
@@ -126,7 +129,8 @@ export class Ipv4 {
     const at = p.off;
     const header = p.end - at < 20 ? 0 : (b[at]! & 15) * 4;
     if (header < 20 || b[at]! >> 4 !== 4) return false;
-    countMarks(ipExt, b[at + 1]!, p.segmentSize > 0 ? Math.ceil(p.length / p.segmentSize) : 1);
+    p.transport = at + header;
+    countMarks(ipExt, b[at + 1]!, p.pieces);
     if (p.end - at < header) return false;
     if (!p.unsummed && !(dev.flags & IFF_LOOPBACK) && checksum(b, at, at + header) !== 0) {
       ipExt.InCsumErrors++;
@@ -287,7 +291,7 @@ export class Ipv4 {
       this.icmp.error(p, ICMP_TIME_EXCEEDED, 0, 0);
       return;
     }
-    const size = p.segmentSize > 0 ? p.transport - p.net + 20 + p.segmentSize : p.length;
+    const size = p.biggest;
     if (size > path.mtu && get16(p.buf, p.net + 6) & IP_DF && !p.mayFragment) {
       mib.ip.FragFails++;
       this.icmp.error(p, ICMP_DEST_UNREACH, 4, path.mtu);
@@ -338,7 +342,7 @@ export class Ipv4 {
     const taken = raw.active && raw.receive(p, dev);
     switch (p.proto) {
       case IPPROTO_TCP:
-        if (type === RTN_LOCAL) this.ns.tcp.receive(p, dev);
+        this.ns.tcp.receive(p, dev, type !== RTN_LOCAL);
         break;
       case IPPROTO_UDP:
         this.ns.udp.receive(p, dev, type !== RTN_LOCAL);
@@ -392,7 +396,7 @@ export class Ipv4 {
     b[at] = 0x45 + (extra >> 2);
     b[at + 1] = o.tos;
     put16(b, at + 2, p.length);
-    put16(b, at + 4, o.id ?? this.nextId());
+    put16(b, at + 4, o.id ?? this.nextId(p.pieces));
     put16(b, at + 6, o.dontFragment ? IP_DF : 0);
     b[at + 8] = o.ttl;
     b[at + 9] = o.protocol;
@@ -483,7 +487,7 @@ export class Ipv4 {
     }
     if (p.length > path.mtu) {
       if (p.segmentSize > 0) {
-        if (p.transport - p.net + 20 + p.segmentSize > path.mtu || !(path.dev.offloads || p.length - (p.transport - p.net) > p.segmentSize)) {
+        if (p.biggest > path.mtu || !(path.dev.offloads || p.length - (p.transport - p.net) > p.segmentSize)) {
           for (const s of splitSegments(p)) this.fragment(s, path);
           return 0;
         }

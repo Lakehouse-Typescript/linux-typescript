@@ -20,6 +20,7 @@ import { InetSocket } from './inet.ts';
 import type { SendChoice } from './inet.ts';
 import type { UdpCounters } from './mib.ts';
 import type { NetNamespace } from './namespace.ts';
+import { splitSegments } from './offload.ts';
 import { checkSum, Packet } from './packet.ts';
 import { reservedPorts } from './ports.ts';
 import type { Path } from './routing.ts';
@@ -31,6 +32,8 @@ import type { Message } from './socket.ts';
 
 const HEADER = 8;
 const MAX_PAYLOAD = 65535 - HEADER - 20;
+/** Datagrams that one call can send. */
+const MOST_IN_RUN = 128;
 const SIOCINQ = 0x541b;
 const SIOCOUTQ = 0x5411;
 
@@ -67,9 +70,14 @@ export class UdpSocket extends InetSocket {
       m.name = this.endpoint(p.src, port, p.dev?.index ?? 0);
       if (m.wantsControl) {
         this.describePacket(p, m);
-        if (this.gro) m.controls.push(control32(C.SOL_UDP, C.UDP_GRO, p.length));
+        if (this.gro && p.run) m.controls.push(control32(C.SOL_UDP, C.UDP_GRO, p.segmentSize));
       }
     });
+    this.inbox.onTaken = ({ what }, lost) => {
+      const mib = this.mib(typeof what.dst === 'number');
+      if (lost) mib.InErrors++;
+      else mib.InDatagrams++;
+    };
   }
 
   private get table(): UdpTable {
@@ -236,25 +244,26 @@ export class UdpSocket extends InetSocket {
 
   private transmit(data: Uint8Array, path: Path, port: number, choice: SendChoice): number {
     const { segment } = choice;
-    if (segment > 0 && data.length > segment) {
+    const v4 = typeof path.dst === 'number';
+    const header = HEADER + (v4 ? 20 + ((choice.options ?? this.ipOptions)?.length ?? 0) : 40 + (choice.headers ?? this.headers6).length);
+    let e = 0;
+    if (segment > 0 && Math.min(segment, data.length) + header > path.mtu) e = -EMSGSIZE;
+    else if (segment > 0 && data.length > segment) {
       // One call, many datagrams.
-      if (data.length > segment * 128) return -EINVAL;
-      const header = typeof path.dst === 'number' ? 28 : 48 + (choice.headers ?? this.headers6).length;
-      if (segment + header > path.mtu) return -EINVAL;
-      for (let at = 0; at < data.length; at += segment) {
-        const e = this.datagram(data.subarray(at, Math.min(at + segment, data.length)), path, port, choice);
-        if (e < 0) return e;
-      }
-      return 0;
+      if (data.length > segment * MOST_IN_RUN || (v4 ? this.noCheck : this.noSum6) || this.protocol !== C.IPPROTO_UDP) e = -EINVAL;
     }
-    return this.datagram(data, path, port, choice);
+    if (e < 0) {
+      if (!v4) this.ns.mib.ip6.OutRequests++;
+      return e;
+    }
+    return this.datagram(data, path, port, choice, data.length + header);
   }
 
-  private datagram(data: Uint8Array, path: Path, port: number, choice: SendChoice): number {
+  private datagram(data: Uint8Array, path: Path, port: number, choice: SendChoice, total: number): number {
     const v4 = typeof path.dst === 'number';
-    const total = data.length + HEADER + (v4 ? 20 + ((choice.options ?? this.ipOptions)?.length ?? 0) : 40 + (choice.headers ?? this.headers6).length);
+    const run = choice.segment > 0 && data.length > choice.segment;
     let dontFragment = this.dontFragment(path);
-    if (total > path.mtu) {
+    if (total > path.mtu && !run) {
       const mode = v4 ? this.pmtuMode : this.pmtuMode6;
       if (mode === C.PMTUDISC_DO || mode === C.PMTUDISC_PROBE || mode === C.PMTUDISC_INTERFACE || (!v4 && this.dontFragment6)) {
         this.localError(EMSGSIZE, path, port, path.mtu, data);
@@ -264,6 +273,10 @@ export class UdpSocket extends InetSocket {
     }
     const p = Packet.make(HEADER);
     p.tail = data.length > 0 ? data : null;
+    if (run) {
+      p.run = true;
+      p.segmentSize = choice.segment;
+    }
     put16(p.buf, p.off, this.localPort);
     put16(p.buf, p.off + 2, port);
     if (this.protocol === C.IPPROTO_UDPLITE) {
@@ -304,7 +317,11 @@ export class UdpSocket extends InetSocket {
   }
 
   /** A datagram for this socket. `p.off` is the UDP header. */
-  deliver(p: Packet): boolean {
+  deliver(p: Packet): void {
+    if (!p.run || this.gro) this.keep(p);
+    else for (const s of single(p)) this.keep(s);
+  }
+  private keep(p: Packet): boolean {
     if (this.protocol === C.IPPROTO_UDPLITE && !this.enoughCovered(p)) return this.rejected(p);
     if (isWatched(this) && !mayArrive(this, null, p)) return this.rejected(p);
     const data = p.payload(HEADER);
@@ -321,7 +338,6 @@ export class UdpSocket extends InetSocket {
       mib.InErrors++;
       return false;
     }
-    mib.InDatagrams++;
     return true;
   }
 
@@ -429,6 +445,16 @@ export class UdpSocket extends InetSocket {
 
 /** The header is always covered. */
 const coverage = (v: number): number => (v === 0 ? 0 : Math.min(Math.max(v, HEADER), 65535));
+
+/** The datagrams of a run. */
+function single(p: Packet): Packet[] {
+  const at = p.off;
+  p.off = p.net;
+  const list = splitSegments(p, false);
+  p.off = at;
+  for (const s of list) s.off = s.transport;
+  return list;
+}
 
 function shorten(p: Packet, keep: number): Packet {
   const c = p.copy();
@@ -599,7 +625,11 @@ export class UdpTable {
       mib.InErrors++;
       return;
     }
-    if (this.takeAll?.(p, sport, dport)) return;
+    if (this.takeAll !== null) {
+      if (!p.run) {
+        if (this.takeAll(p, sport, dport)) return;
+      } else if (single(p).filter((s) => !this.takeAll!(s, sport, dport)).length === 0) return;
+    }
     if (toMany) {
       this.deliverToMany(p, dev, sport, dport);
       return;

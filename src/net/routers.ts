@@ -323,7 +323,7 @@ export class Routers {
     const dst = p.dst as Ip6;
     const src = p.src as Ip6;
     const target = path.hop as Ip6;
-    if (target !== dst && !isLinkLocal6(target)) return;
+    if (src === ANY6 || (target !== dst && !isLinkLocal6(target))) return;
     const back = routes.lookup(query(src, { oif: dev.index }));
     if (typeof back === 'number' || back.type !== RTN_UNICAST || back.hops[0]?.gateway !== null) return;
     const own = dev.addresses6.find((a) => isLinkLocal6(a.ip as Ip6) && !(a.flags & IFA_F_TENTATIVE));

@@ -10,7 +10,7 @@ import {
   POLLERR, POLLHUP, POLLIN, POLLOUT, POLLPRI, POLLRDHUP, POLLRDNORM, POLLWRNORM,
 } from '../../kernel/wait.ts';
 import type { Ip } from '../addr.ts';
-import { isAny, isMulticast } from '../addr.ts';
+import { isAny, isMapped, isMulticast } from '../addr.ts';
 import { addTimestamp, control32, parseControl } from '../cmsg.ts';
 import * as C from '../constants.ts';
 import { RTN_BROADCAST, RTN_ANYCAST, RTN_LOCAL, RTN_UNICAST } from '../fib.ts';
@@ -372,6 +372,15 @@ export class TcpSocket extends InetSocket {
       return;
     }
     if (!(h.flags & SYN) || h.flags & FIN) return;
+    if (typeof p.src === 'string' && isMapped(p.src)) {
+      // It tries to look like a connection over IPv4, RFC 4942 2.2.
+      ns.mib.ip6.InHdrErrors++;
+      return;
+    }
+    if (ns.tcp.unanswerable(p)) {
+      tcpExt.ListenDrops++;
+      return;
+    }
     if (this.full && this.gatekeeper === null) {
       tcpExt.ListenOverflows++;
       tcpExt.ListenDrops++;
@@ -388,6 +397,7 @@ export class TcpSocket extends InetSocket {
     const q = query(p.src, { src: p.dst, oif, tos: this.tos, mark: this.mark, protocol: C.IPPROTO_TCP, sport: h.dport, dport: h.sport });
     const path = options === undefined ? -ENETUNREACH : pathWith(ns.routes, q, options);
     if (typeof path === 'number') {
+      (typeof p.src === 'number' ? ns.mib.ip : ns.mib.ip6).OutNoRoutes++;
       tcpExt.ListenDrops++;
       return;
     }

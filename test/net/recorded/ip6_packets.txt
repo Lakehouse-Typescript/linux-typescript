@@ -1,0 +1,830 @@
+# plain
+    udp 4 b'data' from 2001:db8:1::2 50: 2001:db8:1::1, 52: 40000000
+    Ip6InDelivers+1 Ip6InReceives+1 Udp6InDatagrams+1
+# version 4
+   
+# version 5
+    refused EINVAL
+   
+# version 0
+    refused EINVAL
+   
+# version 7
+    refused EINVAL
+   
+# class and label
+    udp 4 b'data' from 2001:db8:1::2 50: 2001:db8:1::1, 52: 40000000, 67: b8000000
+    Ip6InDelivers+1 Ip6InReceives+1 Udp6InDatagrams+1
+# longer than it is
+    Ip6InReceives+1 Ip6InTruncatedPkts+1
+# followed by padding
+    udp 4 b'data' from 2001:db8:1::2 50: 2001:db8:1::1, 52: 40000000
+    Ip6InDelivers+1 Ip6InReceives+1 Udp6InDatagrams+1
+# length 0
+    Ip6InDelivers+1 Ip6InReceives+1 Udp6InErrors+1
+# only 1 bytes
+    Ip6InHdrErrors+1 Ip6InReceives+1
+# only 8 bytes
+    Ip6InHdrErrors+1 Ip6InReceives+1
+# only 39 bytes
+    Ip6InHdrErrors+1 Ip6InReceives+1
+# only 40 bytes
+    Ip6InReceives+1 Ip6InTruncatedPkts+1
+# hops 0
+    udp 4 b'data' from 2001:db8:1::2 50: 2001:db8:1::1, 52: 00000000
+    Ip6InDelivers+1 Ip6InReceives+1 Udp6InDatagrams+1
+# hops 1
+    udp 4 b'data' from 2001:db8:1::2 50: 2001:db8:1::1, 52: 01000000
+    Ip6InDelivers+1 Ip6InReceives+1 Udp6InDatagrams+1
+# hops 255
+    udp 4 b'data' from 2001:db8:1::2 50: 2001:db8:1::1, 52: ff000000
+    Ip6InDelivers+1 Ip6InReceives+1 Udp6InDatagrams+1
+# from ::
+    udp 4 b'data' from :: 50: 2001:db8:1::1, 52: 40000000
+    Ip6InDelivers+1 Ip6InReceives+1 Udp6InDatagrams+1
+# from ::1
+    Ip6InHdrErrors+1 Ip6InReceives+1
+# from ff02::1
+    Ip6InHdrErrors+1 Ip6InReceives+1
+# from ff0e::1
+    Ip6InHdrErrors+1 Ip6InReceives+1
+# from 2001:db8:1::1
+    udp 4 b'data' from 2001:db8:1::1 50: 2001:db8:1::1, 52: 40000000
+    Ip6InDelivers+1 Ip6InReceives+1 Udp6InDatagrams+1
+# from ::ffff:10.0.0.1
+    udp 4 b'data' from ::ffff:10.0.0.1 50: 2001:db8:1::1, 52: 40000000
+    Ip6InDelivers+1 Ip6InReceives+1 Udp6InDatagrams+1
+# from ::10.0.0.1
+    udp 4 b'data' from ::10.0.0.1 50: 2001:db8:1::1, 52: 40000000
+    Ip6InDelivers+1 Ip6InReceives+1 Udp6InDatagrams+1
+# from fe80::77
+    udp 4 b'data' from fe80::77 50: 2001:db8:1::1, 52: 40000000
+    Ip6InDelivers+1 Ip6InReceives+1 Udp6InDatagrams+1
+# from fec0::1
+    udp 4 b'data' from fec0::1 50: 2001:db8:1::1, 52: 40000000
+    Ip6InDelivers+1 Ip6InReceives+1 Udp6InDatagrams+1
+# from fc00::1
+    udp 4 b'data' from fc00::1 50: 2001:db8:1::1, 52: 40000000
+    Ip6InDelivers+1 Ip6InReceives+1 Udp6InDatagrams+1
+# from 2002:a00:1::1
+    udp 4 b'data' from 2002:a00:1::1 50: 2001:db8:1::1, 52: 40000000
+    Ip6InDelivers+1 Ip6InReceives+1 Udp6InDatagrams+1
+# from 2001:db8:2::9
+    udp 4 b'data' from 2001:db8:2::9 50: 2001:db8:1::1, 52: 40000000
+    Ip6InDelivers+1 Ip6InReceives+1 Udp6InDatagrams+1
+# from 2001:db8:77::1
+    udp 4 b'data' from 2001:db8:77::1 50: 2001:db8:1::1, 52: 40000000
+    Ip6InDelivers+1 Ip6InReceives+1 Udp6InDatagrams+1
+# to ::
+    back 2001:db8:1::1 to 2001:db8:1::2, hops 64, length 60, labelled, unreachable/0, 0 about 52 bytes
+    Icmp6OutDestUnreachs+1 Icmp6OutMsgs+1 Icmp6OutType1+1 Ip6InAddrErrors+1 Ip6InReceives+1 Ip6OutRequests+1 Ip6OutTransmits+1
+# to ::1
+    Ip6InHdrErrors+1 Ip6InReceives+1
+# to ff00::1
+    Ip6InHdrErrors+1 Ip6InReceives+1
+# to ff01::1
+    Ip6InHdrErrors+1 Ip6InReceives+1
+# to ff02::1
+    udp 4 b'data' from 2001:db8:1::2 50: ff02::1, 52: 40000000
+    Ip6InDelivers+1 Ip6InMcastPkts+1 Ip6InReceives+1 Udp6InDatagrams+1
+# to ff02::2
+    udp 4 b'data' from 2001:db8:1::2 50: ff02::2, 52: 40000000
+    Ip6InDelivers+1 Ip6InMcastPkts+1 Ip6InReceives+1 Udp6InDatagrams+1
+# to ff02::5
+    Ip6InMcastPkts+1 Ip6InReceives+1
+# to ff02::1:ff00:1
+    udp 4 b'data' from 2001:db8:1::2 50: ff02::1:ff00:1, 52: 40000000
+    Ip6InDelivers+1 Ip6InMcastPkts+1 Ip6InReceives+1 Udp6InDatagrams+1
+# to ff02::1:ff00:99
+    Ip6InMcastPkts+1 Ip6InReceives+1
+# to ff02::1234
+    udp 4 b'data' from 2001:db8:1::2 50: ff02::1234, 52: 40000000
+    Ip6InDelivers+1 Ip6InMcastPkts+1 Ip6InReceives+1 Udp6InDatagrams+1
+# to ff05::2
+    Ip6InMcastPkts+1 Ip6InReceives+1
+# to ff0e::1
+    Ip6InMcastPkts+1 Ip6InReceives+1
+# to ff12::1
+    Ip6InMcastPkts+1 Ip6InReceives+1
+# to ::ffff:10.0.0.1
+    back 2001:db8:1::1 to 2001:db8:1::2, hops 64, length 60, labelled, unreachable/0, 0 about 52 bytes
+    Icmp6OutDestUnreachs+1 Icmp6OutMsgs+1 Icmp6OutType1+1 Ip6InNoRoutes+1 Ip6InReceives+1 Ip6OutRequests+1 Ip6OutTransmits+1
+# to 2001:db8:1::
+    udp 4 b'data' from 2001:db8:1::2 50: 2001:db8:1::, 52: 40000000
+    Ip6InDelivers+1 Ip6InReceives+1 Udp6InDatagrams+1
+# to 2001:db8:1::9
+    back fe80::.. to 2001:db8:1::2, hops 255, length 96, 137/0, 0000000020010db80001000000000000
+    back 2001:db8:1::2 to 2001:db8:1::9, hops 63, length 12, protocol 17 13880007000cb80564617461
+    Icmp6OutMsgs+1 Icmp6OutRedirects+1 Icmp6OutType137+1 Ip6InReceives+1 Ip6OutForwDatagrams+1 Ip6OutRequests+1 Ip6OutTransmits+2
+# to fe80::
+    udp 4 b'data' from 2001:db8:1::2 50: fe80::, 52: 40000000
+    Ip6InDelivers+1 Ip6InReceives+1 Udp6InDatagrams+1
+# to 2001:db8:2::1
+    udp 4 b'data' from 2001:db8:1::2 50: 2001:db8:2::1, 52: 40000000
+    Ip6InDelivers+1 Ip6InReceives+1 Udp6InDatagrams+1
+# udp to nobody
+    back 2001:db8:1::1 to 2001:db8:1::2, hops 64, length 60, labelled, unreachable/4, 0 about 52 bytes
+    Icmp6OutDestUnreachs+1 Icmp6OutMsgs+1 Icmp6OutType1+1 Ip6InDelivers+1 Ip6InReceives+1 Ip6OutRequests+1 Ip6OutTransmits+1 Udp6NoPorts+1
+# udp to nobody in a group
+    Ip6InDelivers+1 Ip6InMcastPkts+1 Ip6InReceives+1 Udp6IgnoredMulti+1
+# udp without a checksum
+    Ip6InDelivers+1 Ip6InReceives+1 Udp6InCsumErrors+1 Udp6InErrors+1
+# udp with a wrong one
+    Ip6InDelivers+1 Ip6InReceives+1 Udp6InCsumErrors+1 Udp6InErrors+1
+# udp with a wrong one to nobody
+    Ip6InDelivers+1 Ip6InReceives+1 Udp6InCsumErrors+1 Udp6InErrors+1
+# udp length 0 of 12
+    Ip6InDelivers+1 Ip6InReceives+1 Udp6InCsumErrors+1 Udp6InErrors+1
+# udp length 7 of 12
+    Ip6InDelivers+1 Ip6InReceives+1 Udp6InErrors+1
+# udp length 8 of 12
+    Ip6InDelivers+1 Ip6InReceives+1 Udp6InCsumErrors+1 Udp6InErrors+1
+# udp length 10 of 12
+    Ip6InDelivers+1 Ip6InReceives+1 Udp6InCsumErrors+1 Udp6InErrors+1
+# udp length 13 of 12
+    Ip6InDelivers+1 Ip6InReceives+1 Udp6InErrors+1
+# udp length 100 of 12
+    Ip6InDelivers+1 Ip6InReceives+1 Udp6InErrors+1
+# udp header cut
+    Ip6InDelivers+1 Ip6InReceives+1 Udp6InErrors+1
+# udp without data
+    udp 0 b'' from 2001:db8:1::2 50: 2001:db8:1::1, 52: 40000000
+    Ip6InDelivers+1 Ip6InReceives+1 Udp6InDatagrams+1
+# tcp to nobody, flags 0
+    back 2001:db8:1::1 to 2001:db8:1::2, hops 64, length 20, labelled, tcp flags 14
+    Ip6InDelivers+1 Ip6InReceives+1 Ip6OutRequests+1 Ip6OutTransmits+1 TcpInSegs+1 TcpOutRsts+1 TcpOutSegs+1
+# tcp to nobody, flags 1
+    back 2001:db8:1::1 to 2001:db8:1::2, hops 64, length 20, labelled, tcp flags 14
+    Ip6InDelivers+1 Ip6InReceives+1 Ip6OutRequests+1 Ip6OutTransmits+1 TcpInSegs+1 TcpOutRsts+1 TcpOutSegs+1
+# tcp to nobody, flags 2
+    back 2001:db8:1::1 to 2001:db8:1::2, hops 64, length 20, labelled, tcp flags 14
+    Ip6InDelivers+1 Ip6InReceives+1 Ip6OutRequests+1 Ip6OutTransmits+1 TcpInSegs+1 TcpOutRsts+1 TcpOutSegs+1
+# tcp to nobody, flags 4
+    Ip6InDelivers+1 Ip6InReceives+1 TcpInSegs+1
+# tcp to nobody, flags 10
+    back 2001:db8:1::1 to 2001:db8:1::2, hops 64, length 20, labelled, tcp flags 4
+    Ip6InDelivers+1 Ip6InReceives+1 Ip6OutRequests+1 Ip6OutTransmits+1 TcpInSegs+1 TcpOutRsts+1 TcpOutSegs+1
+# tcp to nobody, flags 12
+    back 2001:db8:1::1 to 2001:db8:1::2, hops 64, length 20, labelled, tcp flags 4
+    Ip6InDelivers+1 Ip6InReceives+1 Ip6OutRequests+1 Ip6OutTransmits+1 TcpInSegs+1 TcpOutRsts+1 TcpOutSegs+1
+# tcp to nobody, flags 14
+    Ip6InDelivers+1 Ip6InReceives+1 TcpInSegs+1
+# tcp with a class
+    back 2001:db8:1::1 to 2001:db8:1::2, hops 64, length 20, class a8, labelled, tcp flags 4
+    Ip6InCEPkts+1 Ip6InDelivers+1 Ip6InReceives+1 Ip6OutRequests+1 Ip6OutTransmits+1 TcpInSegs+1 TcpOutRsts+1 TcpOutSegs+1
+# tcp checksum wrong
+    Ip6InDelivers+1 Ip6InReceives+1 TcpInCsumErrors+1 TcpInErrs+1 TcpInSegs+1
+# tcp header cut
+    Ip6InDelivers+1 Ip6InReceives+1 TcpInSegs+1
+# tcp header too short
+    Ip6InDelivers+1 Ip6InReceives+1 TcpInErrs+1 TcpInSegs+1
+# tcp connection from 2001:db8:1::2
+    back 2001:db8:1::1 to 2001:db8:1::2, hops 64, length 24, labelled, tcp flags 12
+    Ip6InDelivers+2 Ip6InReceives+2 Ip6OutRequests+1 Ip6OutTransmits+1 TcpAttemptFails+1 TcpExtEmbryonicRsts+1 TcpInSegs+2 TcpOutSegs+1
+# tcp connection from ::
+    Ip6InDelivers+2 Ip6InReceives+2 Ip6OutNoRoutes+1 TcpExtListenDrops+1 TcpInSegs+2
+# tcp connection from ::ffff:10.0.0.1
+    Ip6InDelivers+2 Ip6InHdrErrors+1 Ip6InReceives+2 TcpInSegs+2
+# tcp connection from fc00::1
+    Ip6InDelivers+2 Ip6InReceives+2 Ip6OutNoRoutes+1 TcpExtListenDrops+1 TcpInSegs+2
+# tcp connection from ::1
+    Ip6InHdrErrors+2 Ip6InReceives+2
+# tcp connection from ff02::1
+    Ip6InHdrErrors+2 Ip6InReceives+2
+# tcp connection from 2001:db8:1::1
+    Ip6InDelivers+4 Ip6InReceives+4 Ip6OutRequests+2 Ip6OutTransmits+2 TcpAttemptFails+1 TcpExtEmbryonicRsts+1 TcpInSegs+4 TcpOutRsts+1 TcpOutSegs+2
+# tcp to ff02::1, flags 2
+    Ip6InDelivers+1 Ip6InMcastPkts+1 Ip6InReceives+1 TcpExtListenDrops+1 TcpInSegs+1
+# tcp to ff02::1, flags 10
+    back ff02::1 to 2001:db8:1::2, hops 64, length 20, labelled, tcp flags 4
+    Ip6InDelivers+1 Ip6InMcastPkts+1 Ip6InReceives+1 Ip6OutRequests+1 Ip6OutTransmits+1 TcpInSegs+1 TcpOutRsts+1 TcpOutSegs+1
+# tcp to 2001:db8:1::, flags 2
+    Ip6InDelivers+1 Ip6InReceives+1 TcpExtListenDrops+1 TcpInSegs+1
+# tcp to 2001:db8:1::, flags 10
+    back 2001:db8:1:: to 2001:db8:1::2, hops 64, length 20, labelled, tcp flags 4
+    Ip6InDelivers+1 Ip6InReceives+1 Ip6OutRequests+1 Ip6OutTransmits+1 TcpInSegs+1 TcpOutRsts+1 TcpOutSegs+1
+# tcp to ::ffff:10.0.0.1, flags 2
+    back 2001:db8:1::1 to 2001:db8:1::2, hops 64, length 68, labelled, unreachable/0, 0 about 60 bytes
+    Icmp6OutDestUnreachs+1 Icmp6OutMsgs+1 Icmp6OutType1+1 Ip6InNoRoutes+1 Ip6InReceives+1 Ip6OutRequests+1 Ip6OutTransmits+1
+# tcp to ::ffff:10.0.0.1, flags 10
+    back 2001:db8:1::1 to 2001:db8:1::2, hops 64, length 68, labelled, unreachable/0, 0 about 60 bytes
+    Icmp6OutDestUnreachs+1 Icmp6OutMsgs+1 Icmp6OutType1+1 Ip6InNoRoutes+1 Ip6InReceives+1 Ip6OutRequests+1 Ip6OutTransmits+1
+# raw
+    raw 20 b'xxxxxxxxxxxx' from 2001:db8:1::2 
+    Ip6InDelivers+1 Ip6InReceives+1
+# protocol 201
+    back 2001:db8:1::1 to 2001:db8:1::2, hops 64, length 88, labelled, parameter problem/1, 6 about 80 bytes
+    Icmp6OutMsgs+1 Icmp6OutParmProblems+1 Icmp6OutType4+1 Ip6InReceives+1 Ip6InUnknownProtos+1 Ip6OutRequests+1 Ip6OutTransmits+1
+# protocol 253
+    back 2001:db8:1::1 to 2001:db8:1::2, hops 64, length 88, labelled, parameter problem/1, 6 about 80 bytes
+    Icmp6OutMsgs+1 Icmp6OutParmProblems+1 Icmp6OutType4+1 Ip6InReceives+1 Ip6InUnknownProtos+1 Ip6OutRequests+1 Ip6OutTransmits+1
+# protocol 255
+    back 2001:db8:1::1 to 2001:db8:1::2, hops 64, length 88, labelled, parameter problem/1, 6 about 80 bytes
+    Icmp6OutMsgs+1 Icmp6OutParmProblems+1 Icmp6OutType4+1 Ip6InReceives+1 Ip6InUnknownProtos+1 Ip6OutRequests+1 Ip6OutTransmits+1
+# protocol 4
+    back 2001:db8:1::1 to 2001:db8:1::2, hops 64, length 88, labelled, parameter problem/1, 6 about 80 bytes
+    Icmp6OutMsgs+1 Icmp6OutParmProblems+1 Icmp6OutType4+1 Ip6InReceives+1 Ip6InUnknownProtos+1 Ip6OutRequests+1 Ip6OutTransmits+1
+# protocol 41
+    back 2001:db8:1::1 to 2001:db8:1::2, hops 64, length 88, labelled, parameter problem/1, 6 about 80 bytes
+    Icmp6OutMsgs+1 Icmp6OutParmProblems+1 Icmp6OutType4+1 Ip6InReceives+1 Ip6InUnknownProtos+1 Ip6OutRequests+1 Ip6OutTransmits+1
+# protocol 47
+    back 2001:db8:1::1 to 2001:db8:1::2, hops 64, length 88, labelled, parameter problem/1, 6 about 80 bytes
+    Icmp6OutMsgs+1 Icmp6OutParmProblems+1 Icmp6OutType4+1 Ip6InReceives+1 Ip6InUnknownProtos+1 Ip6OutRequests+1 Ip6OutTransmits+1
+# protocol 50
+    back 2001:db8:1::1 to 2001:db8:1::2, hops 64, length 88, labelled, parameter problem/1, 6 about 80 bytes
+    Icmp6OutMsgs+1 Icmp6OutParmProblems+1 Icmp6OutType4+1 Ip6InReceives+1 Ip6InUnknownProtos+1 Ip6OutRequests+1 Ip6OutTransmits+1
+# protocol 51
+    back 2001:db8:1::1 to 2001:db8:1::2, hops 64, length 88, labelled, parameter problem/1, 6 about 80 bytes
+    Icmp6OutMsgs+1 Icmp6OutParmProblems+1 Icmp6OutType4+1 Ip6InReceives+1 Ip6InUnknownProtos+1 Ip6OutRequests+1 Ip6OutTransmits+1
+# protocol 132
+    back 2001:db8:1::1 to 2001:db8:1::2, hops 64, length 88, labelled, parameter problem/1, 6 about 80 bytes
+    Icmp6OutMsgs+1 Icmp6OutParmProblems+1 Icmp6OutType4+1 Ip6InReceives+1 Ip6InUnknownProtos+1 Ip6OutRequests+1 Ip6OutTransmits+1
+# protocol 135
+    back 2001:db8:1::1 to 2001:db8:1::2, hops 64, length 88, labelled, parameter problem/1, 6 about 80 bytes
+    Icmp6OutMsgs+1 Icmp6OutParmProblems+1 Icmp6OutType4+1 Ip6InReceives+1 Ip6InUnknownProtos+1 Ip6OutRequests+1 Ip6OutTransmits+1
+# protocol 1
+    back 2001:db8:1::1 to 2001:db8:1::2, hops 64, length 88, labelled, parameter problem/1, 6 about 80 bytes
+    Icmp6OutMsgs+1 Icmp6OutParmProblems+1 Icmp6OutType4+1 Ip6InReceives+1 Ip6InUnknownProtos+1 Ip6OutRequests+1 Ip6OutTransmits+1
+# protocol 2
+    back 2001:db8:1::1 to 2001:db8:1::2, hops 64, length 88, labelled, parameter problem/1, 6 about 80 bytes
+    Icmp6OutMsgs+1 Icmp6OutParmProblems+1 Icmp6OutType4+1 Ip6InReceives+1 Ip6InUnknownProtos+1 Ip6OutRequests+1 Ip6OutTransmits+1
+# protocol 201 to a group
+    Ip6InMcastPkts+1 Ip6InReceives+1 Ip6InUnknownProtos+1
+# protocol 201 without data
+    back 2001:db8:1::1 to 2001:db8:1::2, hops 64, length 48, labelled, parameter problem/1, 6 about 40 bytes
+    Icmp6OutMsgs+1 Icmp6OutParmProblems+1 Icmp6OutType4+1 Ip6InReceives+1 Ip6InUnknownProtos+1 Ip6OutRequests+1 Ip6OutTransmits+1
+# nothing
+    Ip6InDelivers+1 Ip6InReceives+1
+# nothing, with data
+    Ip6InDelivers+1 Ip6InReceives+1
+# echo
+    back 2001:db8:1::1 to 2001:db8:1::2, hops 64, length 12, labelled, echo reply/0, 0009000170696e67
+    Icmp6InEchos+1 Icmp6InMsgs+1 Icmp6InType128+1 Icmp6OutEchoReplies+1 Icmp6OutMsgs+1 Icmp6OutType129+1 Ip6InDelivers+1 Ip6InReceives+1 Ip6OutRequests+1 Ip6OutTransmits+1
+# echo code 5
+    back 2001:db8:1::1 to 2001:db8:1::2, hops 64, length 12, labelled, echo reply/5, 0009000170696e67
+    Icmp6InEchos+1 Icmp6InMsgs+1 Icmp6InType128+1 Icmp6OutEchoReplies+1 Icmp6OutMsgs+1 Icmp6OutType129+1 Ip6InDelivers+1 Ip6InReceives+1 Ip6OutRequests+1 Ip6OutTransmits+1
+# echo without data
+    Icmp6InErrors+1 Icmp6InMsgs+1 Ip6InDelivers+1 Ip6InReceives+1
+# echo with a class
+    back 2001:db8:1::1 to 2001:db8:1::2, hops 64, length 12, class ab, labelled, echo reply/0, 0009000170696e67
+    Icmp6InEchos+1 Icmp6InMsgs+1 Icmp6InType128+1 Icmp6OutEchoReplies+1 Icmp6OutMsgs+1 Icmp6OutType129+1 Ip6InCEPkts+1 Ip6InDelivers+1 Ip6InReceives+1 Ip6OutRequests+1 Ip6OutTransmits+1
+# echo with a wrong checksum
+    Icmp6InCsumErrors+1 Icmp6InErrors+1 Icmp6InMsgs+1 Ip6InDelivers+1 Ip6InReceives+1
+# icmp of 1 bytes
+    Icmp6InCsumErrors+1 Icmp6InErrors+1 Icmp6InMsgs+1 Ip6InDelivers+1 Ip6InReceives+1
+# icmp of 3 bytes
+    Icmp6InCsumErrors+1 Icmp6InErrors+1 Icmp6InMsgs+1 Ip6InDelivers+1 Ip6InReceives+1
+# echo to ff02::1
+    back 2001:db8:1::1 to 2001:db8:1::2, hops 64, length 12, labelled, echo reply/0, 0009000170696e67
+    Icmp6InEchos+1 Icmp6InMsgs+1 Icmp6InType128+1 Icmp6OutEchoReplies+1 Icmp6OutMsgs+1 Icmp6OutType129+1 Ip6InDelivers+1 Ip6InMcastPkts+1 Ip6InReceives+1 Ip6OutRequests+1 Ip6OutTransmits+1
+# echo to ff02::2
+    back 2001:db8:1::1 to 2001:db8:1::2, hops 64, length 12, labelled, echo reply/0, 0009000170696e67
+    Icmp6InEchos+1 Icmp6InMsgs+1 Icmp6InType128+1 Icmp6OutEchoReplies+1 Icmp6OutMsgs+1 Icmp6OutType129+1 Ip6InDelivers+1 Ip6InMcastPkts+1 Ip6InReceives+1 Ip6OutRequests+1 Ip6OutTransmits+1
+# echo to 2001:db8:1::
+    back 2001:db8:1::1 to 2001:db8:1::2, hops 64, length 12, labelled, echo reply/0, 0009000170696e67
+    Icmp6InEchos+1 Icmp6InMsgs+1 Icmp6InType128+1 Icmp6OutEchoReplies+1 Icmp6OutMsgs+1 Icmp6OutType129+1 Ip6InDelivers+1 Ip6InReceives+1 Ip6OutRequests+1 Ip6OutTransmits+1
+# echo to ff01::1
+    Ip6InHdrErrors+1 Ip6InReceives+1
+# echo to ff05::1
+    Ip6InMcastPkts+1 Ip6InReceives+1
+# echo from ::
+    Icmp6InEchos+1 Icmp6InMsgs+1 Icmp6InType128+1 Ip6InDelivers+1 Ip6InReceives+1 Ip6OutNoRoutes+1
+# echo from ff02::1
+    Ip6InHdrErrors+1 Ip6InReceives+1
+# echo from 2001:db8:77::1
+    Icmp6InEchos+1 Icmp6InMsgs+1 Icmp6InType128+1 Ip6InDelivers+1 Ip6InReceives+1 Ip6OutNoRoutes+1
+# error 1/0
+    udp ENETUNREACH
+    Icmp6InDestUnreachs+1 Icmp6InMsgs+1 Icmp6InType1+1 Ip6InDelivers+1 Ip6InReceives+1
+    report 65000000030100000600000000000000
+# error 1/1
+    udp EACCES
+    Icmp6InDestUnreachs+1 Icmp6InMsgs+1 Icmp6InType1+1 Ip6InDelivers+1 Ip6InReceives+1
+    report 0d000000030101000600000000000000
+# error 1/3
+    udp EHOSTUNREACH
+    Icmp6InDestUnreachs+1 Icmp6InMsgs+1 Icmp6InType1+1 Ip6InDelivers+1 Ip6InReceives+1
+    report 71000000030103000600000000000000
+# error 1/4
+    udp ECONNREFUSED
+    Icmp6InDestUnreachs+1 Icmp6InMsgs+1 Icmp6InType1+1 Ip6InDelivers+1 Ip6InReceives+1
+    report 6f000000030104000600000000000000
+# error 1/5
+    udp EACCES
+    Icmp6InDestUnreachs+1 Icmp6InMsgs+1 Icmp6InType1+1 Ip6InDelivers+1 Ip6InReceives+1
+    report 0d000000030105000600000000000000
+# error 1/6
+    udp EACCES
+    Icmp6InDestUnreachs+1 Icmp6InMsgs+1 Icmp6InType1+1 Ip6InDelivers+1 Ip6InReceives+1
+    report 0d000000030106000600000000000000
+# error 1/7
+    udp EPROTO
+    Icmp6InDestUnreachs+1 Icmp6InMsgs+1 Icmp6InType1+1 Ip6InDelivers+1 Ip6InReceives+1
+    report 47000000030107000600000000000000
+# error 1/8
+    udp EPROTO
+    Icmp6InDestUnreachs+1 Icmp6InMsgs+1 Icmp6InType1+1 Ip6InDelivers+1 Ip6InReceives+1
+    report 47000000030108000600000000000000
+# error 1/20
+    udp EPROTO
+    Icmp6InDestUnreachs+1 Icmp6InMsgs+1 Icmp6InType1+1 Ip6InDelivers+1 Ip6InReceives+1
+    report 47000000030114000600000000000000
+# error 2/0
+    udp EMSGSIZE
+    Icmp6InMsgs+1 Icmp6InPktTooBigs+1 Icmp6InType2+1 Ip6InDelivers+1 Ip6InReceives+1
+    report 5a000000030200001405000000000000
+# error 2/1
+    udp EMSGSIZE
+    Icmp6InMsgs+1 Icmp6InPktTooBigs+1 Icmp6InType2+1 Ip6InDelivers+1 Ip6InReceives+1
+    report 5a000000030201001405000000000000
+# error 3/0
+    udp EHOSTUNREACH
+    Icmp6InMsgs+1 Icmp6InTimeExcds+1 Icmp6InType3+1 Ip6InDelivers+1 Ip6InReceives+1
+    report 71000000030300000600000000000000
+# error 3/1
+    udp EHOSTUNREACH
+    Icmp6InMsgs+1 Icmp6InTimeExcds+1 Icmp6InType3+1 Ip6InDelivers+1 Ip6InReceives+1
+    report 71000000030301000600000000000000
+# error 3/2
+    udp EHOSTUNREACH
+    Icmp6InMsgs+1 Icmp6InTimeExcds+1 Icmp6InType3+1 Ip6InDelivers+1 Ip6InReceives+1
+    report 71000000030302000600000000000000
+# error 4/0
+    udp EPROTO
+    Icmp6InMsgs+1 Icmp6InParmProblems+1 Icmp6InType4+1 Ip6InDelivers+1 Ip6InReceives+1
+    report 47000000030400000600000000000000
+# error 4/1
+    udp EPROTO
+    Icmp6InMsgs+1 Icmp6InParmProblems+1 Icmp6InType4+1 Ip6InDelivers+1 Ip6InReceives+1
+    report 47000000030401000600000000000000
+# error 4/2
+    udp EPROTO
+    Icmp6InMsgs+1 Icmp6InParmProblems+1 Icmp6InType4+1 Ip6InDelivers+1 Ip6InReceives+1
+    report 47000000030402000600000000000000
+# error 4/3
+    udp EPROTO
+    Icmp6InMsgs+1 Icmp6InParmProblems+1 Icmp6InType4+1 Ip6InDelivers+1 Ip6InReceives+1
+    report 47000000030403000600000000000000
+# error 4/4
+    udp EPROTO
+    Icmp6InMsgs+1 Icmp6InParmProblems+1 Icmp6InType4+1 Ip6InDelivers+1 Ip6InReceives+1
+    report 47000000030404000600000000000000
+# error 0/0
+    udp EPROTO
+    Icmp6InMsgs+1 Icmp6InType0+1 Ip6InDelivers+1 Ip6InReceives+1
+    report 47000000030000000600000000000000
+# error 5/0
+    udp EPROTO
+    Icmp6InMsgs+1 Icmp6InType5+1 Ip6InDelivers+1 Ip6InReceives+1
+    report 47000000030500000600000000000000
+# error 100/0
+    udp EPROTO
+    Icmp6InMsgs+1 Icmp6InType100+1 Ip6InDelivers+1 Ip6InReceives+1
+    report 47000000036400000600000000000000
+# error 127/0
+    udp EPROTO
+    Icmp6InMsgs+1 Icmp6InType127+1 Ip6InDelivers+1 Ip6InReceives+1
+    report 47000000037f00000600000000000000
+# too big for 0
+    udp EMSGSIZE
+    Icmp6InMsgs+1 Icmp6InPktTooBigs+1 Icmp6InType2+1 Ip6InDelivers+1 Ip6InReceives+1
+# too big for 100
+    udp EMSGSIZE
+    Icmp6InMsgs+1 Icmp6InPktTooBigs+1 Icmp6InType2+1 Ip6InDelivers+1 Ip6InReceives+1
+# too big for 100000
+    udp EMSGSIZE
+    Icmp6InMsgs+1 Icmp6InPktTooBigs+1 Icmp6InType2+1 Ip6InDelivers+1 Ip6InReceives+1
+# error that quotes 0 bytes
+    Icmp6InDestUnreachs+1 Icmp6InErrors+1 Icmp6InMsgs+1 Icmp6InType1+1 Ip6InDelivers+1 Ip6InReceives+1
+# error that quotes 20 bytes
+    Icmp6InDestUnreachs+1 Icmp6InErrors+1 Icmp6InMsgs+1 Icmp6InType1+1 Ip6InDelivers+1 Ip6InReceives+1
+# error that quotes 40 bytes
+    Icmp6InDestUnreachs+1 Icmp6InErrors+1 Icmp6InMsgs+1 Icmp6InType1+1 Ip6InDelivers+1 Ip6InReceives+1
+# error that quotes 44 bytes
+    Icmp6InDestUnreachs+1 Icmp6InErrors+1 Icmp6InMsgs+1 Icmp6InType1+1 Ip6InDelivers+1 Ip6InReceives+1
+# error to a group
+    udp ECONNREFUSED
+    Icmp6InDestUnreachs+1 Icmp6InMsgs+1 Icmp6InType1+1 Ip6InDelivers+1 Ip6InMcastPkts+1 Ip6InReceives+1
+# error with a wrong checksum
+    Icmp6InCsumErrors+1 Icmp6InErrors+1 Icmp6InMsgs+1 Ip6InDelivers+1 Ip6InReceives+1
+# type 99
+    Icmp6InErrors+1 Icmp6InMsgs+1 Icmp6InType99+1 Ip6InDelivers+1 Ip6InReceives+1
+# type 126
+    Icmp6InErrors+1 Icmp6InMsgs+1 Icmp6InType126+1 Ip6InDelivers+1 Ip6InReceives+1
+# type 130
+    Icmp6InGroupMembQueries+1 Icmp6InMsgs+1 Icmp6InType130+1 Ip6InDelivers+1 Ip6InReceives+1
+# type 131
+    Icmp6InGroupMembResponses+1 Icmp6InMsgs+1 Icmp6InType131+1 Ip6InDelivers+1 Ip6InReceives+1
+# type 132
+    Icmp6InGroupMembReductions+1 Icmp6InMsgs+1 Icmp6InType132+1 Ip6InDelivers+1 Ip6InReceives+1
+# type 133
+    Icmp6InMsgs+1 Icmp6InRouterSolicits+1 Icmp6InType133+1 Ip6InDelivers+1 Ip6InReceives+1
+# type 134
+    Icmp6InMsgs+1 Icmp6InRouterAdvertisements+1 Icmp6InType134+1 Ip6InDelivers+1 Ip6InReceives+1
+# type 137
+    Icmp6InMsgs+1 Icmp6InRedirects+1 Icmp6InType137+1 Ip6InDelivers+1 Ip6InReceives+1
+# type 138
+    Icmp6InMsgs+1 Icmp6InType138+1 Ip6InDelivers+1 Ip6InReceives+1
+# type 139
+    Icmp6InMsgs+1 Icmp6InType139+1 Ip6InDelivers+1 Ip6InReceives+1
+# type 140
+    Icmp6InMsgs+1 Icmp6InType140+1 Ip6InDelivers+1 Ip6InReceives+1
+# type 144
+    Icmp6InMsgs+1 Icmp6InType144+1 Ip6InDelivers+1 Ip6InReceives+1
+# type 151
+    Icmp6InMsgs+1 Icmp6InType151+1 Ip6InDelivers+1 Ip6InReceives+1
+# type 199
+    Icmp6InMsgs+1 Icmp6InType199+1 Ip6InDelivers+1 Ip6InReceives+1
+# type 255
+    Icmp6InMsgs+1 Icmp6InType255+1 Ip6InDelivers+1 Ip6InReceives+1
+# hop: no options
+    udp 4 b'data' from 2001:db8:1::2 50: 2001:db8:1::1, 52: 40000000, 54: 1100010400000000
+    Ip6InDelivers+1 Ip6InReceives+1 Udp6InDatagrams+1
+# hop: filled with something
+    Ip6InHdrErrors+1 Ip6InReceives+1
+# hop: six of one byte
+    udp 4 b'data' from 2001:db8:1::2 50: 2001:db8:1::1, 52: 40000000, 54: 1100000000000000
+    Ip6InDelivers+1 Ip6InReceives+1 Udp6InDatagrams+1
+# hop: much filling
+    Ip6InHdrErrors+1 Ip6InReceives+1
+# hop: home address
+    back 2001:db8:1::1 to 2001:db8:1::2, hops 64, length 84, labelled, parameter problem/2, 46 about 76 bytes
+    Icmp6OutMsgs+1 Icmp6OutParmProblems+1 Icmp6OutType4+1 Ip6InHdrErrors+1 Ip6InReceives+1 Ip6OutRequests+1 Ip6OutTransmits+1
+# hop: home address, short
+    back 2001:db8:1::1 to 2001:db8:1::2, hops 64, length 68, labelled, parameter problem/2, 42 about 60 bytes
+    Icmp6OutMsgs+1 Icmp6OutParmProblems+1 Icmp6OutType4+1 Ip6InHdrErrors+1 Ip6InReceives+1 Ip6OutRequests+1 Ip6OutTransmits+1
+# hop: alert
+    udp 4 b'data' from 2001:db8:1::2 50: 2001:db8:1::1, 52: 40000000, 54: 1100050200000100
+    Ip6InDelivers+1 Ip6InReceives+1 Udp6InDatagrams+1
+# hop: alert of 3 bytes
+    Ip6InHdrErrors+1 Ip6InReceives+1
+# hop: jumbo
+    back 2001:db8:1::1 to 2001:db8:1::2, hops 64, length 68, labelled, parameter problem/0, 42 about 60 bytes
+    Icmp6OutMsgs+1 Icmp6OutParmProblems+1 Icmp6OutType4+1 Ip6InHdrErrors+1 Ip6InReceives+1 Ip6OutRequests+1 Ip6OutTransmits+1
+# hop: small jumbo
+    back 2001:db8:1::1 to 2001:db8:1::2, hops 64, length 68, labelled, parameter problem/0, 44 about 60 bytes
+    Icmp6OutMsgs+1 Icmp6OutParmProblems+1 Icmp6OutType4+1 Ip6InHdrErrors+1 Ip6InReceives+1 Ip6OutRequests+1 Ip6OutTransmits+1
+# hop: label
+    Ip6InHdrErrors+1 Ip6InReceives+1
+# hop: tunnel limit
+    udp 4 b'data' from 2001:db8:1::2 50: 2001:db8:1::1, 52: 40000000, 54: 1100040104010100
+    Ip6InDelivers+1 Ip6InReceives+1 Udp6InDatagrams+1
+# hop: measurement
+    Ip6InHdrErrors+1 Ip6InReceives+1
+# hop: unknown option 1e
+    udp 4 b'data' from 2001:db8:1::2 50: 2001:db8:1::1, 52: 40000000, 54: 11001e0261620100
+    Ip6InDelivers+1 Ip6InReceives+1 Udp6InDatagrams+1
+# hop: unknown option 5e
+    Ip6InHdrErrors+1 Ip6InReceives+1
+# hop: unknown option 9e
+    back 2001:db8:1::1 to 2001:db8:1::2, hops 64, length 68, labelled, parameter problem/2, 42 about 60 bytes
+    Icmp6OutMsgs+1 Icmp6OutParmProblems+1 Icmp6OutType4+1 Ip6InHdrErrors+1 Ip6InReceives+1 Ip6OutRequests+1 Ip6OutTransmits+1
+# hop: unknown option de
+    back 2001:db8:1::1 to 2001:db8:1::2, hops 64, length 68, labelled, parameter problem/2, 42 about 60 bytes
+    Icmp6OutMsgs+1 Icmp6OutParmProblems+1 Icmp6OutType4+1 Ip6InHdrErrors+1 Ip6InReceives+1 Ip6OutRequests+1 Ip6OutTransmits+1
+# hop: unknown option 5e to a group
+    Ip6InHdrErrors+1 Ip6InReceives+1
+# hop: unknown option 9e to a group
+    back 2001:db8:1::1 to 2001:db8:1::2, hops 64, length 68, labelled, parameter problem/2, 42 about 60 bytes
+    Icmp6OutMsgs+1 Icmp6OutParmProblems+1 Icmp6OutType4+1 Ip6InHdrErrors+1 Ip6InReceives+1 Ip6OutRequests+1 Ip6OutTransmits+1
+# hop: unknown option de to a group
+    Ip6InHdrErrors+1 Ip6InReceives+1
+# hop: option longer than the header
+    Ip6InHdrErrors+1 Ip6InReceives+1
+# hop: option without a length
+    Ip6InHdrErrors+1 Ip6InReceives+1
+# hop: header longer than the packet
+    Ip6InHdrErrors+1 Ip6InReceives+1
+# hop: header cut
+    Ip6InHdrErrors+1 Ip6InReceives+1
+# hop: nothing after it
+    Ip6InDelivers+1 Ip6InReceives+1 Udp6InErrors+1
+# hop: unknown protocol after it
+    back 2001:db8:1::1 to 2001:db8:1::2, hops 64, length 66, labelled, parameter problem/1, 40 about 58 bytes
+    Icmp6OutMsgs+1 Icmp6OutParmProblems+1 Icmp6OutType4+1 Ip6InReceives+1 Ip6InUnknownProtos+1 Ip6OutRequests+1 Ip6OutTransmits+1
+# hop: nobody at the port after it
+    back 2001:db8:1::1 to 2001:db8:1::2, hops 64, length 68, labelled, unreachable/4, 0 about 60 bytes
+    Icmp6OutDestUnreachs+1 Icmp6OutMsgs+1 Icmp6OutType1+1 Ip6InDelivers+1 Ip6InReceives+1 Ip6OutRequests+1 Ip6OutTransmits+1 Udp6NoPorts+1
+# destination: no options
+    udp 4 b'data' from 2001:db8:1::2 50: 2001:db8:1::1, 52: 40000000, 59: 1100010400000000
+    Ip6InDelivers+1 Ip6InReceives+1 Udp6InDatagrams+1
+# destination: filled with something
+    Ip6InHdrErrors+1 Ip6InReceives+1
+# destination: six of one byte
+    udp 4 b'data' from 2001:db8:1::2 50: 2001:db8:1::1, 52: 40000000, 59: 1100000000000000
+    Ip6InDelivers+1 Ip6InReceives+1 Udp6InDatagrams+1
+# destination: much filling
+    Ip6InHdrErrors+1 Ip6InReceives+1
+# destination: home address
+    Ip6InHdrErrors+1 Ip6InReceives+1
+# destination: home address, short
+    Ip6InHdrErrors+1 Ip6InReceives+1
+# destination: alert
+    udp 4 b'data' from 2001:db8:1::2 50: 2001:db8:1::1, 52: 40000000, 59: 1100050200000100
+    Ip6InDelivers+1 Ip6InReceives+1 Udp6InDatagrams+1
+# destination: alert of 3 bytes
+    udp 4 b'data' from 2001:db8:1::2 50: 2001:db8:1::1, 52: 40000000, 59: 1100050300000000
+    Ip6InDelivers+1 Ip6InReceives+1 Udp6InDatagrams+1
+# destination: jumbo
+    back 2001:db8:1::1 to 2001:db8:1::2, hops 64, length 68, labelled, parameter problem/2, 42 about 60 bytes
+    Icmp6OutMsgs+1 Icmp6OutParmProblems+1 Icmp6OutType4+1 Ip6InHdrErrors+1 Ip6InReceives+1 Ip6OutRequests+1 Ip6OutTransmits+1
+# destination: small jumbo
+    back 2001:db8:1::1 to 2001:db8:1::2, hops 64, length 68, labelled, parameter problem/2, 42 about 60 bytes
+    Icmp6OutMsgs+1 Icmp6OutParmProblems+1 Icmp6OutType4+1 Ip6InHdrErrors+1 Ip6InReceives+1 Ip6OutRequests+1 Ip6OutTransmits+1
+# destination: label
+    udp 4 b'data' from 2001:db8:1::2 50: 2001:db8:1::1, 52: 40000000, 59: 1101070a000000000000000000000100
+    Ip6InDelivers+1 Ip6InReceives+1 Udp6InDatagrams+1
+# destination: tunnel limit
+    udp 4 b'data' from 2001:db8:1::2 50: 2001:db8:1::1, 52: 40000000, 59: 1100040104010100
+    Ip6InDelivers+1 Ip6InReceives+1 Udp6InDatagrams+1
+# destination: measurement
+    udp 4 b'data' from 2001:db8:1::2 50: 2001:db8:1::1, 52: 40000000, 59: 1100310400000000
+    Ip6InDelivers+1 Ip6InReceives+1 Udp6InDatagrams+1
+# destination: unknown option 1e
+    udp 4 b'data' from 2001:db8:1::2 50: 2001:db8:1::1, 52: 40000000, 59: 11001e0261620100
+    Ip6InDelivers+1 Ip6InReceives+1 Udp6InDatagrams+1
+# destination: unknown option 5e
+    Ip6InHdrErrors+1 Ip6InReceives+1
+# destination: unknown option 9e
+    back 2001:db8:1::1 to 2001:db8:1::2, hops 64, length 68, labelled, parameter problem/2, 42 about 60 bytes
+    Icmp6OutMsgs+1 Icmp6OutParmProblems+1 Icmp6OutType4+1 Ip6InHdrErrors+1 Ip6InReceives+1 Ip6OutRequests+1 Ip6OutTransmits+1
+# destination: unknown option de
+    back 2001:db8:1::1 to 2001:db8:1::2, hops 64, length 68, labelled, parameter problem/2, 42 about 60 bytes
+    Icmp6OutMsgs+1 Icmp6OutParmProblems+1 Icmp6OutType4+1 Ip6InHdrErrors+1 Ip6InReceives+1 Ip6OutRequests+1 Ip6OutTransmits+1
+# destination: unknown option 5e to a group
+    Ip6InHdrErrors+1 Ip6InMcastPkts+1 Ip6InReceives+1
+# destination: unknown option 9e to a group
+    back 2001:db8:1::1 to 2001:db8:1::2, hops 64, length 68, labelled, parameter problem/2, 42 about 60 bytes
+    Icmp6OutMsgs+1 Icmp6OutParmProblems+1 Icmp6OutType4+1 Ip6InHdrErrors+1 Ip6InMcastPkts+1 Ip6InReceives+1 Ip6OutRequests+1 Ip6OutTransmits+1
+# destination: unknown option de to a group
+    Ip6InHdrErrors+1 Ip6InMcastPkts+1 Ip6InReceives+1
+# destination: option longer than the header
+    Ip6InHdrErrors+1 Ip6InReceives+1
+# destination: option without a length
+    Ip6InHdrErrors+1 Ip6InReceives+1
+# destination: header longer than the packet
+    Ip6InHdrErrors+1 Ip6InReceives+1
+# destination: header cut
+    Ip6InHdrErrors+1 Ip6InReceives+1
+# destination: nothing after it
+    Ip6InDelivers+1 Ip6InReceives+1 Udp6InErrors+1
+# destination: unknown protocol after it
+    back 2001:db8:1::1 to 2001:db8:1::2, hops 64, length 66, labelled, parameter problem/1, 40 about 58 bytes
+    Icmp6OutMsgs+1 Icmp6OutParmProblems+1 Icmp6OutType4+1 Ip6InReceives+1 Ip6InUnknownProtos+1 Ip6OutRequests+1 Ip6OutTransmits+1
+# destination: nobody at the port after it
+    back 2001:db8:1::1 to 2001:db8:1::2, hops 64, length 68, labelled, unreachable/4, 0 about 60 bytes
+    Icmp6OutDestUnreachs+1 Icmp6OutMsgs+1 Icmp6OutType1+1 Ip6InDelivers+1 Ip6InReceives+1 Ip6OutRequests+1 Ip6OutTransmits+1 Udp6NoPorts+1
+# hop after destination
+    back 2001:db8:1::1 to 2001:db8:1::2, hops 64, length 76, labelled, parameter problem/1, 40 about 68 bytes
+    Icmp6OutMsgs+1 Icmp6OutParmProblems+1 Icmp6OutType4+1 Ip6InReceives+1 Ip6InUnknownProtos+1 Ip6OutRequests+1 Ip6OutTransmits+1
+# hop after hop
+    back 2001:db8:1::1 to 2001:db8:1::2, hops 64, length 76, labelled, parameter problem/1, 40 about 68 bytes
+    Icmp6OutMsgs+1 Icmp6OutParmProblems+1 Icmp6OutType4+1 Ip6InReceives+1 Ip6InUnknownProtos+1 Ip6OutRequests+1 Ip6OutTransmits+1
+# hop and two destinations
+    udp 4 b'data' from 2001:db8:1::2 50: 2001:db8:1::1, 52: 40000000, 54: 3c00010400000000, 59: 3c00010400000000, 59: 1100010400000000
+    Ip6InDelivers+1 Ip6InReceives+1 Udp6InDatagrams+1
+# twelve destinations
+    udp 4 b'data' from 2001:db8:1::2 50: 2001:db8:1::1, 52: 40000000, 59: 3c00010400000000, 59: 3c00010400000000, 59: 3c00010400000000, 59: 3c00010400000000, 59: 3c00010400000000, 59: 3c00010400000000, 59: 3c00010400000000, 59: 3c00010400000000, 59: 3c00010400000000, 59: 3c00010400000000, 59: 3c00010400000000, 59: 1100010400000000
+    Ip6InDelivers+1 Ip6InReceives+1 Udp6InDatagrams+1
+# 8 unknown options
+    udp 4 b'data' from 2001:db8:1::2 50: 2001:db8:1::1, 52: 40000000, 59: 11021e001e001e001e001e001e001e001e00010400000000
+    Ip6InDelivers+1 Ip6InReceives+1 Udp6InDatagrams+1
+# 9 unknown options
+    Ip6InHdrErrors+1 Ip6InReceives+1
+# routing type 0, 0 left
+    udp 4 b'data' from 2001:db8:1::2 50: 2001:db8:1::1, 52: 40000000, 57: 110200000000000020010db8000100000000000000000002
+    Ip6InDelivers+1 Ip6InReceives+1 Udp6InDatagrams+1
+# routing type 0, 1 left
+    back 2001:db8:1::1 to 2001:db8:1::2, hops 64, length 84, labelled, parameter problem/0, 42 about 76 bytes
+    Icmp6OutMsgs+1 Icmp6OutParmProblems+1 Icmp6OutType4+1 Ip6InHdrErrors+1 Ip6InReceives+1 Ip6OutRequests+1 Ip6OutTransmits+1
+# routing type 1, 0 left
+    udp 4 b'data' from 2001:db8:1::2 50: 2001:db8:1::1, 52: 40000000, 57: 110201000000000020010db8000100000000000000000002
+    Ip6InDelivers+1 Ip6InReceives+1 Udp6InDatagrams+1
+# routing type 1, 1 left
+    back 2001:db8:1::1 to 2001:db8:1::2, hops 64, length 84, labelled, parameter problem/0, 42 about 76 bytes
+    Icmp6OutMsgs+1 Icmp6OutParmProblems+1 Icmp6OutType4+1 Ip6InHdrErrors+1 Ip6InReceives+1 Ip6OutRequests+1 Ip6OutTransmits+1
+# routing type 2, 0 left
+    Ip6InAddrErrors+1 Ip6InReceives+1
+# routing type 2, 1 left
+    Ip6InAddrErrors+1 Ip6InReceives+1
+# routing type 3, 0 left
+    Ip6InReceives+1
+# routing type 3, 1 left
+    Ip6InReceives+1
+# routing type 4, 0 left
+    Ip6InReceives+1
+# routing type 4, 1 left
+    Ip6InReceives+1
+# routing type 200, 0 left
+    udp 4 b'data' from 2001:db8:1::2 50: 2001:db8:1::1, 52: 40000000, 57: 1102c8000000000020010db8000100000000000000000002
+    Ip6InDelivers+1 Ip6InReceives+1 Udp6InDatagrams+1
+# routing type 200, 1 left
+    back 2001:db8:1::1 to 2001:db8:1::2, hops 64, length 84, labelled, parameter problem/0, 42 about 76 bytes
+    Icmp6OutMsgs+1 Icmp6OutParmProblems+1 Icmp6OutType4+1 Ip6InHdrErrors+1 Ip6InReceives+1 Ip6OutRequests+1 Ip6OutTransmits+1
+# routing, more left than there are
+    back 2001:db8:1::1 to 2001:db8:1::2, hops 64, length 84, labelled, parameter problem/0, 42 about 76 bytes
+    Icmp6OutMsgs+1 Icmp6OutParmProblems+1 Icmp6OutType4+1 Ip6InHdrErrors+1 Ip6InReceives+1 Ip6OutRequests+1 Ip6OutTransmits+1
+# routing header cut
+    Ip6InHdrErrors+1 Ip6InReceives+1
+# routing header longer than the packet
+    Ip6InHdrErrors+1 Ip6InReceives+1
+# whole in one piece
+    udp 4 b'data' from 2001:db8:1::2 50: 2001:db8:1::1, 52: 40000000
+    Ip6InDelivers+1 Ip6InReceives+1 Ip6ReasmOKs+1 Ip6ReasmReqds+1 Udp6InDatagrams+1
+# two pieces
+    udp 40 b'\x00\x01\x02\x03\x04\x05\x06\x07\x08\t\n\x0b' from 2001:db8:1::2 50: 2001:db8:1::1, 52: 40000000
+    Ip6InDelivers+1 Ip6InReceives+2 Ip6ReasmOKs+1 Ip6ReasmReqds+2 Udp6InDatagrams+1
+# the last first
+    udp 40 b'\x00\x01\x02\x03\x04\x05\x06\x07\x08\t\n\x0b' from 2001:db8:1::2 50: 2001:db8:1::1, 52: 40000000
+    Ip6InDelivers+1 Ip6InReceives+2 Ip6ReasmOKs+1 Ip6ReasmReqds+2 Udp6InDatagrams+1
+# three pieces, mixed
+    udp 40 b'\x00\x01\x02\x03\x04\x05\x06\x07\x08\t\n\x0b' from 2001:db8:1::2 50: 2001:db8:1::1, 52: 40000000
+    Ip6InDelivers+1 Ip6InReceives+3 Ip6ReasmOKs+1 Ip6ReasmReqds+3 Udp6InDatagrams+1
+# a piece twice
+    udp 40 b'\x00\x01\x02\x03\x04\x05\x06\x07\x08\t\n\x0b' from 2001:db8:1::2 50: 2001:db8:1::1, 52: 40000000
+    Ip6InDelivers+1 Ip6InReceives+3 Ip6ReasmOKs+1 Ip6ReasmReqds+3 Udp6InDatagrams+1
+# pieces overlap
+    Ip6InReceives+2 Ip6ReasmFails+1 Ip6ReasmReqds+2
+# a piece within another
+    udp 40 b'\x00\x01\x02\x03\x04\x05\x06\x07\x08\t\n\x0b' from 2001:db8:1::2 50: 2001:db8:1::1, 52: 40000000
+    Ip6InDelivers+1 Ip6InReceives+3 Ip6ReasmOKs+1 Ip6ReasmReqds+3 Udp6InDatagrams+1
+# two ends
+    Ip6InReceives+2 Ip6ReasmFails+1 Ip6ReasmReqds+2
+# a piece after the end
+    Ip6InReceives+2 Ip6ReasmFails+1 Ip6ReasmReqds+2
+# odd size
+    back 2001:db8:1::1 to 2001:db8:1::2, hops 64, length 76, labelled, parameter problem/0, 4 about 68 bytes
+    Icmp6OutMsgs+1 Icmp6OutParmProblems+1 Icmp6OutType4+1 Ip6InHdrErrors+1 Ip6InReceives+1 Ip6OutRequests+1 Ip6OutTransmits+1 Ip6ReasmReqds+1
+# nothing in the first
+    back 2001:db8:1::1 to 2001:db8:1::2, hops 64, length 56, labelled, parameter problem/3, 0 about 48 bytes
+    Icmp6OutMsgs+1 Icmp6OutParmProblems+1 Icmp6OutType4+1 Ip6InHdrErrors+1 Ip6InReceives+1 Ip6OutRequests+1 Ip6OutTransmits+1 Ip6ReasmReqds+1
+# nothing in the last
+    Ip6InReceives+2 Ip6ReasmFails+1 Ip6ReasmReqds+2
+# beyond the longest packet
+    back 2001:db8:1::1 to 2001:db8:1::2, hops 64, length 72, labelled, parameter problem/0, 42 about 64 bytes
+    Icmp6OutMsgs+1 Icmp6OutParmProblems+1 Icmp6OutType4+1 Ip6InHdrErrors+1 Ip6InReceives+1 Ip6OutRequests+1 Ip6OutTransmits+1 Ip6ReasmReqds+1
+# fragment header cut
+    back 2001:db8:1::1 to 2001:db8:1::2, hops 64, length 54, labelled, parameter problem/0, 40 about 46 bytes
+    Icmp6OutMsgs+1 Icmp6OutParmProblems+1 Icmp6OutType4+1 Ip6InHdrErrors+1 Ip6InReceives+1 Ip6OutRequests+1 Ip6OutTransmits+1 Ip6ReasmReqds+1
+# protocols differ
+    udp 40 b'\x00\x01\x02\x03\x04\x05\x06\x07\x08\t\n\x0b' from 2001:db8:1::2 50: 2001:db8:1::1, 52: 40000000
+    Ip6InDelivers+1 Ip6InReceives+2 Ip6ReasmOKs+1 Ip6ReasmReqds+2 Udp6InDatagrams+1
+# protocols differ, the last first
+    udp 40 b'\x00\x01\x02\x03\x04\x05\x06\x07\x08\t\n\x0b' from 2001:db8:1::2 50: 2001:db8:1::1, 52: 40000000
+    Ip6InDelivers+1 Ip6InReceives+2 Ip6ReasmOKs+1 Ip6ReasmReqds+2 Udp6InDatagrams+1
+# the first ends in a header
+    back 2001:db8:1::1 to 2001:db8:1::2, hops 64, length 64, labelled, parameter problem/3, 0 about 56 bytes
+    Icmp6OutMsgs+1 Icmp6OutParmProblems+1 Icmp6OutType4+1 Ip6InHdrErrors+1 Ip6InReceives+1 Ip6OutRequests+1 Ip6OutTransmits+1 Ip6ReasmReqds+1
+# first piece with 7 bytes of udp
+    back 2001:db8:1::1 to 2001:db8:1::2, hops 64, length 63, labelled, parameter problem/3, 0 about 55 bytes
+    Icmp6OutMsgs+1 Icmp6OutParmProblems+1 Icmp6OutType4+1 Ip6InHdrErrors+1 Ip6InReceives+2 Ip6OutRequests+1 Ip6OutTransmits+1 Ip6ReasmReqds+2
+# first piece with 8 bytes of udp
+    Ip6InReceives+2 Ip6ReasmReqds+2
+# first piece with 16 bytes of tcp
+    back 2001:db8:1::1 to 2001:db8:1::2, hops 64, length 72, labelled, parameter problem/3, 0 about 64 bytes
+    Icmp6OutMsgs+1 Icmp6OutParmProblems+1 Icmp6OutType4+1 Ip6InHdrErrors+1 Ip6InReceives+2 Ip6OutRequests+1 Ip6OutTransmits+1 Ip6ReasmReqds+2
+# first piece with 8 bytes of other
+    Ip6InReceives+2 Ip6ReasmReqds+2
+# options within the pieces
+    udp 40 b'\x00\x01\x02\x03\x04\x05\x06\x07\x08\t\n\x0b' from 2001:db8:1::2 50: 2001:db8:1::1, 52: 40000000, 59: 1100010400000000
+    Ip6InDelivers+1 Ip6InReceives+2 Ip6ReasmOKs+1 Ip6ReasmReqds+2 Udp6InDatagrams+1
+# unknown protocol
+    back 2001:db8:1::1 to 2001:db8:1::2, hops 64, length 72, labelled, parameter problem/1, 6 about 64 bytes
+    Icmp6OutMsgs+1 Icmp6OutParmProblems+1 Icmp6OutType4+1 Ip6InReceives+2 Ip6InUnknownProtos+1 Ip6OutRequests+1 Ip6OutTransmits+1 Ip6ReasmOKs+1 Ip6ReasmReqds+2
+# echo
+    back 2001:db8:1::1 to 2001:db8:1::2, hops 64, length 48, labelled, echo reply/0, 00090001000000000000000000000000
+    Icmp6InEchos+1 Icmp6InMsgs+1 Icmp6InType128+1 Icmp6OutEchoReplies+1 Icmp6OutMsgs+1 Icmp6OutType129+1 Ip6InDelivers+1 Ip6InReceives+2 Ip6OutRequests+1 Ip6OutTransmits+1 Ip6ReasmOKs+1 Ip6ReasmReqds+2
+# marks 0 and 3
+    Ip6InCEPkts+1 Ip6InReceives+2 Ip6ReasmFails+1 Ip6ReasmReqds+2
+# marks 1 and 3
+    udp 40 b'\x00\x01\x02\x03\x04\x05\x06\x07\x08\t\n\x0b' from 2001:db8:1::2 50: 2001:db8:1::1, 52: 40000000, 67: 03000000
+    Ip6InCEPkts+1 Ip6InDelivers+1 Ip6InECT1Pkts+1 Ip6InReceives+2 Ip6ReasmOKs+1 Ip6ReasmReqds+2 Udp6InDatagrams+1
+# marks 2 and 3
+    udp 40 b'\x00\x01\x02\x03\x04\x05\x06\x07\x08\t\n\x0b' from 2001:db8:1::2 50: 2001:db8:1::1, 52: 40000000, 67: 03000000
+    Ip6InCEPkts+1 Ip6InDelivers+1 Ip6InECT0Pkts+1 Ip6InReceives+2 Ip6ReasmOKs+1 Ip6ReasmReqds+2 Udp6InDatagrams+1
+# marks 1 and 2
+    udp 40 b'\x00\x01\x02\x03\x04\x05\x06\x07\x08\t\n\x0b' from 2001:db8:1::2 50: 2001:db8:1::1, 52: 40000000, 67: 01000000
+    Ip6InDelivers+1 Ip6InECT0Pkts+1 Ip6InECT1Pkts+1 Ip6InReceives+2 Ip6ReasmOKs+1 Ip6ReasmReqds+2 Udp6InDatagrams+1
+# marks 0 and 1
+    Ip6InECT1Pkts+1 Ip6InReceives+2 Ip6ReasmFails+1 Ip6ReasmReqds+2
+# marks 3 and 3
+    udp 40 b'\x00\x01\x02\x03\x04\x05\x06\x07\x08\t\n\x0b' from 2001:db8:1::2 50: 2001:db8:1::1, 52: 40000000, 67: 03000000
+    Ip6InCEPkts+2 Ip6InDelivers+1 Ip6InReceives+2 Ip6ReasmOKs+1 Ip6ReasmReqds+2 Udp6InDatagrams+1
+# hop limits differ
+    udp 40 b'\x00\x01\x02\x03\x04\x05\x06\x07\x08\t\n\x0b' from 2001:db8:1::2 50: 2001:db8:1::1, 52: 09000000
+    Ip6InDelivers+1 Ip6InReceives+2 Ip6ReasmOKs+1 Ip6ReasmReqds+2 Udp6InDatagrams+1
+# a piece within a piece
+    back 2001:db8:1::1 to 2001:db8:1::2, hops 64, length 76, labelled, parameter problem/0, 48 about 68 bytes
+    Icmp6OutMsgs+1 Icmp6OutParmProblems+1 Icmp6OutType4+1 Ip6InHdrErrors+1 Ip6InReceives+1 Ip6OutRequests+1 Ip6OutTransmits+1 Ip6ReasmOKs+1 Ip6ReasmReqds+1
+# what never got complete
+    back 2001:db8:1::1 to 2001:db8:1::2, hops 64, length 64, labelled, time exceeded/1, 0 about 56 bytes
+    back 2001:db8:1::1 to 2001:db8:1::2, hops 64, length 64, labelled, time exceeded/1, 0 about 56 bytes
+    Icmp6OutMsgs+2 Icmp6OutTimeExcds+2 Icmp6OutType3+2 Ip6OutRequests+2 Ip6OutTransmits+2 Ip6ReasmFails+6 Ip6ReasmTimeout+6
+# onwards: plain
+    onwards 2001:db8:1::2 to 2001:db8:2::2, hops 63, length 12, class b8, label 12345, protocol 17 13880007000cb80b64617461
+    Ip6InReceives+1 Ip6OutForwDatagrams+1 Ip6OutTransmits+1
+# onwards: hops 0
+    back 2001:db8:1::1 to 2001:db8:1::2, hops 64, length 60, labelled, time exceeded/0, 0 about 52 bytes
+    Icmp6OutMsgs+1 Icmp6OutTimeExcds+1 Icmp6OutType3+1 Ip6InHdrErrors+1 Ip6InReceives+1 Ip6OutRequests+1 Ip6OutTransmits+1
+# onwards: hops 1
+    back 2001:db8:1::1 to 2001:db8:1::2, hops 64, length 60, labelled, time exceeded/0, 0 about 52 bytes
+    Icmp6OutMsgs+1 Icmp6OutTimeExcds+1 Icmp6OutType3+1 Ip6InHdrErrors+1 Ip6InReceives+1 Ip6OutRequests+1 Ip6OutTransmits+1
+# onwards: hops 2
+    onwards 2001:db8:1::2 to 2001:db8:2::2, hops 1, length 12, protocol 17 13880007000cb80b64617461
+    Ip6InReceives+1 Ip6OutForwDatagrams+1 Ip6OutTransmits+1
+# onwards: from ::
+    Ip6InAddrErrors+1 Ip6InReceives+1
+# onwards: from fe80::10
+    back fe80::.. to fe80::10, hops 64, length 60, labelled, unreachable/2, 0 about 52 bytes
+    Icmp6OutDestUnreachs+1 Icmp6OutMsgs+1 Icmp6OutType1+1 Ip6InAddrErrors+1 Ip6InReceives+1 Ip6OutRequests+1 Ip6OutTransmits+1
+# onwards: from ::1
+    Ip6InHdrErrors+1 Ip6InReceives+1
+# onwards: from ff02::1
+    Ip6InHdrErrors+1 Ip6InReceives+1
+# onwards: from 2001:db8:1::1
+    onwards 2001:db8:1::1 to 2001:db8:2::2, hops 63, length 12, protocol 17 13880007000cb80c64617461
+    Ip6InReceives+1 Ip6OutForwDatagrams+1 Ip6OutTransmits+1
+# onwards: from 2001:db8:2::7
+    onwards 2001:db8:2::7 to 2001:db8:2::2, hops 63, length 12, protocol 17 13880007000cb80564617461
+    Ip6InReceives+1 Ip6OutForwDatagrams+1 Ip6OutTransmits+1
+# onwards: from fec0::1
+    onwards fec0::1 to 2001:db8:2::2, hops 63, length 12, protocol 17 13880007000ce70564617461
+    Ip6InReceives+1 Ip6OutForwDatagrams+1 Ip6OutTransmits+1
+# onwards: to 2001:db8:77::1
+    back 2001:db8:1::1 to 2001:db8:1::2, hops 64, length 60, labelled, unreachable/0, 0 about 52 bytes
+    Icmp6OutDestUnreachs+1 Icmp6OutMsgs+1 Icmp6OutType1+1 Ip6InNoRoutes+1 Ip6InReceives+1 Ip6OutRequests+1 Ip6OutTransmits+1
+# onwards: to 2001:db8:b::1
+    Ip6InReceives+1
+# onwards: to 2001:db8:c::1
+    back 2001:db8:1::1 to 2001:db8:1::2, hops 64, length 60, labelled, unreachable/0, 0 about 52 bytes
+    Icmp6OutDestUnreachs+1 Icmp6OutMsgs+1 Icmp6OutType1+1 Ip6InNoRoutes+1 Ip6InReceives+1 Ip6OutRequests+1 Ip6OutTransmits+1
+# onwards: to 2001:db8:d::1
+    back 2001:db8:1::1 to 2001:db8:1::2, hops 64, length 60, labelled, unreachable/1, 0 about 52 bytes
+    Icmp6OutDestUnreachs+1 Icmp6OutMsgs+1 Icmp6OutType1+1 Ip6InNoRoutes+1 Ip6InReceives+1 Ip6OutRequests+1 Ip6OutTransmits+1
+# onwards: to fec0::1
+    back 2001:db8:1::1 to 2001:db8:1::2, hops 64, length 60, labelled, unreachable/0, 0 about 52 bytes
+    Icmp6OutDestUnreachs+1 Icmp6OutMsgs+1 Icmp6OutType1+1 Ip6InNoRoutes+1 Ip6InReceives+1 Ip6OutRequests+1 Ip6OutTransmits+1
+# onwards: to ff0e::1
+    Ip6InMcastPkts+1 Ip6InReceives+1
+# onwards: to ::ffff:1.2.3.4
+    back 2001:db8:1::1 to 2001:db8:1::2, hops 64, length 60, labelled, unreachable/0, 0 about 52 bytes
+    Icmp6OutDestUnreachs+1 Icmp6OutMsgs+1 Icmp6OutType1+1 Ip6InNoRoutes+1 Ip6InReceives+1 Ip6OutRequests+1 Ip6OutTransmits+1
+# onwards: hop header
+    onwards 2001:db8:1::2 to 2001:db8:2::2, hops 63, length 20, header 0 010400000000, protocol 17 13880007000cb80b64617461
+    Ip6InReceives+1 Ip6OutForwDatagrams+1 Ip6OutTransmits+1
+# onwards: hop option 1e
+    onwards 2001:db8:1::2 to 2001:db8:2::2, hops 63, length 20, header 0 1e0261620100, protocol 17 13880007000cb80b64617461
+    Ip6InReceives+1 Ip6OutForwDatagrams+1 Ip6OutTransmits+1
+# onwards: hop option 9e
+    back 2001:db8:1::1 to 2001:db8:1::2, hops 64, length 68, labelled, parameter problem/2, 42 about 60 bytes
+    Icmp6OutMsgs+1 Icmp6OutParmProblems+1 Icmp6OutType4+1 Ip6InHdrErrors+1 Ip6InReceives+1 Ip6OutRequests+1 Ip6OutTransmits+1
+# onwards: hop option de
+    back 2001:db8:1::1 to 2001:db8:1::2, hops 64, length 68, labelled, parameter problem/2, 42 about 60 bytes
+    Icmp6OutMsgs+1 Icmp6OutParmProblems+1 Icmp6OutType4+1 Ip6InHdrErrors+1 Ip6InReceives+1 Ip6OutRequests+1 Ip6OutTransmits+1
+# onwards: alert
+    onwards 2001:db8:1::2 to 2001:db8:2::2, hops 63, length 20, header 0 050200000100, protocol 17 13880007000cb80b64617461
+    Ip6InReceives+1 Ip6OutForwDatagrams+1 Ip6OutTransmits+1
+# onwards: destination option 9e
+    onwards 2001:db8:1::2 to 2001:db8:2::2, hops 63, length 20, header 60 9e0261620100, protocol 17 13880007000cb80b64617461
+    Ip6InReceives+1 Ip6OutForwDatagrams+1 Ip6OutTransmits+1
+# onwards: routing header
+    onwards 2001:db8:1::2 to 2001:db8:2::2, hops 63, length 36, header 43 00010000000020010db8000100000000000000000002, protocol 17 13880007000cb80b64617461
+    Ip6InReceives+1 Ip6OutForwDatagrams+1 Ip6OutTransmits+1
+# onwards: nothing
+    onwards 2001:db8:1::2 to 2001:db8:2::2, hops 63, length 0, protocol 59 
+    Ip6InReceives+1 Ip6OutForwDatagrams+1 Ip6OutTransmits+1
+# onwards: piece
+    onwards 2001:db8:1::2 to 2001:db8:2::2, hops 63, length 24, header 44 0009, protocol 17 78787878787878787878787878787878
+    Ip6InReceives+1 Ip6OutForwDatagrams+1 Ip6OutTransmits+1
+# onwards: wrong checksum
+    onwards 2001:db8:1::2 to 2001:db8:2::2, hops 63, length 12, protocol 17 13880007000c616264617461
+    Ip6InReceives+1 Ip6OutForwDatagrams+1 Ip6OutTransmits+1
+# onwards: 1232 bytes of data
+    onwards 2001:db8:1::2 to 2001:db8:2::2, hops 63, length 1240, protocol 17 1388000704d8873600000000000000000000000000000000
+    Ip6InReceives+1 Ip6OutForwDatagrams+1 Ip6OutTransmits+1
+# onwards: 1233 bytes of data
+    back 2001:db8:1::1 to 2001:db8:1::2, hops 64, length 1240, labelled, too big/0, 1280 about 1232 bytes
+    Icmp6OutMsgs+1 Icmp6OutPktTooBigs+1 Icmp6OutType2+1 Ip6FragFails+1 Ip6InReceives+1 Ip6InTooBigErrors+1 Ip6OutForwDatagrams+1 Ip6OutRequests+1 Ip6OutTransmits+1
+# onwards: error that is too big
+    Ip6FragFails+1 Ip6InReceives+1 Ip6InTooBigErrors+1 Ip6OutForwDatagrams+1
+# onwards: echo that is too big
+    back 2001:db8:1::1 to 2001:db8:1::2, hops 64, length 1240, labelled, too big/0, 1280 about 1232 bytes
+    Icmp6OutMsgs+1 Icmp6OutPktTooBigs+1 Icmp6OutType2+1 Ip6FragFails+1 Ip6InReceives+1 Ip6InTooBigErrors+1 Ip6OutForwDatagrams+1 Ip6OutRequests+1 Ip6OutTransmits+1
+# onwards: icmp 1 with hops 1
+    Ip6InHdrErrors+1 Ip6InReceives+1
+# onwards: icmp 128 with hops 1
+    back 2001:db8:1::1 to 2001:db8:1::2, hops 64, length 112, labelled, time exceeded/0, 0 about 104 bytes
+    Icmp6OutMsgs+1 Icmp6OutTimeExcds+1 Icmp6OutType3+1 Ip6InHdrErrors+1 Ip6InReceives+1 Ip6OutRequests+1 Ip6OutTransmits+1
+# onwards: icmp 137 with hops 1
+    back 2001:db8:1::1 to 2001:db8:1::2, hops 64, length 112, labelled, time exceeded/0, 0 about 104 bytes
+    Icmp6OutMsgs+1 Icmp6OutTimeExcds+1 Icmp6OutType3+1 Ip6InHdrErrors+1 Ip6InReceives+1 Ip6OutRequests+1 Ip6OutTransmits+1
+# onwards: long with hops 1
+    back 2001:db8:1::1 to 2001:db8:1::2, hops 64, length 1240, labelled, time exceeded/0, 0 about 1232 bytes
+    Icmp6OutMsgs+1 Icmp6OutTimeExcds+1 Icmp6OutType3+1 Ip6InHdrErrors+1 Ip6InReceives+1 Ip6OutRequests+1 Ip6OutTransmits+1
+# onwards: no router
+    Ip6InAddrErrors+1 Ip6InReceives+1
+# onwards: no router, no route
+    back 2001:db8:1::1 to 2001:db8:1::2, hops 64, length 60, labelled, unreachable/0, 0 about 52 bytes
+    Icmp6OutDestUnreachs+1 Icmp6OutMsgs+1 Icmp6OutType1+1 Ip6InNoRoutes+1 Ip6InReceives+1 Ip6OutRequests+1 Ip6OutTransmits+1
+# no router, echo to the routers
+    Ip6InMcastPkts+1 Ip6InReceives+1

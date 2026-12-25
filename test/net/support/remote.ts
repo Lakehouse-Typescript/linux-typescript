@@ -305,7 +305,11 @@ export class RealWorld {
   /** Set when a program starts, whose real namespace we have not seen yet. */
   starting: NetNamespace | null = null;
 
-  constructor() {
+  /** Most records come from a machine without IPv6. */
+  private readonly ipv6: boolean;
+
+  constructor(ipv6 = false) {
+    this.ipv6 = ipv6;
     // The first namespace of a system is special. What was recorded ran in a later one.
     new NetNamespace(this.nextInum++, this.kernel, this.kernel.initUserns);
     this.home = this.namespaceOf('net:[0]');
@@ -315,8 +319,7 @@ export class RealWorld {
   namespaceOf(name: string): NetNamespace {
     let ns = this.namespaces.get(name);
     if (!ns) this.namespaces.set(name, (ns = this.starting ?? new NetNamespace(this.nextInum++, this.kernel, this.kernel.initUserns)));
-    // The machine of the records has no IPv6.
-    ns.sysctl.default6.disable_ipv6 = 1;
+    if (!this.ipv6) ns.sysctl.default6.disable_ipv6 = 1;
     this.starting = null;
     return ns;
   }

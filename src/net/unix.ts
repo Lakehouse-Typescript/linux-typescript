@@ -19,6 +19,7 @@ import {
   AF_UNIX, AF_UNSPEC, MSG_ERRQUEUE, MSG_OOB, MSG_PEEK, MSG_TRUNC, MSG_WAITALL, SCM_CREDENTIALS, SCM_RIGHTS, SHUT_RD, SHUT_WR,
   SO_INQ, SO_PASSRIGHTS, SOCK_DGRAM, SOCK_STREAM, SOL_SOCKET,
 } from './constants.ts';
+import { passed } from './inbox.ts';
 import type { NetNamespace } from './namespace.ts';
 import { addressFamily } from './sockaddr.ts';
 import { Socket } from './socket.ts';
@@ -52,6 +53,8 @@ interface Parcel {
   sender: UnixSocket;
   charge: number;
   stamp: bigint;
+  /** Somebody has peeked at it. */
+  seen: boolean;
 }
 
 /** Buffer space of a stream piece. Big ones are kept in pages. */
@@ -402,7 +405,7 @@ export class UnixSocket extends Socket {
       cred = { ...credOf(task.identity, task.cred), uid: task.cred.uid, gid: task.cred.gid };
     }
     const stamp = to.timestamps || to.timestamping ? this.ns.kernel.realtime() : 0n;
-    return { data, used: 0, cred, files, sender: this, charge, stamp };
+    return { data, used: 0, cred, files, sender: this, charge, stamp, seen: false };
   }
   private post(to: UnixSocket, p: Parcel): void {
     this.sent += p.charge;
@@ -617,8 +620,11 @@ export class UnixSocket extends Socket {
   private receiveMessage(m: Message): number | null {
     if (this.pendingError) return -this.takeError();
     let index = 0;
-    let skip = m.flags & MSG_PEEK ? Math.max(this.peekOffset, 0) : 0;
-    while (skip > 0 && index < this.queue.length && skip >= this.queue[index]!.data.length) skip -= this.queue[index++]!.data.length;
+    let skip = 0;
+    if (m.flags & MSG_PEEK && this.peekOffset >= 0) {
+      skip = this.peekOffset;
+      while (index < this.queue.length && passed(this.queue[index]!, skip)) skip -= this.queue[index++]!.data.length;
+    }
     const p = this.queue[index];
     if (!p) {
       // The end of a connection is reported again and again.
@@ -634,6 +640,7 @@ export class UnixSocket extends Socket {
     addTimestamp(this, m, p.stamp);
     this.describe(p, m, peek);
     if (peek) {
+      p.seen = true;
       if (this.peekOffset >= 0) this.peekOffset += n;
     } else {
       this.take(p);

@@ -33,8 +33,10 @@ export class Packet {
    * this machine. It is filled in when somebody outside gets to see it.
    */
   unsummed = false;
-  /** Set for a TCP segment that stands for several of at most this payload size. */
+  /** Set for a TCP segment, or a run of UDP datagrams, that stands for several of at most this payload size. */
   segmentSize = 0;
+  /** Such a packet is a run of datagrams. */
+  run = false;
   mark = 0;
   priority = 0;
   /** Arrival, nanoseconds since 1970. 0 when nobody asked. */
@@ -98,6 +100,19 @@ export class Packet {
   /** Bytes from the current layer on. */
   get length(): number {
     return this.tail === null ? this.end - this.off : this.end - this.off + this.tail.length;
+  }
+
+  private get transportHeader(): number {
+    return this.run ? 8 : (this.buf[this.transport + 12]! >> 4) * 4;
+  }
+  /** How many packets it stands for. */
+  get pieces(): number {
+    if (this.segmentSize === 0) return 1;
+    return Math.max(1, Math.ceil((this.length - (this.transport - this.off) - this.transportHeader) / this.segmentSize));
+  }
+  /** Size of the biggest of them, from the network header on. */
+  get biggest(): number {
+    return this.segmentSize === 0 ? this.length + this.off - this.net : this.transport - this.net + this.transportHeader + this.segmentSize;
   }
 
   /** Make room for a header of n bytes in front. */
@@ -183,6 +198,7 @@ export class Packet {
     p.kind = this.kind;
     p.unsummed = this.unsummed;
     p.segmentSize = this.segmentSize;
+    p.run = this.run;
     p.mark = this.mark;
     p.priority = this.priority;
     p.stamp = this.stamp;

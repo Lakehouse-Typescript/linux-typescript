@@ -56,6 +56,7 @@ const PI_STRIPPED = 1;
 /** The header of virtio_net, which some programs want in front of each packet. */
 const VNET_HEADER = 10;
 const VNET_NEEDS_CSUM = 1;
+const VNET_GSO_UDP_L4 = 5;
 const VNET_GSO_ECN = 0x80;
 /** Longest packet a program can write. */
 const LONGEST = 65535 + ETH_HEADER + 64;
@@ -292,7 +293,9 @@ export class TunFile extends OpenFile {
     if (!(b[at]! & VNET_NEEDS_CSUM)) return;
     p.unsummed = true;
     const type = b[at + 1]! & ~VNET_GSO_ECN;
-    if (type !== 0) p.segmentSize = dv.getUint16(4, true);
+    if (type === 0) return;
+    p.segmentSize = dv.getUint16(4, true);
+    p.run = type === VNET_GSO_UDP_L4;
   }
 
   override poll(): number {

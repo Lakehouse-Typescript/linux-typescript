@@ -9,6 +9,13 @@ export interface Item<T> {
   what: T;
   data: Uint8Array;
   charge: number;
+  /** Somebody has peeked at it. */
+  seen: boolean;
+}
+
+/** Whether a program that is `offset` bytes further with peeking is done with a message. An empty one counts once. */
+export function passed(item: { data: Uint8Array; seen: boolean }, offset: number): boolean {
+  return offset >= item.data.length && (offset > 0 || item.seen) && (item.data.length > 0 || item.seen);
 }
 
 export class Inbox<T> {
@@ -20,7 +27,7 @@ export class Inbox<T> {
   /** Fill in the address and control data for a message that was read. */
   private readonly describe: (what: T, m: Message) => void;
   /** Called after a message left the queue. */
-  onTaken: ((item: Item<T>) => void) | null = null;
+  onTaken: ((item: Item<T>, lost: boolean) => void) | null = null;
   /** MSG_TRUNC does not tell how long the message was. */
   hidesLength = false;
   /** Reading returns 0 instead of waiting. */
@@ -51,11 +58,11 @@ export class Inbox<T> {
   }
   /** Same without a limit. */
   force(what: T, data: Uint8Array, charge: number): void {
-    this.items.push({ what, data, charge });
+    this.items.push({ what, data, charge, seen: false });
     this.charge += charge;
     this.socket.incoming.wake(POLLIN | POLLRDNORM);
   }
-  shift(): Item<T> {
+  shift(lost = false): Item<T> {
     const item = this.items[this.head]!;
     this.items[this.head++] = undefined as never;
     if (this.head > 64 && this.head * 2 > this.items.length) {
@@ -63,7 +70,7 @@ export class Inbox<T> {
       this.head = 0;
     }
     this.charge -= item.charge;
-    this.onTaken?.(item);
+    this.onTaken?.(item, lost);
     return item;
   }
   clear(): Item<T>[] {
@@ -81,7 +88,10 @@ export class Inbox<T> {
   private attempt(m: Message): number | null {
     const s = this.socket;
     if (s.pendingError !== 0) return -s.takeError();
-    if (this.length > 0) return this.take(m);
+    if (this.length > 0) {
+      const n = this.take(m);
+      if (n !== null) return n;
+    }
     // A read that does not want to wait hears nothing about the end.
     return this.ended && !m.nonBlocking ? 0 : null;
   }
@@ -97,27 +107,37 @@ export class Inbox<T> {
     }
   }
 
-  private take(m: Message): number {
-    const item = this.peek()!;
-    let { data } = item;
+  /** Null when a program that peeks step by step has seen everything. */
+  private take(m: Message): number | null {
     const peek = (m.flags & MSG_PEEK) !== 0;
     const s = this.socket;
-    if (peek && s.peekOffset > 0) data = data.subarray(Math.min(s.peekOffset, data.length));
+    let at = this.head;
+    let skip = 0;
+    if (peek && s.peekOffset >= 0) {
+      skip = s.peekOffset;
+      for (let i; (i = this.items[at]) !== undefined && passed(i, skip); at++) skip -= i.data.length;
+    }
+    const item = this.items[at];
+    if (item === undefined) return null;
+    const data = skip > 0 ? item.data.subarray(skip) : item.data;
     const room = m.data.left;
     let n = Math.min(room, data.length);
     try {
       if (n > 0) n = m.data.put(n === data.length ? data : data.subarray(0, n));
     } catch (e) {
       // A message whose reader has a bad address is lost, as on a real system.
-      if (!peek) this.shift();
+      if (!peek) this.shift(true);
       throw e;
     }
     if (n < data.length) m.result |= MSG_TRUNC;
     this.describe(item.what, m);
     if (!peek) {
-      if (s.peekOffset > 0) s.peekOffset = Math.max(0, s.peekOffset - item.data.length);
+      if (s.peekOffset > 0) s.peekOffset = Math.max(0, s.peekOffset - n);
       this.shift();
-    } else if (s.peekOffset >= 0) s.peekOffset += n;
+    } else {
+      item.seen = true;
+      if (s.peekOffset >= 0) s.peekOffset += n;
+    }
     return m.flags & MSG_TRUNC && !this.hidesLength ? data.length : n;
   }
 }

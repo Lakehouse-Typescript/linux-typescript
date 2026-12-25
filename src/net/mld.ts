@@ -6,7 +6,7 @@ import { IPPROTO_HOPOPTS, IPPROTO_ICMPV6 } from './constants.ts';
 import type { NetDevice } from './device.ts';
 import { RTN_MULTICAST } from './fib.ts';
 import { Groups } from './groups.ts';
-import type { GroupRecord } from './groups.ts';
+import type { GroupRecord, Router } from './groups.ts';
 import { count } from './mib.ts';
 import { Packet } from './packet.ts';
 import type { Path } from './routing.ts';
@@ -21,10 +21,13 @@ const V2_ROUTERS: Ip6 = `\xff\x02${'\0'.repeat(13)}\x16`;
 /** Hop-by-hop header with the router alert option, RFC 2711. */
 const ALERT = [IPPROTO_ICMPV6, 0, 5, 2, 0, 0, 1, 0];
 
+/** Long times are a small floating point number, RFC 3810 5.1.3 and 5.1.9. */
 const readTime = (code: number): number => (code < 32768 ? code : ((code & 0xfff) | 0x1000) << (((code >> 12) & 7) + 3));
+const readInterval = (code: number): number => (code < 128 ? code : ((code & 15) | 16) << (((code >> 4) & 7) + 3));
 
 export class Mld extends Groups {
   protected override readonly newest = 2;
+  protected override readonly patience = 10e9;
 
   protected override quiet(group: Ip): boolean {
     // Scopes 0 and 1 do not leave the machine.
@@ -101,17 +104,29 @@ export class Mld extends Groups {
     const b = p.buf;
     const at = p.transport;
     if (p.end - at < 24) return;
+    const src = p.src as Ip6;
     const group = readIp6(b, at + 8);
-    if (b[at] === MLD_REPORT) return this.overheard(dev, group);
+    if (b[at] === MLD_REPORT) {
+      if (isMulticast6(p.dst as Ip6) && (src === ANY6 || isLinkLocal6(src))) this.overheard(dev, group);
+      return;
+    }
+    // What a router of this link asks looks like this, RFC 3810 5.1.14 and 6.2.
+    if (!isLinkLocal6(src) || p.ttl !== 1 || p.alert !== 0) return;
     if (group !== ANY6 && !isMulticast6(group)) return;
     const sources: Ip[] = [];
     const version = p.end - at >= 28 ? 2 : 1;
+    const code = get16(b, at + 4);
+    const time = (version === 1 ? code : readTime(code)) * 1e6;
+    let router: Router | null = null;
     if (version === 2) {
       const n = get16(b, at + 26);
       if (p.end - at < 28 + n * 16) return;
       for (let i = 0; i < n; i++) sources.push(readIp6(b, at + 28 + i * 16));
+      // Saying things only once is not enough, unless the administrator thinks so.
+      const says = b[at + 24]! & 7;
+      const robustness = says === 0 ? this.routerOn(dev).robustness : Math.max(says, Math.min(this.robustness, 2));
+      router = { robustness, interval: readInterval(b[at + 25]!) * 1e9, patience: time };
     }
-    const time = get16(b, at + 4);
-    this.asked(dev, version, group === ANY6 ? null : group, (version === 1 ? time : readTime(time)) * 1e6, sources);
+    this.asked(dev, { version, group: group === ANY6 ? null : group, time, sources, router });
   }
 }

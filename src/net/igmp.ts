@@ -5,8 +5,8 @@ import { checksum, put16 } from './checksum.ts';
 import { IPPROTO_IGMP } from './constants.ts';
 import type { NetDevice } from './device.ts';
 import { RT_SCOPE_LINK, RTN_MULTICAST } from './fib.ts';
-import { Groups } from './groups.ts';
-import type { GroupRecord } from './groups.ts';
+import { Groups, QUERY_INTERVAL } from './groups.ts';
+import type { GroupRecord, Router } from './groups.ts';
 import { Packet } from './packet.ts';
 import type { Path } from './routing.ts';
 
@@ -26,6 +26,7 @@ const readTime = (code: number): number => (code < 128 ? code : ((code & 15) | 1
 
 export class Igmp extends Groups {
   protected override readonly newest = 3;
+  protected override readonly patience = 0;
 
   protected override quiet(group: Ip): boolean {
     return group === ALL_HOSTS || (!this.ns.sysctl.igmp_link_local_mcast_reports && (group as Ip4) >>> 8 === ALL_HOSTS >>> 8);
@@ -91,13 +92,17 @@ export class Igmp extends Groups {
     if (type !== QUERY || (group !== 0 && !isMulticast4(group))) return;
     const code = b[at + 1]!;
     const sources: Ip[] = [];
+    let router: Router | null = null;
     if (p.end - at >= 12) {
       const n = (b[at + 10]! << 8) | b[at + 11]!;
       if (p.end - at < 12 + n * 4) return;
       for (let i = 0; i < n; i++) sources.push(readIp4(b, at + 12 + i * 4));
+      const interval = readTime(b[at + 9]!) * 1e9;
+      router = { robustness: b[at + 8]! & 7 || this.robustness, interval: interval || QUERY_INTERVAL, patience: 0 };
     }
-    // The oldest version has no time in its queries. It means ten seconds.
+    // The oldest version has no time in its queries. It means ten seconds, also for the others while it is around.
     const version = p.end - at >= 12 ? 3 : code === 0 ? 1 : 2;
-    this.asked(dev, version, group || null, (version === 1 ? 100 : readTime(code)) * 1e8, sources);
+    const time = (version === 1 || this.version(dev) === 1 ? 100 : readTime(code)) * 1e8;
+    this.asked(dev, { version, group: group || null, time, sources, router });
   }
 }

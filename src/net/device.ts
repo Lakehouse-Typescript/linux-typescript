@@ -86,6 +86,9 @@ export interface Master extends NetDevice {
   portChanged(port: NetDevice): void;
 }
 
+/** What a run of datagrams may measure to be handed over in one piece. */
+const LONGEST_RUN = 65536 - ETH_HEADER;
+
 export abstract class NetDevice {
   ns: NetNamespace;
   index = 0;
@@ -287,16 +290,16 @@ export abstract class NetDevice {
       p = q;
     }
     if (this.ns.taps.active) this.ns.taps.sent(p, this);
-    if (!this.offloads) {
-      if (p.segmentSize > 0 && p.length - (this.framed ? ETH_HEADER : 0) > this.mtu) {
-        for (const s of splitSegments(p)) {
-          this.countSent(s);
-          this.transmit(s);
-        }
-        return;
+    const { offloads } = this;
+    const size = p.length - (this.framed ? ETH_HEADER : 0);
+    if (p.segmentSize > 0 && (p.run ? !offloads || size > LONGEST_RUN : !offloads && size > this.mtu)) {
+      for (const s of splitSegments(p)) {
+        this.countSent(s);
+        this.transmit(s);
       }
-      if (p.unsummed) finishAnySum(p);
+      return;
     }
+    if (!offloads && p.unsummed) finishAnySum(p);
     this.countSent(p);
     this.transmit(p);
   }

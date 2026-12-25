@@ -299,7 +299,6 @@ export function setSocketOption(task: TaskContext, s: Socket, name: number, valu
       break;
     case C.SO_PEEK_OFF:
       if (!canPeekLater(s)) fail(EOPNOTSUPP);
-      if (v < -1) fail(EINVAL);
       s.peekOffset = v;
       break;
     case C.SO_NOFCS:

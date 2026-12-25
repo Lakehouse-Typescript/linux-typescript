@@ -82,11 +82,13 @@ class Listener {
   }
   /** Give a packet from the router to the machine. */
   query(v4: boolean, body: Uint8Array, to: Ip): void {
-    const head = v4 ? 20 : 40;
+    // What routers ask about groups for IPv6 comes with a router alert.
+    const head = v4 ? 20 : 48;
     const w = new Uint8Array(14 + head + body.length);
     w.set([1, 0, 0x5e, 0, 0, 1, 2, 0, 0, 0, 0, 9, v4 ? 8 : 0x86, v4 ? 0 : 0xdd]);
     if (!v4) w.set([0x33, 0x33]);
-    w.set(v4 ? [0x45, 0, 0, w.length - 14, 0, 0, 0, 0, 1, 2] : [0x60, 0, 0, 0, 0, body.length, 58, 1], 14);
+    w.set(v4 ? [0x45, 0, 0, w.length - 14, 0, 0, 0, 0, 1, 2] : [0x60, 0, 0, 0, 0, 8 + body.length, 0, 1], 14);
+    if (!v4) w.set([58, 0, 5, 2, 0, 0, 1, 0], 14 + 40);
     writeIp(w, 14 + (v4 ? 12 : 8), parseIp(v4 ? '10.7.0.9' : 'fe80::9')!);
     writeIp(w, 14 + (v4 ? 16 : 24), to);
     if (v4) put16(w, 24, checksum(w, 14, 34));
@@ -111,6 +113,8 @@ class Listener {
     b[0] = 130;
     put16(b, 4, time);
     if (group) writeIp(b, 8, parseIp(group)!);
+    // Says everything twice, and asks every two minutes.
+    if (version === 2) b.set([2, 125], 24);
     this.query(false, b, parseIp(group ?? 'ff02::1')!);
   }
 

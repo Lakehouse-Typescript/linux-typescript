@@ -48,8 +48,8 @@ export function finishAnySum(p: Packet): void {
   p.unsummed = false;
 }
 
-/** Cut a segment (or a run of UDP datagrams) into packets of `segmentSize` payload bytes. */
-export function splitSegments(p: Packet): Packet[] {
+/** Cut a segment (or a run of UDP datagrams) into packets of `segmentSize` payload bytes. `sums`: with their checksums. */
+export function splitSegments(p: Packet, sums = true): Packet[] {
   const out: Packet[] = [];
   const protocol = transportProtocol(p);
   const tcp = protocol === IPPROTO_TCP;
@@ -68,6 +68,7 @@ export function splitSegments(p: Packet): Packet[] {
     buf.set(payload.subarray(at, at + n), HEADROOM + headerLength);
     const s = p.copyMeta(buf, HEADROOM);
     s.segmentSize = 0;
+    s.run = false;
     if (v4) {
       put16(buf, s.net + 2, buf.length - s.net);
       put16(buf, s.net + 4, (id + out.length) & 0xffff);
@@ -82,11 +83,8 @@ export function splitSegments(p: Packet): Packet[] {
       // FIN and PSH belong to the end, CWR to the beginning.
       if (!last) buf[s.transport + 13]! &= ~0x09;
       if (at > 0) buf[s.transport + 13]! &= ~0x80;
-      finishSum(s, protocol, 16);
-    } else {
-      put16(buf, s.transport + 4, 8 + n);
-      finishSum(s, protocol, 6);
-    }
+    } else put16(buf, s.transport + 4, 8 + n);
+    if (sums) finishSum(s, protocol, tcp ? 16 : 6);
     out.push(s);
   }
   return out;

@@ -70,7 +70,8 @@ export class Addresses {
   /** Those of addresses that get old. */
   private readonly ends = new WeakMap<Address, LazyTimer>();
   private readonly allHosts = new WeakSet<NetDevice>();
-  private readonly allRouters = new WeakSet<NetDevice>();
+  /** How many groups of routers a device is in. */
+  private readonly routing = new WeakMap<NetDevice, number>();
   /** Devices whose groups are not heard of at the moment. */
   readonly quiet = new WeakSet<NetDevice>();
 
@@ -451,7 +452,8 @@ export class Addresses {
     dev.inet6 = true;
     this.ns.announcer?.inet6Exists(dev, true);
     this.ns.ip6.joinAllNodes(dev);
-    if (dev.conf6.forwarding !== 0) this.routerGroups(dev, true);
+    // Whoever starts as a router only listens to those of its own link.
+    if (dev.conf6.forwarding !== 0) this.routerGroups(dev, true, 1);
   }
   /** All addresses go at once, and then the routes. */
   private close6(dev: NetDevice, down: boolean): void {
@@ -591,14 +593,15 @@ export class Addresses {
   }
 
   /** Routers listen to groups of their own. */
-  routerGroups(dev: NetDevice, on: boolean): void {
-    if (this.allRouters.has(dev) === on || (on && !(dev.flags & IFF_MULTICAST))) return;
-    if (on) {
-      this.allRouters.add(dev);
-      this.ns.ip6.joinRouters(dev);
+  routerGroups(dev: NetDevice, on: boolean, groups = 3): void {
+    const now = this.routing.get(dev);
+    if ((now !== undefined) === on || (on && !(dev.flags & IFF_MULTICAST))) return;
+    if (now === undefined) {
+      this.routing.set(dev, groups);
+      this.ns.ip6.joinRouters(dev, groups);
     } else {
-      this.allRouters.delete(dev);
-      this.ns.ip6.leaveRouters(dev);
+      this.routing.delete(dev);
+      this.ns.ip6.leaveRouters(dev, now);
     }
   }
 

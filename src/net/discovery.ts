@@ -4,7 +4,7 @@ import type { Ip6 } from './addr.ts';
 import { IPPROTO_ICMPV6 } from './constants.ts';
 import { IFA_F_DADFAILED, IFA_F_TENTATIVE } from './device.ts';
 import type { Address, NetDevice } from './device.ts';
-import { RTN_MULTICAST } from './fib.ts';
+import { RTN_MULTICAST, RTN_UNICAST } from './fib.ts';
 import { count } from './mib.ts';
 import type { NetNamespace } from './namespace.ts';
 import { NTF_ROUTER, NUD_REACHABLE, NUD_STALE } from './neighbour.ts';
@@ -119,7 +119,7 @@ export class Discovery {
     count(this.ns.mib.icmp6Out, type);
     // Goes straight to the link. A route lookup would only find what we know already.
     const path: Path = {
-      generation: 0, dst, src, dev, hop: dst, gateway: null, type: RTN_MULTICAST, route: null, mtu: dev.mtu, localDev: null,
+      generation: 0, dst, src, dev, hop: dst, gateway: null, type: isMulticast6(dst) ? RTN_MULTICAST : RTN_UNICAST, route: null, mtu: dev.mtu, localDev: null,
       mac: isMulticast6(dst) ? null : mac,
     };
     this.ns.ip6.send(p, path, { protocol: IPPROTO_ICMPV6, ttl: 255, tos: dev.conf6.ndisc_tclass, dontFragment: false, noLoop: true });

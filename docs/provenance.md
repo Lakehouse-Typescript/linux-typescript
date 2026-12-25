@@ -11,7 +11,7 @@ This table names the document behind each part.
 | Common file layer, credentials | man-pages: open(2), path_resolution(7), inode(7), xattr(7), credentials(7), capabilities(7), user_namespaces(7) |
 | Sockets, addresses, socket options | man-pages: socket(2), socket(7), ip(7), ipv6(7), send(2), recv(2), cmsg(3), numbers from musl headers, edge cases from programs run on a real system |
 | IPv4, ARP, ICMP, IGMP, fragments | RFC 791, 792, 815, 826, 1122, 1191, 1812, 2113, 2236, 3168, 3376, 3678, 5227, 6864, icmp(7), arp(7), answers and counters of a real system for about 300 packets, among them bad ones and all IP options |
-| IPv6, neighbour discovery, ICMPv6, MLD | RFC 8200, 2292, 2710, 2711, 3542, 3590, 3678, 3810, 4291, 4443, 4861, 4862, 4942, 6724, 7217, 7527, 8201; edge cases, netlink messages and settings from programs run on Linux 7.0 for riscv64 in QEMU |
+| IPv6, neighbour discovery, ICMPv6, MLD | RFC 8200, 2292, 2710, 2711, 3542, 3590, 3678, 3810, 4291, 4443, 4861, 4862, 4942, 5722, 6724, 6946, 7112, 7217, 7527, 8201; edge cases, netlink messages, settings, and the answers and counters for about 700 packets from programs run on Linux 7.0 for riscv64 in QEMU |
 | Routers: solicitations, advertisements, redirects, automatic and temporary addresses | RFC 4191, 4861, 4862, 5453, 6980, 7217, 7559, 8781, 8981, `Documentation/networking/ip-sysctl.rst`; times, order of messages and the choice between routers from programs run on Linux 7.0 for riscv64 in QEMU |
 | UDP, raw and ping sockets | RFC 768, 3828, 6935, udp(7), udplite(7), raw(7), icmp(7) |
 | TCP | RFC 9293, 5681, 6298, 6582, 7323, 2018, 2883, 6675, 6937, 8985, 9438, 5961, 6528, 3522, 3168, tcp(7), segments that a real system answers with and how long it waits |

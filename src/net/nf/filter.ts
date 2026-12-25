@@ -234,7 +234,7 @@ export class PacketFilter implements Netfilter {
       if (whole) whole.proto = p.proto;
       return whole;
     }
-    return p.transport > p.net + 40 ? this.ns.ip6.checkExtensions(p, dev) : p;
+    return this.ns.ip6.gather(p, dev);
   }
   private track(e: Eval): Packet | null {
     this.conntrack.track(e.p, e.family, e.hook);

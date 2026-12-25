@@ -1,9 +1,10 @@
 /** All TCP connections, listeners and ports of a namespace. */
 import { EADDRINUSE, EADDRNOTAVAIL, EMSGSIZE, fail } from '../../kernel/errno.ts';
-import { isAny } from '../addr.ts';
+import { ANY6, isAny, isMapped } from '../addr.ts';
 import type { Ip } from '../addr.ts';
 import { get16, get32, put16, put32 } from '../checksum.ts';
 import * as C from '../constants.ts';
+import { RTN_BROADCAST, RTN_LOCAL, RTN_MULTICAST } from '../fib.ts';
 import type { FilterContext } from '../bpf.ts';
 import type { NetDevice } from '../device.ts';
 import { contextOf, Team } from '../filter.ts';
@@ -244,12 +245,14 @@ export class TcpTable {
     if (p.end - p.off < 20) p.flatten();
     const h = this.header;
     if (p.length < 20) {
-      mib.tcp.InErrs++;
+      mib.tcp.InSegs++;
       return;
     }
     if (p.tail !== null && p.end - p.off < (p.buf[p.off + 12]! >> 4) * 4) p.flatten();
     if (!h.read(p.buf, p.off, p.end)) {
-      mib.tcp.InErrs++;
+      mib.tcp.InSegs++;
+      // Too small to be one, and not only cut.
+      if (h.size < 20) mib.tcp.InErrs++;
       return;
     }
     const size = p.length - h.size;
@@ -270,7 +273,10 @@ export class TcpTable {
       c = null;
     }
     const s = c?.sock ?? (p.steered as TcpSocket | null) ?? this.listenerFor(p, h, dev);
-    if (shared && (s === null || (h.flags & (SYN | ACK)) === SYN)) return;
+    if (shared && (s === null || (h.flags & (SYN | ACK | RST | FIN)) === SYN)) {
+      if (s !== null) mib.tcpExt.ListenDrops++;
+      return;
+    }
     if (s === null) {
       if (!(h.flags & RST)) this.resetFor(p, h);
       return;
@@ -317,15 +323,32 @@ export class TcpTable {
     p.off = p.net;
   }
 
+  /** Mapped addresses only mean something within this machine, and nobody is the unspecified one. */
+  unanswerable(p: Packet): boolean {
+    if (typeof p.src === 'number' || (p.src !== ANY6 && !isMapped(p.src))) return false;
+    this.ns.mib.ip6.OutNoRoutes++;
+    return true;
+  }
+
   /** Nobody expects this segment. Tell its sender, RFC 9293 3.10.7.1. `by` is the socket that found out. */
   resetFor(p: Packet, h: Header, always = false, by: { sock: TcpSocket; conn: Conn | null } | null = null): void {
     const { ns } = this;
     if (h.flags & RST || !(always || by !== null || ns.routes.isLocal(p.dst) || this.listeners.has(0))) return;
+    if (this.unanswerable(p)) return;
     const options = answerOptions(p);
     if (options === undefined) return;
     const oif = typeof p.src === 'string' && p.src.startsWith('\xfe') ? p.dev!.index : 0;
     const path = pathWith(ns.routes, query(p.src, { src: p.dst, protocol: C.IPPROTO_TCP, sport: h.dport, dport: h.sport, oif }), options);
-    if (typeof path === 'number') return;
+    const from = typeof p.dst === 'number' ? ns.routes.addressType(p.dst) : RTN_LOCAL;
+    if (typeof path === 'number' || from === RTN_MULTICAST || from === RTN_BROADCAST) {
+      if (typeof p.src === 'string') ns.mib.ip6.OutNoRoutes++;
+      else {
+        // Counted, but it never leaves.
+        ns.mib.tcp.OutSegs++;
+        ns.mib.tcp.OutRsts++;
+      }
+      return;
+    }
     const r = Packet.make(20);
     const b = r.buf;
     const at = r.off;
@@ -354,9 +377,13 @@ export class TcpTable {
     }
     ns.mib.tcp.OutRsts++;
     ns.mib.tcp.OutSegs++;
-    const o = { protocol: C.IPPROTO_TCP, ttl: ns.routes.hopLimit(path), tos: 0, dontFragment: true };
+    const o = { protocol: C.IPPROTO_TCP, ttl: ns.routes.hopLimit(path), tos: p.tos & ~3, dontFragment: true };
     // Without a listener nobody else could have a say about the label.
-    if (v6) ns.ip6.send(r, path, { ...o, flow: ns.sysctl.flowlabel_reflect & REFLECT_RESET && by === null ? get32(p.buf, p.net) & LABEL : 0 });
+    if (v6) {
+      let flow = ns.sysctl.flowlabel_reflect & REFLECT_RESET && by === null ? get32(p.buf, p.net) & LABEL : 0;
+      if (flow === 0 && ns.labels.wantsAutomatic(null)) flow = ns.labels.automatic(p.dst, p.src, C.IPPROTO_TCP, h.dport, h.sport);
+      ns.ip6.send(r, path, { ...o, flow });
+    }
     else ns.ip4.send(r, path, { ...o, id: 0, options });
   }
 

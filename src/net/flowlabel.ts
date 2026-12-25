@@ -87,10 +87,10 @@ export class FlowLabels {
     return (v & LABEL) | (this.ns.sysctl.flowlabel_state_ranges ? STATELESS : 0);
   }
   /** Whether packets without a label get one, see "auto_flowlabels" in ip-sysctl. */
-  wantsAutomatic(s: InetSocket, forced = true): boolean {
+  wantsAutomatic(s: InetSocket | null, forced = true): boolean {
     const { auto_flowlabels: mode } = this.ns.sysctl;
     if (forced && (mode === 0 || mode === 3)) return mode === 3;
-    return s.autoFlowLabel ?? (mode === 1 || mode === 3);
+    return s?.autoFlowLabel ?? (mode === 1 || mode === 3);
   }
 
   /** The lease of a label that a program wants to send with. Null when labels are free for everyone. */
