@@ -4,6 +4,7 @@ import { ECONNREFUSED, EINVAL, EPROTONOSUPPORT, ESOCKTNOSUPPORT, fail } from '..
 import { SOCK_DGRAM, SOCK_RAW } from '../constants.ts';
 import type { Socket } from '../socket.ts';
 import { refuse } from './attributes.ts';
+import { connectorProtocol, NETLINK_CONNECTOR } from './connector.ts';
 import { diagProtocol } from './diag.ts';
 import { genericProtocol } from './generic.ts';
 import { netfilterProtocol } from './netfilter.ts';
@@ -30,7 +31,7 @@ const ueventProtocol: Protocol = { groups: 32, open: true, chat: false, request:
 
 export const protocols = new Map<number, Protocol>([
   [NETLINK_ROUTE, routeProtocol], [NETLINK_USERSOCK, userProtocol], [NETLINK_SOCK_DIAG, diagProtocol], [NETLINK_XFRM, silent(32)],
-  [NETLINK_AUDIT, auditProtocol], [NETLINK_NETFILTER, netfilterProtocol], [NETLINK_KOBJECT_UEVENT, ueventProtocol], [NETLINK_GENERIC, genericProtocol],
+  [NETLINK_AUDIT, auditProtocol], [NETLINK_CONNECTOR, connectorProtocol], [NETLINK_NETFILTER, netfilterProtocol], [NETLINK_KOBJECT_UEVENT, ueventProtocol], [NETLINK_GENERIC, genericProtocol],
 ]);
 
 export function openNetlink(task: TaskContext, type: number, protocol: number): Socket {

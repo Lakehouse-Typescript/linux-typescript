@@ -13,7 +13,8 @@ import { Scheduler } from '../../kernel/scheduler.ts';
 import { SIG_DFL, SIG_IGN, sigBit } from '../../kernel/signals.ts';
 import type { SigSet } from '../../kernel/signals.ts';
 import { policyOf } from '../../kernel/mempolicy.ts';
-import type { Process, Task } from '../../kernel/task.ts';
+import type { IoCounts, Process, Task } from '../../kernel/task.ts';
+import { timesRun } from '../../kernel/taskstats.ts';
 import { ProcessTimers } from '../../kernel/timers.ts';
 import type { Maybe } from '../../kernel/wait.ts';
 import { toBytes } from '../../lib/bytes.ts';
@@ -761,8 +762,8 @@ function schedText(who: Subject): string {
   return title + rows.map(([n, v]) => `${n.padEnd(45)}:${String(v).padStart(21)}\n`).join('');
 }
 
-const io = (p: Process): string =>
-  `rchar: ${p.io.readChars}\nwchar: ${p.io.writeChars}\nsyscr: ${p.io.readCalls}\nsyscw: ${p.io.writeCalls}\nread_bytes: ${p.io.readBytes}\nwrite_bytes: ${p.io.writeBytes}\ncancelled_write_bytes: ${p.io.cancelledWriteBytes}\n`;
+const io = (n: IoCounts): string =>
+  `rchar: ${n.readChars}\nwchar: ${n.writeChars}\nsyscr: ${n.readCalls}\nsyscw: ${n.writeCalls}\nread_bytes: ${n.readBytes}\nwrite_bytes: ${n.writeBytes}\ncancelled_write_bytes: ${n.cancelledWriteBytes}\n`;
 
 // ---------------------------------------------------------------------------
 // The directory
@@ -863,7 +864,7 @@ const PER_THREAD: Record<string, Maker> = {
     read: (t) => showMap(who.task.cred.userns, 'gid', t.cred.userns),
     write: (t, v) => writeMap(who.task.cred.userns, 'gid', t.cred, beforeZero(v)),
   })),
-  io: secret(0o400, EACCES, (who) => io(who.process)),
+  io: secret(0o400, EACCES, (who) => io(who.single ? who.task.io : who.process.io())),
   limits: text(0o644, (who) => ({ read: () => limits(who.process) })),
   loginuid: note(0o644, 'loginuid', '4294967295', (v) => String(parseNumber(v, { max: 0xffffffff, decimal: true, bare: true }))),
   maps: text(0o444, (who) => ({
@@ -901,7 +902,7 @@ const PER_THREAD: Record<string, Maker> = {
   projid_map: text(0o644, (who) => ({ read: () => (who.task.cred.userns.parent ? '' : '         0          0 4294967295\n'), write: () => fail(EPERM) })),
   root: (who) => place(who, (t) => t.fs.root),
   sched: text(0o644, (who) => ({ read: () => schedText(who), write: () => undefined })),
-  schedstat: show(0o444, (who) => `${Math.round(who.task.usage.utime + who.task.usage.stime)} 0 ${who.task.usage.voluntary + who.task.usage.involuntary}\n`),
+  schedstat: show(0o444, (who) => `${Math.round(who.task.usage.utime + who.task.usage.stime)} ${Math.round(who.task.usage.waited)} ${timesRun(who.task)}\n`),
   sessionid: show(0o444, () => '4294967295'),
   setgroups: text(0o644, (who) => ({
     read: () => (who.task.cred.userns.setgroupsAllowed ? 'allow\n' : 'deny\n'),

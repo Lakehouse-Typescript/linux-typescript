@@ -35,6 +35,7 @@ import { noUsage } from '../task.ts';
 import type { Process, Task, Usage } from '../task.ts';
 import { reportChanges } from '../userfaultfd.ts';
 import type { Blocking, Maybe } from '../wait.ts';
+import { setUserDispatch } from '../user-dispatch.ts';
 import { AT_EMPTY_PATH, AT_SYMLINK_NOFOLLOW, baseOf, checkFlags, pathArg, readGrowing, readVecs, timevalBytes } from './common.ts';
 import type { Table } from './common.ts';
 
@@ -356,6 +357,7 @@ function setsid(t: Task): number {
   const p = t.process;
   if (p.pid.group.size > 0 || p.pid.session.size > 0) fail(EPERM);
   t.kernel.processes.setGroup(p, p.pid, p.pid);
+  t.kernel.processes.onEvent?.('sid', t, []);
   p.terminal = null;
   return p.pid.in(t.pidRef.ns);
 }
@@ -559,6 +561,8 @@ function prctl(t: Task, option: number, a: number, b: number, c: number, d: numb
       if (!t.capable(CAP_SYS_RESOURCE)) fail(EPERM);
       zero(a, b, c, d);
       return t.ioFlusher ? 1 : 0;
+    case 59: // SET_SYSCALL_USER_DISPATCH
+      return setUserDispatch(t, a, b, c, d);
     case 65: { // MDWE
       zero(b, c, d);
       if (a & ~3 || a === 2) fail(EINVAL);

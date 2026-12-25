@@ -1,5 +1,6 @@
 /** Watching and changing other threads, see ptrace(2). */
 import { StructReader, StructWriter } from '../lib/struct.ts';
+import { setUserDispatch } from './user-dispatch.ts';
 import { CAP_SYS_PTRACE } from './cred.ts';
 import { EINVAL, EIO, EPERM, ESRCH, fail } from './errno.ts';
 import {
@@ -34,6 +35,8 @@ const PEEKSIGINFO = 0x4209;
 const GETSIGMASK = 0x420a;
 const SETSIGMASK = 0x420b;
 const GET_SYSCALL_INFO = 0x420e;
+const SET_USER_DISPATCH = 0x4210;
+const GET_USER_DISPATCH = 0x4211;
 
 export const EVENT_FORK = 1;
 export const EVENT_VFORK = 2;
@@ -253,10 +256,12 @@ export class Tracing {
       if (request === SEIZE) {
         if (addr !== 0 || data & ~O_ALL) fail(EIO);
         Tracing.attach(target, t, true).options = data;
+        t.kernel.processes.onEvent?.('ptrace', target, [t.tid, t.pid]);
         if (target.process.stopped) target.process.continueQueue.wakeAll();
         return 0;
       }
       Tracing.attach(target, t, false);
+      t.kernel.processes.onEvent?.('ptrace', target, [t.tid, t.pid]);
       t.kernel.signals.sendToTask(target, { signo: SIGSTOP, code: SI_KERNEL }, true);
       return 0;
     }
@@ -304,6 +309,7 @@ export class Tracing {
         tr.inject = data;
         tr.wantsSyscalls = tr.singleStep = false;
         tr.detach(target);
+        t.kernel.processes.onEvent?.('ptrace', target, [0, 0]);
         return 0;
       }
       case LISTEN:
@@ -368,6 +374,18 @@ export class Tracing {
         if (addr !== 8) fail(EINVAL);
         target.setBlocked(mem.readBig(data));
         return 0;
+      case GET_USER_DISPATCH: {
+        if (addr !== 32) fail(EINVAL);
+        const d = target.userDispatch;
+        mem.write(data, new StructWriter(32).u64(d?.mode ?? 0).u64(d?.selector ?? 0).u64(d?.offset ?? 0).u64(d?.length ?? 0).bytes);
+        return 0;
+      }
+      case SET_USER_DISPATCH: {
+        if (addr !== 32) fail(EINVAL);
+        const r = new StructReader(mem.read(data, 32));
+        const [mode, selector, offset, length] = [r.u64(), r.u64(), r.u64(), r.u64()];
+        return setUserDispatch(target, mode, offset, length, selector);
+      }
       case GET_SYSCALL_INFO: {
         const w = new StructWriter(88);
         const op = tr.where === 'entry' ? 1 : tr.where === 'exit' ? 2 : tr.where === 'seccomp' ? 3 : 0;

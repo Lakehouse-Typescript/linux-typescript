@@ -38,7 +38,7 @@ const RWF_NOAPPEND = 32;
 const RWF_ALL = RWF_HIPRI | RWF_DSYNC | RWF_SYNC | RWF_NOWAIT | RWF_APPEND | RWF_NOAPPEND;
 
 function account(t: Task, n: number, write: boolean): void {
-  const { io } = t.process;
+  const { io } = t;
   if (write) {
     io.writeCalls++;
     if (n > 0) io.writeChars += n;

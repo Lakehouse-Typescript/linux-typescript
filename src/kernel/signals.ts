@@ -119,6 +119,7 @@ export const TRAP_TRACE = 2;
 export const ILL_ILLOPC = 1;
 export const BUS_ADRALN = 1;
 export const SYS_SECCOMP = 1;
+export const SYS_USER_DISPATCH = 2;
 
 /** What a handler with SA_SIGINFO learns. Only the fields that belong to the code are used. */
 export interface SigInfo {

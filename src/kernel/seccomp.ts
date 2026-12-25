@@ -247,7 +247,8 @@ export class SeccompState {
     }
   }
 
-  private static *kill(t: Task, signo: number, whole: boolean): Blocking<void> {
+  /** End the process, or only the thread. No handler can catch this. */
+  static *kill(t: Task, signo: number, whole: boolean): Blocking<void> {
     if (whole || t.process.tasks.size === 1) {
       const dumped = signo === SIGSYS && (yield* t.kernel.processes.dumpCore(t, { signo, code: SYS_SECCOMP }));
       t.kernel.processes.exitGroup(t, signo | (dumped ? 0x80 : 0));

@@ -101,7 +101,7 @@ export class Accounting {
   /** A thread is on its way out, for some a process with it. */
   ended(t: Task, killed: boolean, last: boolean): void {
     const p = t.process;
-    p.accountFlags |= (p.execed ? 0 : AFORK) | (t.usedPrivilege ? ASU : 0) | (p.coreDumping ? ACORE : 0) | (killed ? AXSIG : 0);
+    p.accountFlags |= (p.execed ? 0 : AFORK) | (t.usedPrivilege ? ASU : 0) | (p.exitStatus & 0x80 ? ACORE : 0) | (killed ? AXSIG : 0);
     if (!last || this.books.size === 0) return;
     const space = t.space!;
     this.totals.set(p, {

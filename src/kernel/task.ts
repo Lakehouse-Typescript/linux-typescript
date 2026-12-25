@@ -24,6 +24,7 @@ import type { Tracing } from './ptrace.ts';
 import type { TaskKeys } from './keys.ts';
 import type { UndoList } from './ipc/sem.ts';
 import type { SeccompState } from './seccomp.ts';
+import type { UserDispatch } from './user-dispatch.ts';
 import type { Terminal } from '../tty/terminal.ts';
 import type { Cgroup } from './cgroup.ts';
 import type { ProcessTimers } from './timers.ts';
@@ -87,6 +88,14 @@ export interface Usage {
   writeBlocks: number;
   /** KiB */
   maxRss: number;
+  /** Nanoseconds in the queue for the CPU. */
+  waited: number;
+}
+/** Bytes and calls, for /proc/PID/io. */
+export const noIo = () => ({ readChars: 0, writeChars: 0, readCalls: 0, writeCalls: 0, readBytes: 0, writeBytes: 0, cancelledWriteBytes: 0 });
+export type IoCounts = ReturnType<typeof noIo>;
+export function addIo(to: IoCounts, from: IoCounts): void {
+  for (const k of Object.keys(to) as (keyof IoCounts)[]) to[k] += from[k];
 }
 export const noUsage = (): Usage => ({
   utime: 0,
@@ -98,9 +107,11 @@ export const noUsage = (): Usage => ({
   readBlocks: 0,
   writeBlocks: 0,
   maxRss: 0,
+  waited: 0,
 });
 export function addUsage(to: Usage, from: Usage): void {
   to.utime += from.utime;
+  to.waited += from.waited;
   to.stime += from.stime;
   to.minorFaults += from.minorFaults;
   to.majorFaults += from.majorFaults;
@@ -173,6 +184,12 @@ export class Process {
 
   /** Of threads that are gone. */
   readonly pastUsage = noUsage();
+  /** Of the same, and of children that were waited for. */
+  readonly pastIo = noIo();
+  /** Of threads that are gone: how long they lived, and how often they ran. */
+  readonly past = { lived: 0, runs: 0 };
+  /** It had more than one thread. */
+  threaded = false;
   /** Of children that were waited for. */
   readonly childUsage = noUsage();
   /** prctl(PR_SET_CHILD_SUBREAPER) */
@@ -185,8 +202,6 @@ export class Process {
   oomScoreAdjMin = 0;
   /** autogroup and similar knobs of /proc/PID that only store a value */
   readonly notes = new Map<string, string>();
-  /** Bytes, for /proc/PID/io. */
-  readonly io = { readChars: 0, writeChars: 0, readCalls: 0, writeCalls: 0, readBytes: 0, writeBytes: 0, cancelledWriteBytes: 0 };
   coreDumping = false;
   /** Set while a thread writes the core dump. The others stand still. */
   dump: { by: Task; queue: WaitQueue } | null = null;
@@ -211,6 +226,11 @@ export class Process {
     const u = { ...this.pastUsage };
     for (const t of this.tasks) addUsage(u, t.usage);
     return u;
+  }
+  io(): IoCounts {
+    const sum = { ...this.pastIo };
+    for (const t of this.tasks) addIo(sum, t.io);
+    return sum;
   }
   get cpuTime(): number {
     const u = this.usage();
@@ -238,7 +258,8 @@ export interface AltStack {
   flags: number;
 }
 
-const MAX_NAME = 15;
+/** TASK_COMM_LEN without the NUL. */
+export const MAX_NAME = 15;
 
 /** A thread. */
 export class Task implements TaskContext, HeapItem, Waiter {
@@ -300,6 +321,9 @@ export class Task implements TaskContext, HeapItem, Waiter {
   /** What prctl(PR_SET_TIMERSLACK, 0) goes back to: the value of the creating thread. */
   defaultSlack = 50000;
   readonly usage = noUsage();
+  readonly io = noIo();
+  /** Since when it is in the queue for the CPU. */
+  readySince = 0;
   readonly startTime: number;
   ioPriority = 0;
 
@@ -341,6 +365,8 @@ export class Task implements TaskContext, HeapItem, Waiter {
   personality = 0;
   dumpable = 1;
   tracing: Tracing | null = null;
+  /** Not for children, nor for other threads. */
+  userDispatch: UserDispatch | null = null;
   seccomp: SeccompState | null = null;
   /** What semop(2) with SEM_UNDO takes back when the thread ends. */
   semUndo: UndoList | null = null;
@@ -392,6 +418,7 @@ export class Task implements TaskContext, HeapItem, Waiter {
   }
   setName(name: string): void {
     this.comm = name.slice(0, MAX_NAME);
+    this.kernel.processes.onEvent?.('comm', this, [], this.comm);
   }
 
   // ---- registers

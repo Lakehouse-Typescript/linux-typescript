@@ -1,33 +1,12 @@
 /** NETLINK_GENERIC: message families that are found by name, see Documentation/userspace-api/netlink/intro-specs.rst. */
-import type { TaskContext } from '../../kernel/context.ts';
 import { CAP_NET_ADMIN } from '../../kernel/cred.ts';
 import { EINVAL, ENOENT, EOPNOTSUPP, EPERM } from '../../kernel/errno.ts';
 import { Attributes, refuse, Writer } from './attributes.ts';
 import { NLM_F_DUMP } from './socket.ts';
-import type { Answer, Protocol, Reply, Request } from './socket.ts';
-
-/** What a command can do, GENL_* flags. */
-const ADMIN = 0x01;
-const DO = 0x02;
-const DUMP = 0x04;
-const HAS_POLICY = 0x08;
-
-export interface GenericRequest extends Request {
-  command: number;
-  version: number;
-  attributes: Attributes;
-  dumping: boolean;
-}
-interface Family {
-  id: number;
-  name: string;
-  version: number;
-  attributes: number;
-  commands: Record<number, number>;
-  /** Name to number, the numbers are shared by all families. */
-  groups: Record<string, number>;
-  request(r: GenericRequest): Answer;
-}
+import type { Protocol, Reply } from './socket.ts';
+import { ADMIN, DO, DUMP, HAS_POLICY } from './family.ts';
+import type { Family } from './family.ts';
+import { taskstats } from './taskstats.ts';
 
 const CTRL_CMD_NEWFAMILY = 1;
 const CTRL_CMD_GETFAMILY = 3;
@@ -61,7 +40,7 @@ const tcpMetrics: Family = {
   },
 };
 
-const families: Family[] = [controller, tcpMetrics];
+const families: Family[] = [controller, tcpMetrics, taskstats];
 
 function describe(f: Family): Reply {
   const w = new Writer();
@@ -74,14 +53,13 @@ function describe(f: Family): Reply {
   return { type: controller.id, body: w.finish() };
 }
 
-function mayDo(task: TaskContext, r: Request): boolean {
-  return task.capable(CAP_NET_ADMIN, r.sock.ns.owner);
-}
-
 export const genericProtocol: Protocol = {
   groups: 32,
   open: true,
   chat: true,
+  closed(sock) {
+    for (const f of families) f.closed?.(sock);
+  },
   request(r) {
     const family = families.find((f) => f.id === r.type) ?? refuse(ENOENT);
     if (r.body.length < 4) refuse(EINVAL);
@@ -89,7 +67,7 @@ export const genericProtocol: Protocol = {
     const abilities = family.commands[command] ?? refuse(EOPNOTSUPP);
     const dumping = (r.flags & NLM_F_DUMP) === NLM_F_DUMP;
     if (!(abilities & (dumping ? DUMP : DO))) refuse(EOPNOTSUPP);
-    if (abilities & ADMIN && !mayDo(r.task, r)) refuse(EPERM);
+    if (abilities & ADMIN && !r.task.capable(CAP_NET_ADMIN)) refuse(EPERM);
     return family.request({ ...r, command, version: r.body[1]!, attributes: new Attributes(r.body.subarray(4), 20), dumping });
   },
 };

@@ -17,6 +17,7 @@ import type { Devices } from '../fs/devices.ts';
 import type { FileOps } from '../fs/ops.ts';
 import type { FileSystems } from '../fs/registry.ts';
 import { getU64 } from '../lib/struct.ts';
+import { redirect } from './user-dispatch.ts';
 import { BUS_ADRERR, FAULT_LATER, FAULT_OOM, FAULT_WATCHED, SIGBUS as FAULT_BUS } from '../mm/address-space.ts';
 import type { AddressSpace, Machine } from '../mm/address-space.ts';
 import { PhysMem } from '../mm/phys.ts';
@@ -183,7 +184,7 @@ export class Kernel implements KernelServices, Machine, CpuHost {
       if (this.cpu.codeFrames[frame] !== 0) this.cpu.dropCode(frame);
     };
     this.phys.onDirty = (pages) => {
-      const io = this.scheduler.current?.process.io;
+      const io = this.scheduler.current?.io;
       if (!io) return;
       if (pages > 0) io.writeBytes += pages * PAGE_SIZE;
       else io.cancelledWriteBytes -= pages * PAGE_SIZE;
@@ -365,7 +366,10 @@ export class Kernel implements KernelServices, Machine, CpuHost {
   private runThread(t: Task): void {
     const { scheduler } = this;
     scheduler.start(t);
-    scheduler.switches++;
+    if (this.interrupted !== t) {
+      if (this.interrupted) this.interrupted.usage.involuntary++;
+      scheduler.switches++;
+    }
     if (t.space !== this.activeSpace && t.space) {
       this.activeSpace = t.space;
       this.cpu.setPageTable(t.space.root);
@@ -375,14 +379,16 @@ export class Kernel implements KernelServices, Machine, CpuHost {
     try {
       this.advance(t);
     } finally {
-      if (t.state === 'runnable') t.usage.involuntary++;
-      else t.usage.voluntary++;
+      this.interrupted = t.state === 'runnable' ? t : null;
+      if (!this.interrupted) t.usage.voluntary++;
       t.leaveCpu();
       this.phys.payer = 0;
       scheduler.stop(t);
     }
   }
 
+  /** The last thread, if it could go on. That another one takes its place counts as an involuntary switch. */
+  private interrupted: Task | null = null;
   /** When the current stretch of user or kernel time began. */
   private mark = 0;
   /** CPU time of a thread that is not in its usage yet. */
@@ -393,6 +399,7 @@ export class Kernel implements KernelServices, Machine, CpuHost {
   /** Run the thread until it sleeps, ends or has to make room. */
   private advance(t: Task): void {
     this.mark = this.now();
+    t.usage.waited += this.mark - t.readySince;
     const chargeSystem = (): void => {
       const now = this.now();
       const spent = now - this.mark;
@@ -505,6 +512,7 @@ export class Kernel implements KernelServices, Machine, CpuHost {
     const nr = t.x(17) | 0;
     t.syscallArg0 = t.xBig(10);
     // No such call. The number also stands for "not in a call" below.
+    if (t.userDispatch !== null && redirect(t, nr)) return;
     if (nr === -1) return t.setX(10, -ENOSYS);
     t.syscallNr = nr;
     if (t.seccomp !== null || t.tracing?.wantsSyscalls === true) {

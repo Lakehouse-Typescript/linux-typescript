@@ -117,6 +117,7 @@ export class Scheduler {
   enqueue(t: Task, front: boolean): void {
     if (t.queued) return;
     t.queued = true;
+    const now = (t.readySince = t.kernel.now());
     const { role } = t;
     if (role.policy === SCHED_DEADLINE) {
       this.renew(role);
@@ -128,7 +129,6 @@ export class Scheduler {
       this.realtimeCount++;
     } else {
       this.fair.push(t);
-      const now = t.kernel.now();
       if (now >= this.periodEnd) this.newPeriod(t, now);
     }
   }

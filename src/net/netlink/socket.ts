@@ -94,6 +94,8 @@ export interface Protocol {
   readonly chat: boolean;
   /** The kernel does not listen, so that sending to it fails. */
   readonly deaf?: boolean;
+  /** The kernel only listens in the first network namespace. */
+  readonly onlyFirst?: boolean;
   /** One datagram of a program. */
   request(r: Request): Answer;
   /** Sees whole datagrams first, for protocols with batches. Returns false for one that is nothing special. */
@@ -235,7 +237,7 @@ export class NetlinkSocket extends Socket {
     const group = to.groups === 0 ? 0 : 32 - Math.clz32(to.groups & -to.groups);
     if (group !== 0) this.hub.publish(this.protocol, group, data, this.port, (s) => s === this || (to.port !== 0 && s.port === to.port));
     if (to.port === 0) {
-      if (this.kind.deaf) return -ECONNREFUSED;
+      if (this.kind.deaf || (this.kind.onlyFirst && this.ns !== this.ns.stack.first)) return -ECONNREFUSED;
       this.toKernel(task, data);
       return data.length;
     }

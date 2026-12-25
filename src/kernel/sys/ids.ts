@@ -10,6 +10,9 @@ import type { Table } from './common.ts';
 const NO_SETUID_FIXUP = 4;
 const KEEP_CAPS = 0x10;
 
+const UIDS = ['uid', 'euid', 'suid', 'fsuid'] as const;
+const GIDS = ['gid', 'egid', 'sgid', 'fsgid'] as const;
+
 /** Take on new ids, with what that means for capabilities. */
 export function changeIds(t: Task, change: Partial<Cred>): void {
   const old = t.cred;
@@ -32,6 +35,15 @@ export function changeIds(t: Task, change: Partial<Cred>): void {
     t.parentDeathSignal = 0;
   }
   t.cred = next;
+  tellIds(t, old);
+}
+/** Tell those who watch processes. */
+export function tellIds(t: Task, old: Cred): void {
+  const { onEvent } = t.kernel.processes;
+  if (!onEvent) return;
+  const { cred } = t;
+  if (UIDS.some((id) => cred[id] !== old[id])) onEvent('uid', t, [cred.uid, cred.euid]);
+  if (GIDS.some((id) => cred[id] !== old[id])) onEvent('gid', t, [cred.gid, cred.egid]);
 }
 /** chown, dac_override, dac_read_search, fowner, fsetid, linux_immutable, mknod, mac_override: they follow the filesystem uid. */
 const FS_CAPS = [0, 1, 2, 3, 4, 9, 27, 32].reduce((s, c) => s | (1n << BigInt(c)), 0n);

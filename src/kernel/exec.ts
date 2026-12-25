@@ -17,12 +17,13 @@ import { ET_DYN, ET_EXEC, parseElf, PF_R, PF_W, PF_X, PT_GNU_STACK, PT_INTERP, P
 import type { ElfHeader } from './elf.ts';
 import { RLIMIT_NOFILE, RLIMIT_STACK } from './limits.ts';
 import { SI_KERNEL, SIG_DFL, SIG_IGN, SIGKILL } from './signals.ts';
-import { SignalHandlers } from './task.ts';
+import { MAX_NAME, SignalHandlers } from './task.ts';
 import type { Task } from './task.ts';
 import { KernelBuf } from './iobuf.ts';
 import { settle } from './wait.ts';
 import type { Blocking, Maybe } from './wait.ts';
 import { readFileCaps } from '../fs/filecaps.ts';
+import { tellIds } from './sys/ids.ts';
 
 /** Longest single argument, and all of them together, see execve(2). */
 const MAX_ARG = 131072;
@@ -533,7 +534,9 @@ export class Exec {
     if (cred.secure || cred.euid !== t.cred.euid || cred.egid !== t.cred.egid) t.parentDeathSignal = 0;
     const { secure, ...plain } = cred;
     space.dumpable = secure || !readable ? kernel.settings.suidDumpable : 1;
-    t.cred = t.cred.with(plain);
+    const before = t.cred;
+    t.cred = before.with(plain);
+    tellIds(t, before);
     t.keepCaps = false;
     t.personality = personality;
     t.clearChildTid = 0;
@@ -541,8 +544,10 @@ export class Exec {
     t.resumeCall = null;
     t.rseq = { addr: 0, length: 0, signature: 0 };
     t.extra.clear();
+    t.userDispatch = null;
     space.exe = program.file.hold();
-    t.setName(comm);
+    t.comm = comm.slice(0, MAX_NAME);
+    kernel.processes.onEvent?.('exec', t, []);
     p.execed = true;
 
     t.resetRegisters();

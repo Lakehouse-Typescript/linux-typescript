@@ -32,7 +32,9 @@ import {
   sigBit,
 } from './signals.ts';
 import type { SigInfo } from './signals.ts';
-import { addUsage, FsContext, Process, SCHED_DEADLINE, SCHED_FIFO, SCHED_OTHER, SCHED_RR, SignalHandlers, Task } from './task.ts';
+import { addIo, addUsage, FsContext, Process, SCHED_DEADLINE, SCHED_FIFO, SCHED_OTHER, SCHED_RR, SignalHandlers, Task } from './task.ts';
+import { timesRun } from './taskstats.ts';
+import type { Ending } from './taskstats.ts';
 import { POLLIN } from './wait.ts';
 import { WaitQueue } from './wait.ts';
 import type { Blocking } from './wait.ts';
@@ -77,6 +79,9 @@ const has = (flags: number, bit: number): boolean => Math.floor(flags / bit) % 2
 /** Wait status of a process that ended by itself, or by a signal. */
 export const exitedStatus = (code: number): number => (code & 0xff) << 8;
 
+/** What the process connector tells about, see net/netlink/connector.ts. */
+export type ProcessEvent = 'answer' | 'fork' | 'exec' | 'uid' | 'gid' | 'sid' | 'ptrace' | 'comm' | 'coredump' | 'exit';
+
 export class Processes {
   readonly kernel: Kernel;
   /** Threads per host uid. */
@@ -90,6 +95,10 @@ export class Processes {
   readonly onThreadExit: ((t: Task) => void)[] = [];
   readonly onProcessExit: ((p: Process) => void)[] = [];
   readonly onExec: ((t: Task) => void)[] = [];
+  /** Only there while a program wants to know what threads used, when they end. */
+  onStats: ((t: Task, end: Ending) => void) | null = null;
+  /** Only there while a program listens. */
+  onEvent: ((what: ProcessEvent, t: Task, numbers: number[], name?: string) => void) | null = null;
   /** unshare(CLONE_SYSVSEM): pending semaphore adjustments are applied. */
   onLeaveIpc: ((t: Task) => void) | null = null;
   /** The process behind an open /proc/PID directory. */
@@ -254,7 +263,7 @@ export class Processes {
         const parent = want(CLONE_PARENT) ? t.process.parent : t.process;
         p = new Process(this.kernel, pid, parent, t.process.group, t.process.session, t.process.limits.map((l) => ({ ...l })), want(CLONE_PARENT) ? t.process.exitSignal : r.exitSignal);
         p.terminal = t.process.terminal;
-        p.parentTask = t;
+        p.parentTask = want(CLONE_PARENT) ? t.process.parentTask : t;
         p.hasSubreaper = t.process.hasSubreaper || t.process.subreaper;
         p.oomScoreAdj = t.process.oomScoreAdj;
         p.oomScoreAdjMin = t.process.oomScoreAdjMin;
@@ -263,7 +272,8 @@ export class Processes {
         this.forks++;
       }
       const child = new Task(this.kernel, pid, p, parts);
-      if (!thread) {
+      if (thread) p.threaded = true;
+      else {
         p.leader = child;
         if (!want(CLONE_VM)) this.bindLimits(p, space, files);
         else if (!want(CLONE_FILES)) files.limit = () => Math.min(p.limits[RLIMIT_NOFILE]!.soft, this.kernel.settings.nrOpen);
@@ -330,6 +340,8 @@ export class Processes {
 
   /** Let a new thread run for the first time. */
   launch(child: Task): void {
+    const parent = child.process.parentTask;
+    this.onEvent?.('fork', parent ?? child, [child.tid, child.pid]);
     this.kernel.scheduler.enqueue(child, false);
   }
 
@@ -365,6 +377,7 @@ export class Processes {
 
     this.kernel.futexes.release(t);
     for (const fn of this.onThreadExit) fn(t);
+    this.onEvent?.('exit', t, t === p.leader ? [status, p.exitSignal, ...this.parentIds(p)] : [status, -1, 0, 0]);
     const others = [...p.tasks].filter((o) => o !== t && !o.exited);
     const last = others.length === 0;
     if (last && !p.exiting) {
@@ -373,6 +386,7 @@ export class Processes {
     }
     if (last) p.pastUsage.maxRss = Math.max(p.pastUsage.maxRss, (t.space?.peakRss ?? 0) * 4);
     this.kernel.accounting.ended(t, killed, last);
+    this.onStats?.(t, { status, killed, last });
     // The last process of a pid namespace takes everybody else along.
     if (last && p.isInit && p.pid.ns.parent) {
       yield* this.emptyNamespace(t, p.pid.ns);
@@ -391,6 +405,9 @@ export class Processes {
     dropNamespaces(t.ns);
 
     addUsage(p.pastUsage, t.usage);
+    addIo(p.pastIo, t.io);
+    p.past.lived += this.kernel.now() - t.startTime;
+    p.past.runs += timesRun(t);
     p.tasks.delete(t);
     t.cgroup.remove(t);
     if (!p.hidden) this.threads--;
@@ -415,6 +432,12 @@ export class Processes {
       p.continueQueue.wakeAll();
     }
     t.tracing?.threadGone(t);
+  }
+
+  /** The thread that started a process, or who took its place. */
+  private parentIds(p: Process): [number, number] {
+    const parent = p.parentTask?.exited ? p.parent?.leader : p.parentTask;
+    return parent ? [parent.tid, parent.pid] : [0, 0];
   }
 
   finishVfork(p: Process): void {
@@ -541,6 +564,7 @@ export class Processes {
       // Only for those who asked, see RUSAGE_CHILDREN in getrusage(2).
       if (waited) {
         addUsage(parent.childUsage, p.usage());
+        addIo(parent.pastIo, p.io());
         addUsage(parent.childUsage, p.childUsage);
       }
       parent.children.delete(p);
@@ -581,6 +605,7 @@ export class Processes {
   *dumpCore(t: Task, info: SigInfo): Blocking<boolean> {
     if (!this.writeCore || !t.space || t.process.coreDumping) return false;
     t.process.coreDumping = true;
+    this.onEvent?.('coredump', t, this.parentIds(t.process));
     t.process.dump = { by: t, queue: new WaitQueue() };
     return yield* this.writeCore(t, info);
   }
