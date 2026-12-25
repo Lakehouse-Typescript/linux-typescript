@@ -8,7 +8,7 @@ import {
   F_SEAL_EXEC, F_SEAL_FUTURE_WRITE, F_SEAL_GROW, F_SEAL_SEAL, F_SEAL_SHRINK, F_SEAL_WRITE, memoryFile, MemInode,
 } from '../../fs/tmpfs.ts';
 import {
-  FS_APPEND_FL, isDir, isReg, O_APPEND, O_ASYNC, O_CLOEXEC, O_DIRECT, O_NOATIME, O_NONBLOCK, O_PATH, O_RDWR, SEEK_CUR, SEEK_END, SEEK_SET,
+  FS_APPEND_FL, isDir, isReg, O_APPEND, O_ASYNC, O_CLOEXEC, O_DIRECT, O_NOATIME, O_NONBLOCK, O_PATH, O_RDWR, S_IFMT, S_IFSOCK, SEEK_CUR, SEEK_END, SEEK_SET,
 } from '../../fs/vfs.ts';
 import type { OpenFile } from '../../fs/vfs.ts';
 import { MAY_READ, permittedAt } from '../../fs/walk.ts';
@@ -116,15 +116,22 @@ export function stopAsync(file: OpenFile): void {
 }
 
 function setOwner(t: Task, f: OpenFile, type: number, nr: number): number {
-  if (nr === 0) {
-    f.owner = null;
-    return 0;
-  }
-  const pid = t.pidRef.ns.numbers.get(nr);
-  if (!pid || (type === F_OWNER_PGRP ? pid.group.size === 0 : type === F_OWNER_TID ? !pid.task : !pid.process && !pid.task)) fail(ESRCH);
-  f.owner = { type, pid: pid!, uid: t.cred.uid, euid: t.cred.euid, domain: t.cred.domain } satisfies FileOwner;
+  const pid = nr === 0 ? null : (t.pidRef.ns.numbers.get(nr) ?? fail(ESRCH));
+  f.owner = { type, pid, uid: t.cred.uid, euid: t.cred.euid, domain: t.cred.domain } satisfies FileOwner;
   return 0;
 }
+/** F_SETOWN: a process, or a group if negative. */
+function setOwnerOf(t: Task, f: OpenFile, n: number): number {
+  if (n === -0x80000000) fail(EINVAL);
+  return setOwner(t, f, n < 0 ? F_OWNER_PGRP : F_OWNER_PID, Math.abs(n));
+}
+/** The number of the owner, 0 when there is nobody of that kind. */
+function ownerNumber(t: Task, f: OpenFile): number {
+  const { pid, type } = (f.owner as FileOwner | null) ?? { pid: null, type: 0 };
+  return pid && (type === F_OWNER_PGRP ? pid.group.size > 0 : type === F_OWNER_TID ? pid.task : pid.process) ? pid.in(t.pidRef.ns) : 0;
+}
+/** F_GETOWN */
+const ownerOf = (t: Task, f: OpenFile): number => ((f.owner as FileOwner | null)?.type === F_OWNER_PGRP ? -ownerNumber(t, f) : ownerNumber(t, f));
 
 // ---------------------------------------------------------------------------
 // fcntl
@@ -243,28 +250,19 @@ function fcntl(t: Task, fd: number, cmd: number, arg: number): Maybe<number> {
       return lockCall(t, fd, arg, 'set', true);
     case 38:
       return lockCall(t, fd, arg, 'wait', true);
-    case 8: { // F_SETOWN
-      const n = arg | 0;
-      if (n === -0x80000000) fail(EINVAL);
-      return setOwner(t, f, n < 0 ? F_OWNER_PGRP : F_OWNER_PID, Math.abs(n));
-    }
-    case 9: { // F_GETOWN
-      const o = f.owner as FileOwner | null;
-      if (!o?.pid) return 0;
-      const nr = o.pid.in(t.pidRef.ns);
-      return o.type === F_OWNER_PGRP ? -nr : nr;
-    }
+    case 8: // F_SETOWN
+      return setOwnerOf(t, f, arg | 0);
+    case 9: // F_GETOWN
+      return ownerOf(t, f);
     case 15: { // F_SETOWN_EX
       const type = mem.readI32(arg);
       if (type < 0 || type > 2) fail(EINVAL);
       return setOwner(t, f, type, mem.readI32(arg + 4));
     }
-    case 16: { // F_GETOWN_EX
-      const o = f.owner as FileOwner | null;
-      mem.writeU32(arg, o ? o.type : F_OWNER_TID);
-      mem.writeU32(arg + 4, o?.pid ? o.pid.in(t.pidRef.ns) : 0);
+    case 16: // F_GETOWN_EX
+      mem.writeU32(arg, (f.owner as FileOwner | null)?.type ?? F_OWNER_TID);
+      mem.writeU32(arg + 4, ownerNumber(t, f));
       return 0;
-    }
     case 10: // F_SETSIG
       if (arg < 0 || arg > SIGMAX) fail(EINVAL);
       f.ownerSignal = arg;
@@ -373,6 +371,15 @@ function ioctl(t: Task, fd: number, request: number, arg: number): Maybe<number>
       setAsync(t, f, fd, on);
       return 0;
     }
+    case 0x8901: // FIOSETOWN
+    case 0x8902: // SIOCSPGRP
+      if ((inode.mode & S_IFMT) !== S_IFSOCK) break;
+      return setOwnerOf(t, f, mem.readI32(arg));
+    case 0x8903: // FIOGETOWN
+    case 0x8904: // SIOCGPGRP
+      if ((inode.mode & S_IFMT) !== S_IFSOCK) break;
+      mem.writeU32(arg, ownerOf(t, f));
+      return 0;
     case 0x5460: // FIOQSIZE
       if (!plain) return fail(ENOTTY);
       mem.writeU64(arg, inode.blocks * 512);
@@ -666,7 +673,8 @@ export const fdCalls: Table = {
     if (flags & ~O_CLOEXEC || from === to) fail(EINVAL);
     const f = t.files.get(from, true);
     if (to < 0 || to >= t.limit(RLIMIT_NOFILE)) fail(EBADF);
-    t.files.place(to, f.hold(), (flags & O_CLOEXEC) !== 0);
+    t.files.place(to, f, (flags & O_CLOEXEC) !== 0);
+    f.hold();
     return to;
   },
   close: (t, fd) => {

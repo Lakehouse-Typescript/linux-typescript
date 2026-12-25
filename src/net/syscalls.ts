@@ -222,21 +222,23 @@ function accept(task: TaskContext, fd: number, addr: number, lengthAt: number, f
   const s = socketAt(task, fd);
   expectLength(task, addr, lengthAt);
   const result = s.accept(task, s.nonBlocking);
-  if (isBlocking(result)) return guard(s, acceptLater(task, result, addr, lengthAt, flags));
-  return typeof result === 'number' ? result : adopt(task, result, addr, lengthAt, flags);
+  if (isBlocking(result)) return guard(s, task.files.installLater(acceptLater(task, result, addr, lengthAt, flags), (flags & SOCK_CLOEXEC) !== 0));
+  return typeof result === 'number' ? result : install(task, adopt(task, result, addr, lengthAt), flags);
 }
-function* acceptLater(task: TaskContext, result: Blocking<Socket | number>, addr: number, lengthAt: number, flags: number): Blocking<number> {
+function* acceptLater(task: TaskContext, result: Blocking<Socket | number>, addr: number, lengthAt: number, flags: number): Blocking<Socket | number> {
   const s = yield* result;
-  return typeof s === 'number' ? s : adopt(task, s, addr, lengthAt, flags);
+  if (typeof s === 'number') return s;
+  if (flags & SOCK_NONBLOCK) s.flags |= O_NONBLOCK;
+  return adopt(task, s, addr, lengthAt);
 }
-function adopt(task: TaskContext, s: Socket, addr: number, lengthAt: number, flags: number): number {
+function adopt(task: TaskContext, s: Socket, addr: number, lengthAt: number): Socket {
   try {
     if (addr !== 0) writeName(task, addr, lengthAt, s.acceptedFrom());
   } catch (e) {
     s.drop();
     throw e;
   }
-  return install(task, s, flags);
+  return s;
 }
 
 function receiveFrom(task: TaskContext, m: Message, addr: number, lengthAt: number, result: number): number {

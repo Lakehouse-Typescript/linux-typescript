@@ -129,6 +129,10 @@ class FakeFiles implements FileTable {
     this.slots[fd] = file;
     return fd;
   }
+  *installLater<T extends OpenFile | number>(work: Blocking<T>, closeOnExec: boolean): Blocking<number> {
+    const file = yield* work;
+    return typeof file === 'number' ? file : this.install(file, closeOnExec);
+  }
   close(fd: number): number {
     const file = this.get(fd);
     this.slots[fd] = undefined;

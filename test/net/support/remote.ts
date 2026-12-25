@@ -224,6 +224,10 @@ class RemoteTask implements TaskContext {
       },
       reserve: (min = 0) => freeDescriptor(tid, min),
       install: (file, closeOnExec) => run.install(id, file, closeOnExec),
+      installLater: function* (work, closeOnExec) {
+        const file = yield* work;
+        return typeof file === 'number' ? file : run.install(id, file, closeOnExec);
+      },
       close: () => 0,
     };
   }

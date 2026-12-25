@@ -1,7 +1,7 @@
 import type { Cred, UserNamespace } from './cred.ts';
 import type { UserMemory } from './iobuf.ts';
 import type { KernelServices } from './services.ts';
-import type { Sleeper } from './wait.ts';
+import type { Blocking, Sleeper } from './wait.ts';
 import type { Inode, OpenFile } from '../fs/vfs.ts';
 import type { ByteString } from '../lib/bytes.ts';
 import type { NetNamespace } from '../net/namespace.ts';
@@ -14,6 +14,8 @@ export interface FileTable {
   reserve(min?: number): number;
   /** Put a file into the lowest free slot at or above `min`. Takes over the caller's reference. */
   install(file: OpenFile, closeOnExec: boolean, min?: number): number;
+  /** The same for a file that takes a while. Its number is kept free for it. A result that is a number is passed on. */
+  installLater<T extends OpenFile | number>(work: Blocking<T>, closeOnExec: boolean): Blocking<number>;
   /** The slot is freed and the reference dropped. */
   close(fd: number): Maybe0;
 }

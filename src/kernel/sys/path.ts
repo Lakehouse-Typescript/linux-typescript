@@ -20,7 +20,7 @@ import {
   E2BIG, EACCES, EAGAIN, EINVAL, ENAMETOOLONG, ENOENT, ENOTDIR, EOPNOTSUPP, EOVERFLOW, EPERM, ERANGE, ESTALE, fail,
 } from '../errno.ts';
 import type { Task } from '../task.ts';
-import { after, isBlocking, settle } from '../wait.ts';
+import { isBlocking, settle } from '../wait.ts';
 import type { Maybe } from '../wait.ts';
 import {
   AT_EACCESS, AT_EMPTY_PATH, AT_FDCWD, AT_NO_AUTOMOUNT, AT_REMOVEDIR, AT_SYMLINK_FOLLOW, AT_SYMLINK_NOFOLLOW, baseOf, checkFlags, filePlace, inodeAt, NS,
@@ -40,7 +40,8 @@ function open(t: Task, dirfd: number, path: ByteString, flags: number, mode: num
   // Before anything is created, make sure there is a descriptor for it.
   t.files.reserve();
   const r = t.kernel.files.open(t, path, flags, mode, { base: baseOf(t, dirfd, path, resolve), resolve });
-  return after(r, (f) => t.files.install(f, (flags & O_CLOEXEC) !== 0));
+  const closeOnExec = (flags & O_CLOEXEC) !== 0;
+  return isBlocking(r) ? t.files.installLater(r, closeOnExec) : t.files.install(r, closeOnExec);
 }
 
 function openat2(t: Task, dirfd: number, addr: number, how: number, size: number): Maybe<number> {
@@ -328,7 +329,8 @@ function openByHandle(t: Task, mountFd: number, handle: number, flags: number): 
   } finally {
     if (!isBlocking(f!)) ref.release();
   }
-  return after(f, (file) => t.files.install(file, (flags & O_CLOEXEC) !== 0));
+  const closeOnExec = (flags & O_CLOEXEC) !== 0;
+  return isBlocking(f) ? t.files.installLater(f, closeOnExec) : t.files.install(f, closeOnExec);
 }
 function findName(d: DentryNode, inode: Inode): DentryNode | null {
   if (d.inode === inode) return d;

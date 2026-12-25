@@ -1,7 +1,8 @@
 import type { OpenFile } from '../fs/vfs.ts';
 import { O_PATH } from '../fs/vfs.ts';
 import type { FileTable } from './context.ts';
-import { EBADF, EINVAL, EMFILE, fail } from './errno.ts';
+import { EBADF, EBUSY, EINVAL, EMFILE, fail } from './errno.ts';
+import type { Blocking } from './wait.ts';
 
 export const RLIMIT_NOFILE = 7;
 
@@ -9,6 +10,8 @@ export const RLIMIT_NOFILE = 7;
 export class FdTable implements FileTable {
   private slots: (OpenFile | undefined)[] = [];
   private readonly closeOnExec = new Set<number>();
+  /** Numbers that calls wait with, for a file that is not there yet. */
+  private readonly promised = new Set<number>();
   /** No free slot below this one. */
   private firstFree = 0;
   users = 1;
@@ -27,7 +30,7 @@ export class FdTable implements FileTable {
   }
   private free(from: number): number {
     let fd = Math.max(from, this.firstFree);
-    while (this.slots[fd] !== undefined) fd++;
+    while (this.slots[fd] !== undefined || this.promised.has(fd)) fd++;
     if (from <= this.firstFree) this.firstFree = fd;
     return fd;
   }
@@ -36,23 +39,38 @@ export class FdTable implements FileTable {
     const fd = this.free(min);
     return fd >= this.limit() ? fail(EMFILE) : fd;
   }
+  private put(fd: number, file: OpenFile, closeOnExec: boolean): void {
+    this.slots[fd] = file;
+    if (closeOnExec) this.closeOnExec.add(fd);
+    else this.closeOnExec.delete(fd);
+  }
   install(file: OpenFile, closeOnExec: boolean, min = 0): number {
     const fd = this.free(min);
     if (fd >= this.limit()) {
       file.drop();
       fail(EMFILE);
     }
-    this.slots[fd] = file;
-    if (closeOnExec) this.closeOnExec.add(fd);
-    else this.closeOnExec.delete(fd);
+    this.put(fd, file, closeOnExec);
     return fd;
   }
-  /** dup2: put a file into a certain slot. Takes over the reference. */
+  *installLater<T extends OpenFile | number>(work: Blocking<T>, closeOnExec: boolean): Blocking<number> {
+    const fd = this.reserve();
+    this.promised.add(fd);
+    let file: OpenFile | number | null = null;
+    try {
+      file = yield* work;
+    } finally {
+      this.promised.delete(fd);
+      if (file === null || typeof file === 'number') this.firstFree = Math.min(this.firstFree, fd);
+      else this.put(fd, file, closeOnExec);
+    }
+    return typeof file === 'number' ? file : fd;
+  }
+  /** dup2: put a file into a certain slot. Takes over the reference if it works. */
   place(fd: number, file: OpenFile, closeOnExec: boolean): void {
+    if (this.promised.has(fd)) fail(EBUSY);
     const old = this.slots[fd];
-    this.slots[fd] = file;
-    if (closeOnExec) this.closeOnExec.add(fd);
-    else this.closeOnExec.delete(fd);
+    this.put(fd, file, closeOnExec);
     if (old) this.finish(old, fd);
   }
   close(fd: number): number {

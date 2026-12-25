@@ -270,7 +270,7 @@ export class FileOps {
     const { inode } = place.dentry;
     const { mode } = inode;
     if (flags & O_DIRECTORY && !isDir(mode)) fail(ENOTDIR);
-    if (flags & O_PATH) return new PathFile(inode, new PathRef(place.mount, place.dentry), flags);
+    if (flags & O_PATH) return new PathFile(inode, new PathRef(place.mount, place.dentry), flags & ~O_CLOEXEC);
     const accessMode = flags & O_ACCMODE;
     const wantsWrite = accessMode !== O_RDONLY || (flags & O_TRUNC) !== 0;
     if (isDir(mode) && accessMode !== O_RDONLY) fail(EISDIR);
