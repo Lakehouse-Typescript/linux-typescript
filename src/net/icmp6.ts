@@ -5,9 +5,10 @@ import type { Ip, Ip6 } from './addr.ts';
 import { get32, put32 } from './checksum.ts';
 import { IPPROTO_ICMPV6, IPPROTO_TCP, IPPROTO_UDP, IPPROTO_UDPLITE, PACKET_HOST, SO_EE_ORIGIN_ICMP6 } from './constants.ts';
 import type { NetDevice } from './device.ts';
-import { RTN_LOCAL } from './fib.ts';
+import { RTN_ANYCAST, RTN_LOCAL, RTN_MULTICAST } from './fib.ts';
 import { RateLimit } from './icmp.ts';
 import type { IcmpNotice } from './icmp.ts';
+import { LABEL, REFLECT_ECHO } from './flowlabel.ts';
 import { count } from './mib.ts';
 import { MLD_QUERY, MLD_REPORT } from './mld.ts';
 import type { NetNamespace } from './namespace.ts';
@@ -30,6 +31,8 @@ const UNREACHABLE: readonly [errno: number, fatal: boolean][] = [
 export class Icmp6 {
   private readonly ns: NetNamespace;
   private readonly perHost = new Map<Ip, RateLimit>();
+  /** The types of messages that are sent only now and then. */
+  private mask: { text: string; ranges: number[][] } = { text: '', ranges: [] };
 
   constructor(ns: NetNamespace) {
     this.ns = ns;
@@ -50,7 +53,7 @@ export class Icmp6 {
     const type = b[at]!;
     count(mib.icmp6In, type);
     if (type === ICMP6_ECHO_REQUEST) {
-      if (!this.ns.sysctl.icmp6_echo_ignore_all) this.reply(p, dev, route);
+      this.reply(p, dev, route);
     } else if (type === ICMP6_ECHO_REPLY) raw.pingReply(p, dev);
     else if (type >= 1 && type <= 4) {
       if (!this.notice(p, dev, type, b[at + 1]!)) mib.icmp6.InErrors++;
@@ -60,22 +63,28 @@ export class Icmp6 {
   }
 
   /** Send an ICMPv6 message. The checksum covers the addresses, so it is computed last. */
-  transmit(p: Packet, src: Ip6 | null, dst: Ip6, dev: NetDevice | null, hops: number): void {
+  transmit(p: Packet, src: Ip6 | null, dst: Ip6, dev: NetDevice | null, flow = 0): void {
     const { routes, ip6, mib } = this.ns;
     const path = routes.output(query(dst, { src, oif: dev?.index ?? 0, protocol: IPPROTO_ICMPV6 }));
     if (typeof path === 'number') return;
     mib.icmp6.OutMsgs++;
     count(mib.icmp6Out, p.buf[p.off]!);
     p.unsummed = true;
-    ip6.send(p, path, { protocol: IPPROTO_ICMPV6, ttl: hops >= 0 ? hops : routes.hopLimit(path), tos: 0, dontFragment: false });
+    ip6.send(p, path, { protocol: IPPROTO_ICMPV6, ttl: routes.hopLimit(path), tos: 0, dontFragment: false, flow });
   }
 
   private reply(p: Packet, dev: NetDevice, route: number): void {
+    const { sysctl } = this.ns;
+    if (sysctl.icmp6_echo_ignore_all || (route === RTN_MULTICAST && sysctl.icmp6_echo_ignore_multicast)) return;
+    if (route === RTN_ANYCAST && sysctl.icmp6_echo_ignore_anycast) return;
     const body = p.buf.subarray(p.transport, p.end);
     const r = Packet.make(body.length);
     r.buf.set(body, r.off);
     r.buf[r.off] = ICMP6_ECHO_REPLY;
-    this.transmit(r, route === RTN_LOCAL ? (p.dst as Ip6) : null, p.src as Ip6, dev === this.ns.lo ? null : dev, -1);
+    const mine = route === RTN_LOCAL || (route === RTN_ANYCAST && sysctl.anycast_src_echo_reply !== 0);
+    if (!this.mayTell(p.src as Ip6, ICMP6_ECHO_REPLY)) return;
+    if (sysctl.fwmark_reflect6) r.mark = p.mark;
+    this.transmit(r, mine ? (p.dst as Ip6) : null, p.src as Ip6, dev === this.ns.lo ? null : dev, sysctl.flowlabel_reflect & REFLECT_ECHO ? get32(p.buf, p.net) & LABEL : 0);
   }
 
   /** An error about something we sent. False when it makes no sense to anybody. */
@@ -127,10 +136,10 @@ export class Icmp6 {
       const inner = p.buf[p.transport]!;
       if (inner < 128 || inner === 137) return;
     }
-    const own = !aboutMany && routes.isLocal(dst) ? dst : null;
+    const own = !aboutMany && (routes.isLocal(dst) || routes.isAnycast(dst)) ? dst : null;
     const { dev } = p;
     const oif = dev && dev !== this.ns.lo && src.charCodeAt(0) === 0xfe ? dev : null;
-    if (!routes.isLocal(src) && type !== ICMP6_TOO_BIG && !this.mayTell(src)) return;
+    if (!this.mayTell(src, type)) return;
     p.off = p.net;
     const quote = Math.min(p.length, 1280 - 48);
     if (p.end - p.off < quote) p.flatten();
@@ -142,11 +151,13 @@ export class Icmp6 {
     r.flow = p.flow;
     r.flowReply = !p.flowReply;
     r.flowState = p.flow === null ? 0 : CT_RELATED;
-    this.transmit(r, own, src, oif, -1);
+    this.transmit(r, own, src, oif);
   }
-  private mayTell(to: Ip6): boolean {
-    const { icmp6_ratelimit } = this.ns.sysctl;
+  private mayTell(to: Ip6, type: number): boolean {
+    const { icmp6_ratelimit, icmp6_ratemask } = this.ns.sysctl;
     if (icmp6_ratelimit === 0) return true;
+    if (this.mask.text !== icmp6_ratemask) this.mask = { text: icmp6_ratemask, ranges: icmp6_ratemask.split(',').map((r) => r.split('-').map(Number)) };
+    if (!this.mask.ranges.some(([from, last = from]) => type >= from! && type <= last!) || this.ns.routes.isLocal(to)) return true;
     let host = this.perHost.get(to);
     if (!host) {
       if (this.perHost.size > 1024) this.perHost.clear();

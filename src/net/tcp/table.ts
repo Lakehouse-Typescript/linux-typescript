@@ -7,6 +7,7 @@ import * as C from '../constants.ts';
 import type { FilterContext } from '../bpf.ts';
 import type { NetDevice } from '../device.ts';
 import { contextOf, Team } from '../filter.ts';
+import { LABEL, REFLECT_RESET } from '../flowlabel.ts';
 import { isWatched, mayArrive } from '../group-programs.ts';
 import type { IcmpNotice } from '../icmp.ts';
 import type { NetNamespace } from '../namespace.ts';
@@ -237,7 +238,8 @@ export class TcpTable {
 
   // ---- segments
 
-  receive(p: Packet, dev: NetDevice): void {
+  /** `shared`: sent to an address that other machines have as well, where nobody can connect to. */
+  receive(p: Packet, dev: NetDevice, shared = false): void {
     const { mib } = this.ns;
     if (p.end - p.off < 20) p.flatten();
     const h = this.header;
@@ -268,6 +270,7 @@ export class TcpTable {
       c = null;
     }
     const s = c?.sock ?? (p.steered as TcpSocket | null) ?? this.listenerFor(p, h, dev);
+    if (shared && (s === null || (h.flags & (SYN | ACK)) === SYN)) return;
     if (s === null) {
       if (!(h.flags & RST)) this.resetFor(p, h);
       return;
@@ -317,7 +320,7 @@ export class TcpTable {
   /** Nobody expects this segment. Tell its sender, RFC 9293 3.10.7.1. `by` is the socket that found out. */
   resetFor(p: Packet, h: Header, always = false, by: { sock: TcpSocket; conn: Conn | null } | null = null): void {
     const { ns } = this;
-    if (h.flags & RST || !(always || ns.routes.isLocal(p.dst) || this.listeners.has(0))) return;
+    if (h.flags & RST || !(always || by !== null || ns.routes.isLocal(p.dst) || this.listeners.has(0))) return;
     const options = answerOptions(p);
     if (options === undefined) return;
     const oif = typeof p.src === 'string' && p.src.startsWith('\xfe') ? p.dev!.index : 0;
@@ -342,7 +345,8 @@ export class TcpTable {
       r.sock = by.sock;
       r.conn = by.conn;
     }
-    if (ns.sysctl.fwmark_reflect) r.mark = p.mark;
+    const v6 = typeof p.src === 'string';
+    if (v6 ? ns.sysctl.fwmark_reflect6 : ns.sysctl.fwmark_reflect) r.mark = p.mark;
     if (always && p.flow !== null) {
       r.flow = p.flow;
       r.flowReply = !p.flowReply;
@@ -351,7 +355,8 @@ export class TcpTable {
     ns.mib.tcp.OutRsts++;
     ns.mib.tcp.OutSegs++;
     const o = { protocol: C.IPPROTO_TCP, ttl: ns.routes.hopLimit(path), tos: 0, dontFragment: true };
-    if (typeof path.dst === 'string') ns.ip6.send(r, path, o);
+    // Without a listener nobody else could have a say about the label.
+    if (v6) ns.ip6.send(r, path, { ...o, flow: ns.sysctl.flowlabel_reflect & REFLECT_RESET && by === null ? get32(p.buf, p.net) & LABEL : 0 });
     else ns.ip4.send(r, path, { ...o, id: 0, options });
   }
 

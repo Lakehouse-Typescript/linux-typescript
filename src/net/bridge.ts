@@ -190,7 +190,11 @@ export class Bridge extends NetDevice implements Master {
         this.ns.routes.changed();
       }
     }
-    if (!this.mtuChosen) this.mtu = devs.length > 0 ? Math.min(...devs.map((d) => d.mtu)) : 1500;
+    if (this.mtuChosen) return;
+    const mtu = devs.length > 0 ? Math.min(...devs.map((d) => d.mtu)) : 1500;
+    if (mtu === this.mtu) return;
+    this.mtu = mtu;
+    this.ns.deviceEdited(this, 'size');
   }
   /** Address or MTU of a port changed. */
   portChanged(dev: NetDevice): void {

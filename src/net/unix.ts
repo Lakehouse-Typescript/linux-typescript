@@ -10,19 +10,20 @@ import {
 import { SCOPE_ABSTRACT_UNIX_SOCKET } from '../kernel/landlock.ts';
 import type { Domain } from '../kernel/landlock.ts';
 import type { Blocking, Maybe, WakeReason } from '../kernel/wait.ts';
-import { POLLERR, POLLHUP, POLLIN, POLLOUT, POLLPRI, POLLRDBAND, POLLRDHUP, POLLRDNORM, POLLWRBAND, POLLWRNORM } from '../kernel/wait.ts';
+import { isBlocking, POLLERR, POLLHUP, POLLIN, POLLOUT, POLLPRI, POLLRDBAND, POLLRDHUP, POLLRDNORM, POLLWRBAND, POLLWRNORM } from '../kernel/wait.ts';
 import { fromBytes, toBytes } from '../lib/bytes.ts';
 import type { ByteString } from '../lib/bytes.ts';
 import { StructReader, StructWriter } from '../lib/struct.ts';
-import { addTimestamp, parseControl, rightsMessage } from './cmsg.ts';
+import { addTimestamp, control32, parseControl, rightsMessage } from './cmsg.ts';
 import {
   AF_UNIX, AF_UNSPEC, MSG_ERRQUEUE, MSG_OOB, MSG_PEEK, MSG_TRUNC, MSG_WAITALL, SCM_CREDENTIALS, SCM_RIGHTS, SHUT_RD, SHUT_WR,
-  SOCK_DGRAM, SOCK_STREAM, SOL_SOCKET,
+  SO_INQ, SO_PASSRIGHTS, SOCK_DGRAM, SOCK_STREAM, SOL_SOCKET,
 } from './constants.ts';
 import type { NetNamespace } from './namespace.ts';
 import { addressFamily } from './sockaddr.ts';
 import { Socket } from './socket.ts';
 import type { Message, PeerCred } from './socket.ts';
+import type { OptionInput, OptionValue } from './sockopt.ts';
 import { contextOfMessage } from './filter.ts';
 import { collectIfStranded } from './unix-gc.ts';
 
@@ -108,6 +109,10 @@ export class UnixSocket extends Socket {
   private readonly home: Domain | null;
   /** In the queue of a listener. */
   awaited = false;
+  /** SO_PASSRIGHTS: takes file descriptors. */
+  private passRights = true;
+  /** SO_INQ: wants to know with every read how much is left. */
+  private reportQueue = false;
 
   get shutdownMask(): number {
     return (this.readShut ? 1 : 0) | (this.writeShut ? 2 : 0);
@@ -259,6 +264,7 @@ export class UnixSocket extends Socket {
     far.name = server.name;
     far.sendBuffer = this.sendBuffer;
     far.passCredentials = server.passCredentials;
+    far.passRights = server.passRights;
     far.inode.uid = server.inode.uid;
     if (this.passCredentials && this.name === null) this.autobind();
     this.join(far);
@@ -439,6 +445,10 @@ export class UnixSocket extends Socket {
         state.files?.forEach((f) => f.drop());
         return this.brokenPipe(task, m);
       }
+      if (state.files !== null && !peer.passRights) {
+        giveUp(state.files, -EPERM);
+        return state.done || -EPERM;
+      }
       if (m.data.left === 0) break;
       if (this.sent >= this.sendBuffer) return null;
       let n = Math.min(m.data.left, PIECE, Math.max(2048, (this.sendBuffer >> 1) - 64));
@@ -523,6 +533,7 @@ export class UnixSocket extends Socket {
     if (this.datagram && !to.takesFrom(this)) return -EPERM;
     if (to.readShut) return this.datagram ? -EPIPE : this.brokenPipe(task, m);
     if (to !== this.peer) to.demandReach(task);
+    if (files !== null && !to.passRights) return -EPERM;
     if (this.sent >= this.sendBuffer) return null;
     // Two sockets that only talk to each other are limited by their buffers alone.
     if (to !== this && to.peer !== this && to.crowded) return null;
@@ -592,7 +603,10 @@ export class UnixSocket extends Socket {
 
   override receive(task: TaskContext, m: Message): Maybe<number> {
     if (m.flags & MSG_ERRQUEUE) return -EAGAIN;
-    if (this.stream) return this.receiveStream(task, m);
+    if (this.stream) {
+      const result = this.receiveStream(task, m);
+      return this.reportQueue && m.wantsControl ? this.tellQueue(result, m) : result;
+    }
     if (!this.datagram && !this.everConnected) return -ENOTCONN;
     if (m.flags & MSG_OOB) return -EOPNOTSUPP;
     const now = this.receiveMessage(m);
@@ -639,6 +653,15 @@ export class UnixSocket extends Socket {
       if (e < 0) return e;
       e = yield* this.pause(task, this.incoming, deadline, true);
     }
+  }
+
+  private tellQueue(result: Maybe<number>, m: Message): Maybe<number> {
+    if (isBlocking(result)) return this.tellQueueLater(result, m);
+    if (result >= 0) m.controls.push(control32(SOL_SOCKET, SO_INQ, this.queued[0]));
+    return result;
+  }
+  private *tellQueueLater(result: Blocking<number>, m: Message): Blocking<number> {
+    return this.tellQueue(yield* result, m) as number;
   }
 
   private receiveStream(task: TaskContext, m: Message): Maybe<number> {
@@ -855,6 +878,18 @@ export class UnixSocket extends Socket {
   private get atMark(): boolean {
     if (this.accepting) return this.pending.length > 0;
     return this.queue.length > 0 && this.queue[0] === this.oobMark;
+  }
+  override setOption(task: TaskContext, level: number, name: number, value: OptionInput): void {
+    if (level === SOL_SOCKET && name === SO_PASSRIGHTS) this.passRights = value.int() !== 0;
+    else if (level === SOL_SOCKET && name === SO_INQ && this.stream) {
+      const v = value.int();
+      if (value.length !== 4 || v < 0 || v > 1) fail(EINVAL);
+      this.reportQueue = v !== 0;
+    } else super.setOption(task, level, name, value);
+  }
+  override getOption(task: TaskContext, level: number, name: number, length: number, input: OptionInput): OptionValue {
+    if (level === SOL_SOCKET && name === SO_PASSRIGHTS) return this.passRights ? 1 : 0;
+    return super.getOption(task, level, name, length, input);
   }
   override get queued(): [number, number] {
     if (this.accepting) return [this.pending.length, this.backlog];

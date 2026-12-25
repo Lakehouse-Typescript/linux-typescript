@@ -7,7 +7,7 @@ import { Bridge } from '../../bridge.ts';
 import type { FdbEntry } from '../../bridge.ts';
 import { AF_BRIDGE, AF_INET, AF_INET6, AF_UNSPEC } from '../../constants.ts';
 import type { NetDevice } from '../../device.ts';
-import { NUD_FAILED, NUD_NOARP, NUD_NONE, NUD_PERMANENT, NUD_REACHABLE, NUD_VALID } from '../../neighbour.ts';
+import { NUD_NOARP, NUD_NONE, NUD_PERMANENT, NUD_REACHABLE, NUD_VALID } from '../../neighbour.ts';
 import type { Neighbour, Proxy } from '../../neighbour.ts';
 import { refuse, Writer } from '../attributes.ts';
 import type { Answer, Reply } from '../socket.ts';
@@ -29,11 +29,11 @@ export function neighbourMessage(n: Neighbour, gone = false): Reply {
   const w = new Writer();
   const state = n.current();
   const now = n.dev.ns.kernel.now();
-  header(w, typeof n.ip === 'number' ? AF_INET : AF_INET6, n.dev.index, state, n.flags, 1);
+  header(w, typeof n.ip === 'number' ? AF_INET : AF_INET6, n.dev.index, state, n.flags, n.type);
   w.ip(NDA.DST, n.ip);
   if (n.mac !== null && state & NUD_VALID) w.bytes(NDA.LLADDR, n.mac);
   w.u32(NDA.PROBES, n.probes);
-  w.nest(NDA.CACHEINFO, () => w.w(ticks(now - n.confirmed)).w(ticks(now - n.used)).w(ticks(now - n.updated)).w(gone ? 0 : 1));
+  w.nest(NDA.CACHEINFO, () => w.w(ticks(now - n.confirmed)).w(ticks(now - n.used)).w(ticks(now - n.updated)).w(gone ? 0 : n.timer || state === NUD_REACHABLE ? 2 : 1));
   if (n.origin !== 0) w.u8(NDA.PROTOCOL, n.origin);
   return { type: gone ? RTM_DELNEIGH : RTM_NEWNEIGH, body: w.finish() };
 }
@@ -65,12 +65,13 @@ export const newNeighbour: Handler = {
     const index = head.getInt32(4, true);
     const dev = index === 0 ? refuse(EINVAL, 'Device not specified') : q.device(index);
     if (flags & NTF_PROXY) {
-      if (!all.proxies.some((p) => p.dev === dev && p.ip === ip)) all.proxies.unshift({ dev, ip, flags: flags & ~NTF_PROXY });
+      if (!all.proxies.some((p) => p.dev === dev && p.ip === ip)) all.addProxy({ dev, ip, flags: flags & ~NTF_PROXY });
       return;
     }
     const mac = a.get(NDA.LLADDR)?.bytes;
     if (mac && mac.length < dev.address.length) refuse(EINVAL, 'Invalid link address');
-    let n = all.find(dev, ip);
+    let n = all.named(dev, ip);
+    const known = n !== undefined;
     if (!n) {
       if (!q.has(NLM_F_CREATE)) refuse(ENOENT);
     } else if (q.has(NLM_F_EXCL)) refuse(EEXIST);
@@ -79,18 +80,13 @@ export const newNeighbour: Handler = {
       if (!(n.current() & NUD_VALID)) n.probe();
       return;
     }
-    const state = head.getUint16(8, true) || NUD_PERMANENT;
+    const state = head.getUint16(8, true);
     // The entry stays even when the rest of the request is refused.
     n ??= all.get(dev, ip);
-    if (state & NUD_VALID && !(state & NUD_NOARP) && !mac && !n.mac) refuse(EINVAL, 'No link layer address given');
-    if (mac && n.mac && !q.has(NLM_F_REPLACE) && fromBytes(mac) !== fromBytes(n.mac)) return;
+    if (state & NUD_VALID && !mac && !n.mac) refuse(EINVAL, 'No link layer address given');
+    if (known && mac && n.mac && !q.has(NLM_F_REPLACE) && fromBytes(mac) !== fromBytes(n.mac)) return;
     n.origin = a.get(NDA.PROTOCOL)?.u8 ?? n.origin;
-    n.flags = flags & ~(NTF_USE | NTF_PROXY);
-    const said = n.state;
-    if (state & NUD_VALID) n.learn(mac?.slice(0, dev.address.length) ?? n.mac ?? new Uint8Array(6), state);
-    else n.enter(state);
-    // Those two are told by the state change itself.
-    if (n.state !== NUD_REACHABLE || said === NUD_REACHABLE) q.ns.neighbourChanged(n, false);
+    n.assign(mac?.slice(0, dev.address.length) ?? null, state, flags & ~(NTF_USE | NTF_PROXY));
   },
 };
 
@@ -104,20 +100,18 @@ export const delNeighbour: Handler = {
     const ip = destination(q);
     const dev = q.device(q.head.getInt32(4, true));
     if (q.head.getUint8(10) & NTF_PROXY) {
-      const at = all.proxies.findIndex((p) => p.dev === dev && p.ip === ip);
-      if (at < 0) refuse(ENOENT);
-      all.proxies.splice(at, 1);
+      all.dropProxy(all.proxies.find((p) => p.dev === dev && p.ip === ip) ?? refuse(ENOENT));
       return;
     }
-    const n = all.find(dev, ip) ?? refuse(ENOENT);
-    n.enter(NUD_FAILED);
-    all.remove(n);
+    const n = all.named(dev, ip) ?? refuse(ENOENT);
+    all.delete(n);
   },
 };
 
 export const getNeighbour: Handler = {
   header: 12,
   filtered: (q) => (q.family !== AF_BRIDGE && (q.attributes.has(NDA.IFINDEX) || q.attributes.has(NDA.MASTER)) ? 'entries' : false),
+  joined: (q) => q.family !== AF_BRIDGE,
   *dump(q) {
     if (q.family === AF_BRIDGE) {
       yield* dumpFdb(q);
@@ -138,6 +132,7 @@ export const getNeighbour: Handler = {
   run(q): Answer {
     q.needHeader('Invalid header for neighbor get request');
     if (q.family === AF_BRIDGE) return getFdb(q);
+    if (q.family !== AF_INET && q.family !== AF_INET6) refuse(EINVAL);
     const all = table(q);
     const ip = destination(q);
     const dev = q.device(q.head.getInt32(4, true));
@@ -145,7 +140,7 @@ export const getNeighbour: Handler = {
       const p = all.proxies.find((o) => o.dev === dev && o.ip === ip) ?? refuse(ENOENT, 'Proxy neighbour entry not found');
       return [proxyMessage(p)];
     }
-    return [neighbourMessage(all.find(dev, ip) ?? refuse(ENOENT, 'Neighbour entry not found'))];
+    return [neighbourMessage(all.named(dev, ip) ?? refuse(ENOENT, 'Neighbour entry not found'))];
   },
 };
 

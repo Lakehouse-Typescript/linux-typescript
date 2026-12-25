@@ -4,12 +4,14 @@ import { EBUSY, EEXIST, EINVAL, ENODEV, ERANGE, fail } from '../kernel/errno.ts'
 import type { KernelServices } from '../kernel/services.ts';
 import { Addresses } from './addresses.ts';
 import type { Bridge, FdbEntry } from './bridge.ts';
-import type { Ip } from './addr.ts';
+import type { Ip, Ip6 } from './addr.ts';
+import { Anycast } from './anycast.ts';
 import { NetSettings } from './conf.ts';
-import { AF_INET, AF_INET6, ETH_P_802_2, ETH_P_ARP, ETH_P_IP, ETH_P_IPV6, IFF_UP, PACKET_MULTICAST, PACKET_OTHERHOST } from './constants.ts';
+import { AF_INET, AF_INET6, ETH_P_802_2, ETH_P_ARP, ETH_P_IP, ETH_P_IPV6, IFF_RUNNING, IFF_UP, PACKET_MULTICAST, PACKET_OTHERHOST } from './constants.ts';
 import { Loopback, OPER_UP, Vlan } from './device.ts';
 import type { Address, NetDevice } from './device.ts';
-import type { Route, Rule } from './fib.ts';
+import type { News, Route, Rule } from './fib.ts';
+import { FlowLabels } from './flowlabel.ts';
 import type { Groups } from './groups.ts';
 import { Ipv4 } from './ipv4.ts';
 import { Ipv6 } from './ipv6.ts';
@@ -29,6 +31,8 @@ import { TcpTable } from './tcp/table.ts';
 import { UdpTable } from './udp.ts';
 import type { UnixSocket } from './unix.ts';
 
+export type NetconfKey = 'forwarding' | 'rp_filter' | 'mc_forwarding' | 'bc_forwarding' | 'proxy' | 'ignore_routes_with_linkdown';
+
 /** Tells programs that listen on netlink about changes. Only exists while someone listens. */
 export interface Announcer {
   /** `changed` are the IFF_* that are new. Of the port of a bridge there are two views. */
@@ -38,7 +42,16 @@ export interface Announcer {
   address(dev: NetDevice, a: Address, gone: boolean): void;
   /** What sysctl shows below net/ipv4/conf is under a new name. */
   settings(dev: NetDevice): void;
-  route(r: Route, gone: boolean, how?: 'add' | 'replace' | 'append'): void;
+  /** One of the settings that netconf shows has a new value, for a device, all of them (-1) or those to come (-2). */
+  setting(family: number, index: number, key: NetconfKey): void;
+  /** IPv6 came to a device, or went. */
+  inet6Exists(dev: NetDevice, exists: boolean): void;
+  /** IPv6 of a device can be used now, or looks different. */
+  inet6(dev: NetDevice): void;
+  /** The first member of a multicast group came, or the last one left. */
+  group(dev: NetDevice, group: Ip, gone: boolean): void;
+  anycast(dev: NetDevice, ip: Ip6, since: number, gone: boolean): void;
+  route(r: Route, gone: boolean, how?: News): void;
   neighbour(n: Neighbour, gone: boolean): void;
   /** A bridge found out where an address is, or forgot it. */
   learned(b: Bridge, e: FdbEntry, gone: boolean): void;
@@ -60,6 +73,8 @@ export class NetNamespace {
   readonly lo: Loopback;
   readonly routes: Routes;
   readonly addresses: Addresses;
+  readonly anycast: Anycast;
+  readonly labels: FlowLabels;
   readonly taps: PacketTaps;
   readonly ip4: Ipv4;
   readonly ip6: Ipv6;
@@ -94,6 +109,8 @@ export class NetNamespace {
     this.sysctl = new NetSettings();
     this.routes = new Routes(this);
     this.addresses = new Addresses(this);
+    this.anycast = new Anycast(this);
+    this.labels = new FlowLabels(this);
     this.taps = new PacketTaps();
     this.ip4 = new Ipv4(this);
     this.ip6 = new Ipv6(this);
@@ -178,12 +195,13 @@ export class NetNamespace {
     dev.attach();
     deviceUevent(dev, 'add');
     this.announcer?.link(dev, false, 0xffffffff);
+    if (dev.mtu >= 1280) this.addresses.open6(dev);
     return dev;
   }
 
   /** Take a device out of this namespace, without destroying it. */
   private detach(dev: NetDevice): void {
-    if (dev.up) this.setUp(dev, false);
+    if (dev.up) this.setUp(dev, false, IFF_RUNNING);
     if (dev.master) dev.master.removePort(dev);
     for (const u of [...dev.uppers]) u.ns.removeDevice(u);
     this.addresses.forget(dev);
@@ -196,6 +214,7 @@ export class NetNamespace {
     dev.staticMacs.clear();
     this.taps.deviceGone(dev);
     this.udp.deviceGone(dev);
+    this.routes.labels.deviceGone(dev.index);
     this.devices.delete(dev.index);
     dev.scheduled = false;
     this.routes.changed();
@@ -246,11 +265,10 @@ export class NetNamespace {
       // Whether it can carry anything is news of its own.
       dev.starting = dev.operState === OPER_UP;
       this.announcer?.link(dev, false, IFF_UP | also);
+      const { starting } = dev;
+      dev.starting = false;
       this.addresses.up(dev);
-      if (dev.starting) {
-        dev.starting = false;
-        this.announcer?.link(dev, false, 0);
-      }
+      if (starting) this.announcer?.link(dev, false, 0);
       dev.upChanged();
     } else {
       dev.flags &= ~IFF_UP;
@@ -285,6 +303,7 @@ export class NetNamespace {
     dev.master?.portChanged(dev);
     this.routes.changed();
     this.announcer?.link(dev, false, 0, what === 'address' ? 'both' : 'device');
+    if (this.devices.get(dev.index) === dev) this.addresses.sizeChanged(dev);
   }
   neighbourChanged(n: Neighbour, gone: boolean): void {
     this.announcer?.neighbour(n, gone);

@@ -50,7 +50,7 @@ export const diagProtocol: Protocol = {
       }
       case C.AF_UNIX: return unix(r, dumping);
       case C.AF_PACKET: return dumping ? { dump: packets(r) } : refuse(EOPNOTSUPP);
-      case C.AF_NETLINK: return dumping ? { dump: netlinks(r) } : refuse(EOPNOTSUPP);
+      case C.AF_NETLINK: return dumping ? { dump: netlinks(r), joined: true } : refuse(EOPNOTSUPP);
       default: return refuse(ENOENT);
     }
   },

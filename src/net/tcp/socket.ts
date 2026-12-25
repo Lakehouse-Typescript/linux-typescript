@@ -2,7 +2,7 @@
 import type { TaskContext } from '../../kernel/context.ts';
 import { NET_BIND_TCP, NET_CONNECT_TCP } from '../../kernel/landlock.ts';
 import {
-  EADDRNOTAVAIL, EAGAIN, EALREADY, ECONNABORTED, ECONNRESET, EINPROGRESS, EINVAL, EISCONN, ENETUNREACH, ENOTCONN, fail,
+  EADDRNOTAVAIL, EAFNOSUPPORT, EAGAIN, EALREADY, ECONNABORTED, ECONNRESET, EINPROGRESS, EINVAL, EISCONN, ENETUNREACH, ENOTCONN, fail,
 } from '../../kernel/errno.ts';
 import { KernelBuf } from '../../kernel/iobuf.ts';
 import type { Blocking, Maybe } from '../../kernel/wait.ts';
@@ -10,17 +10,17 @@ import {
   POLLERR, POLLHUP, POLLIN, POLLOUT, POLLPRI, POLLRDHUP, POLLRDNORM, POLLWRNORM,
 } from '../../kernel/wait.ts';
 import type { Ip } from '../addr.ts';
-import { ANY6, isAny, isMulticast, LOOPBACK6 } from '../addr.ts';
+import { isAny, isMulticast } from '../addr.ts';
 import { addTimestamp, control32, parseControl } from '../cmsg.ts';
 import * as C from '../constants.ts';
-import { RTN_BROADCAST, RTN_LOCAL, RTN_UNICAST } from '../fib.ts';
+import { RTN_BROADCAST, RTN_ANYCAST, RTN_LOCAL, RTN_UNICAST } from '../fib.ts';
 import { InetSocket } from '../inet.ts';
 import type { NetNamespace } from '../namespace.ts';
 import type { Packet } from '../packet.ts';
 import { answerOptions, pathWith } from '../options4.ts';
 import { nearest, query } from '../routing.ts';
 import type { Path } from '../routing.ts';
-import { addressFamily, readInet } from '../sockaddr.ts';
+import { addressFamily } from '../sockaddr.ts';
 import type { OptionInput, OptionValue } from '../sockopt.ts';
 import type { Message, Socket } from '../socket.ts';
 import { Conn, WAIT_RTO } from './conn.ts';
@@ -30,7 +30,7 @@ import { Segment } from './queues.ts';
 import { getTcpOption, setTcpOption } from './options.ts';
 import { readSyn } from './receive.ts';
 import { pushOut, sendReset, sendSyn } from './send.ts';
-import { CLOSE, FIN_WAIT2, LISTEN, maySend, SYN_RECV, SYN_SENT, TIME_WAIT } from './states.ts';
+import { CLOSE, ESTABLISHED, FIN_WAIT2, LISTEN, maySend, SYN_RECV, SYN_SENT, TIME_WAIT } from './states.ts';
 
 const SIOCINQ = 0x541b;
 const SIOCOUTQ = 0x5411;
@@ -101,6 +101,10 @@ export class TcpSocket extends InetSocket {
   fastOpenConnect = false;
   fastOpenNoCookie = false;
   txDelay = 0;
+  /** Keys for TCP Fast Open cookies, one or two of them. */
+  fastOpenKey: Uint8Array = new Uint8Array(0);
+  /** The longest time between two attempts to send something, in milliseconds. */
+  longestRto: number;
   private zeroCopies = 0;
 
   constructor(task: TaskContext | null, ns: NetNamespace, family: number) {
@@ -112,13 +116,32 @@ export class TcpSocket extends InetSocket {
     this.keepInterval = sysctl.tcp_keepalive_intvl * 1e9;
     this.keepCount = sysctl.tcp_keepalive_probes;
     this.congestion = sysctl.tcp_congestion_control;
+    this.longestRto = sysctl.tcp_rto_max_ms;
   }
 
+  override get settled(): boolean {
+    return this.state !== CLOSE || (this.localPort !== 0 && !this.portGone);
+  }
   get state(): number {
     if (this.accepting) return LISTEN;
     const { conn } = this;
     // The connection may linger on, but for the program it is over.
     return conn === null || conn.state === TIME_WAIT ? CLOSE : conn.state;
+  }
+  override get convertible(): boolean {
+    return true;
+  }
+  override get established(): boolean {
+    return this.state === ESTABLISHED;
+  }
+  override get countable(): boolean {
+    return this.state !== CLOSE && this.state !== LISTEN;
+  }
+  /** Room for so much is made as well, unless the program chose the size of the buffer itself. */
+  override setLowWater(v: number): void {
+    const most = Math.floor((this.receiveBufferLocked ? this.receiveBuffer : this.ns.sysctl.tcp_rmem[2]) / 2);
+    this.receiveLowWater = v < 0 ? most : Math.min(v || 1, most);
+    if (!this.receiveBufferLocked) this.receiveBuffer = Math.max(this.receiveBuffer, this.receiveLowWater * 2);
   }
   override get listening(): boolean {
     return this.accepting;
@@ -130,15 +153,16 @@ export class TcpSocket extends InetSocket {
     task.cred.domain?.demandPort(this.family, address, NET_BIND_TCP);
     const e = this.readBind(task, address);
     if (isMulticast(e.ip) || (typeof e.ip === 'number' && e.ip !== 0 && this.ns.routes.addressType(e.ip) === RTN_BROADCAST)) fail(EADDRNOTAVAIL);
-    if (this.state !== CLOSE || (this.localPort !== 0 && !this.portGone)) fail(EINVAL);
+    if (this.settled) fail(EINVAL);
     if (e.port === 0 && this.bindWithoutPort) {
       this.forgetPort();
       this.localIp = e.ip;
       this.ipByUser = true;
+      this.settleFamily(e.ip);
       return;
     }
     // Also what an earlier bind left is gone if this one fails.
-    this.localIp = this.family === C.AF_INET6 ? ANY6 : 0;
+    this.localIp = this.anyIp;
     this.ns.tcp.claim(this, e.ip, e.port);
     this.portGone = false;
     this.localIp = e.ip;
@@ -146,9 +170,8 @@ export class TcpSocket extends InetSocket {
     this.portByUser = true;
     this.portAsked = e.port !== 0;
     // Once chosen, the address stays when a connection ends, even if it was chosen before the latest bind.
-    this.ipByUser ||= !isAny(e.ip);
-    if (typeof e.ip === 'string') this.scope = e.scope;
-    if (e.scope && this.boundDevice === 0) this.boundDevice = e.scope;
+    this.ipByUser ||= !isAny(e.ip) || typeof e.ip !== typeof this.anyIp;
+    this.settleFamily(e.ip);
   }
 
   override connect(task: TaskContext, address: Uint8Array, nonBlocking: boolean): Maybe<number> {
@@ -201,26 +224,24 @@ export class TcpSocket extends InetSocket {
     this.progress = IDLE;
     this.conn = null;
     this.readShut = this.writeShut = false;
-    if (!this.ipByUser) this.localIp = this.family === C.AF_INET6 ? ANY6 : 0;
+    if (!this.ipByUser) this.localIp = this.anyIp;
     this.remoteIp = null;
     return -(this.takeError() || ECONNABORTED);
   }
 
   /** Send the first SYN. */
   open(address: Uint8Array): void {
-    const e = readInet(address, this.family);
-    let { ip } = e;
-    if (this.family === C.AF_INET6 && typeof ip === 'number' && this.v6only) fail(ENETUNREACH);
-    if (ip === ANY6) ip = LOOPBACK6;
+    const e = this.readPeer(address);
+    const { ip } = e;
+    const label = this.labelFor(e);
     const choice = this.choice(ip, e.scope);
     this.wasConnected ||= !this.spent;
     const src = isAny(this.localIp) ? null : this.localIp;
-    if (src !== null && typeof src !== typeof ip) fail(ENETUNREACH);
     const pathFrom = (from: Ip | null, to = ip): Path => {
       const path = pathWith(
         this.ns.routes,
         query(to, {
-          src: from, oif: choice.oif, tos: choice.tos, mark: choice.mark, uid: this.creator.uid, protocol: C.IPPROTO_TCP,
+          src: typeof from === typeof to ? from : null, oif: choice.oif, tos: choice.tos, mark: choice.mark, uid: this.creator.uid, protocol: C.IPPROTO_TCP,
           sport: this.localPort, dport: e.port, minScope: nearest(ip, choice.direct),
         }),
         typeof ip === 'number' ? this.ipOptions : null,
@@ -229,7 +250,8 @@ export class TcpSocket extends InetSocket {
         if (path === -ENETUNREACH) this.ns.mib.ip.OutNoRoutes++;
         return fail(-path);
       }
-      return path.type === RTN_UNICAST || path.type === RTN_LOCAL ? path : fail(ENETUNREACH);
+      if (typeof to === 'string' && typeof this.localIp === 'number') fail(EAFNOSUPPORT);
+      return path.type === RTN_UNICAST || path.type === RTN_LOCAL || path.type === RTN_ANYCAST ? path : fail(ENETUNREACH);
     };
     let path = pathFrom(src);
     // Rules can look at the source, which is only known now, and at the port, which has to fit the source.
@@ -248,13 +270,14 @@ export class TcpSocket extends InetSocket {
     this.localIp = path.src;
     if (this.spent) {
       // Noticed so late that it has the same effect on names as an attempt that failed.
-      if (!this.ipByUser) this.localIp = this.family === C.AF_INET6 ? ANY6 : 0;
+      if (!this.ipByUser) this.localIp = this.anyIp;
       this.givePortBack();
       fail(EINVAL);
     }
     this.remoteIp = path.dst;
     this.remotePort = e.port;
     this.scope = e.scope;
+    this.flowLabel = label;
     this.pendingError = 0;
     this.errors.length = 0;
     this.progress = CONNECTING;
@@ -279,7 +302,7 @@ export class TcpSocket extends InetSocket {
     this.remoteIp = null;
     this.remotePort = 0;
     this.readShut = this.writeShut = false;
-    if (!this.ipByUser) this.localIp = this.family === C.AF_INET6 ? ANY6 : 0;
+    if (!this.ipByUser) this.localIp = this.anyIp;
   }
 
   /** Only a port that the program asked for outlives the connection. The old number can still be seen. */
@@ -297,6 +320,9 @@ export class TcpSocket extends InetSocket {
   override address(peer: boolean): Uint8Array {
     if (peer && (this.conn === null || this.state === CLOSE || this.state === SYN_SENT)) return fail(ENOTCONN);
     return super.address(peer);
+  }
+  override get peerLabel(): number {
+    return this.conn?.callerLabel ?? 0;
   }
   /** Also when the other end is gone already. */
   override acceptedFrom(): Uint8Array {
@@ -377,7 +403,8 @@ export class TcpSocket extends InetSocket {
     const { sysctl } = ns;
     const most = this.receiveBufferLocked ? Math.max(this.receiveBuffer, sysctl.rmem_max) : Math.max(sysctl.tcp_rmem[2], sysctl.rmem_max);
     while (c.receiveScale < 14 && most / 2 ** c.receiveScale > 65535) c.receiveScale++;
-    readSyn(c, h);
+    readSyn(c, p, h);
+    c.callerLabel = c.peerLabel;
     if (this.saveSyn) c.savedSyn = p.buf.slice(this.saveSyn === 2 && p.mac >= 0 ? p.mac : p.net, p.transport + h.size);
     this.opening.add(c);
     ns.tcp.add(c);
@@ -452,6 +479,7 @@ export class TcpSocket extends InetSocket {
     s.boundDevice = this.boundDevice;
     s.ipByUser = this.ipByUser;
     s.wasConnected = true;
+    s.incomingCpu = 0;
     s.readShut = (this.bequest & 1) !== 0;
     s.writeShut = (this.bequest & 2) !== 0;
     s.progress = CONNECTED;
@@ -855,10 +883,10 @@ export class TcpSocket extends InetSocket {
 const INHERITED: readonly string[] = [
   'debug', 'reuseAddress', 'reusePort', 'keepAlive', 'broadcast', 'dontRoute', 'oobInline', 'linger', 'mark', 'receiveBuffer',
   'sendBuffer', 'receiveBufferLocked', 'sendBufferLocked', 'receiveLowWater', 'receiveTimeout', 'sendTimeout', 'timestamps', 'timestampsNew',
-  'timestamping', 'passCredentials', 'busyPoll', 'maxPacingRate', 'zeroCopy', 'selectErrorQueue', 'ttl', 'tos',
+  'timestamping', 'reportPriority', 'departure', 'departs', 'busyPoll', 'maxPacingRate', 'zeroCopy', 'selectErrorQueue', 'ttl', 'tos',
   'pmtuMode', 'recvErr', 'recvPktinfo', 'recvTtl', 'recvTos', 'freeBind', 'transparent', 'minTtl', 'multicastTtl', 'multicastLoop', 'v6only',
   'hops6', 'tclass', 'multicastHops6', 'multicastLoop6', 'pmtuMode6', 'recvErr6', 'news6', 'headers6', 'minHops6',
-  'noDelay', 'cork', 'maxSegment', 'keepIdle', 'keepInterval', 'keepCount', 'synRetries', 'finWait2', 'windowClamp', 'congestion',
+  'autoFlowLabel', 'sendsFlow', 'reflectsLabel', 'addressPreferences',  'noDelay', 'cork', 'maxSegment', 'keepIdle', 'keepInterval', 'keepCount', 'synRetries', 'finWait2', 'windowClamp', 'congestion',
   'noCheck', 'reportOverflow', 'peekOffset', 'noFcs', 'recvOptions', 'returnOptions', 'bindWithoutPort', 'multicastAll', 'quickAck', 'saveSyn',
-  'thinLinear', 'userTimeout', 'unsentLowWater', 'reportQueue', 'txDelay', 'portRange',
+  'thinLinear', 'userTimeout', 'unsentLowWater', 'reportQueue', 'txDelay', 'portRange', 'longestRto',
 ];

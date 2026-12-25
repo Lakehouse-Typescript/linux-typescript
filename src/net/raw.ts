@@ -1,13 +1,12 @@
 /** Raw sockets, raw(7), and the ping sockets of icmp(7). */
 import type { TaskContext } from '../kernel/context.ts';
 import {
-  EACCES, EADDRINUSE, EADDRNOTAVAIL, EAFNOSUPPORT, EAGAIN, EDESTADDRREQ, EFAULT, EINVAL, EMSGSIZE, ENETUNREACH, ENOBUFS, ENOPROTOOPT, ENOTCONN, EOPNOTSUPP, EPIPE, EPROTONOSUPPORT, fail,
+  EACCES, EADDRINUSE, EADDRNOTAVAIL, EAFNOSUPPORT, EAGAIN, EDESTADDRREQ, EFAULT, EINVAL, EMSGSIZE, ENETUNREACH, ENODEV, ENOBUFS, ENOPROTOOPT, ENOTCONN, EOPNOTSUPP, EPIPE, EPROTONOSUPPORT, fail,
 } from '../kernel/errno.ts';
 import type { Maybe } from '../kernel/wait.ts';
 import { concat } from '../lib/bytes.ts';
 import { StructWriter } from '../lib/struct.ts';
-import type { Ip } from './addr.ts';
-import { ANY6, isAny, isMulticast, readIp4, readIp6, writeIp } from './addr.ts';
+import { ANY6, isAny, isMulticast, LOOPBACK6, needsScope, readIp4, readIp6, writeIp } from './addr.ts';
 import { checksum, get16, get32, put16 } from './checksum.ts';
 import * as C from './constants.ts';
 import type { NetDevice } from './device.ts';
@@ -54,31 +53,30 @@ abstract class MessageSocket extends InetSocket {
   override connect(_task: TaskContext, address: Uint8Array): number {
     if (addressFamily(address) === C.AF_UNSPEC) {
       this.remoteIp = null;
-      this.remotePort = 0;
+      this.remotePort = this.flowLabel = 0;
       this.setPath(null);
+      this.boundDevice = 0;
       this.disconnected();
       return 0;
     }
     this.connecting();
-    const e = this.checkFamily(readInet(address, this.family));
-    if (!this.bound) this.localIp = this.noAddress;
+    // An IPv6 raw socket can have an IPv4 peer, although nothing can be sent there.
+    const e = this.readPeer(address);
+    const label = this.labelFor(e);
+    if (!this.bound && this.family === C.AF_INET) this.localIp = 0;
     const path = this.routeToPeer(e);
     if (isAny(this.localIp)) this.localIp = path.src;
     this.remoteIp = path.dst;
     this.remotePort = e.port;
     this.scope = e.scope;
+    this.flowLabel = label;
     this.setPath(path);
     return 0;
   }
   protected abstract disconnected(): void;
   protected connecting(): void {}
-  protected get noAddress(): Ip {
-    return this.family === C.AF_INET6 ? ANY6 : 0;
-  }
-  private checkFamily(e: Endpoint): Endpoint {
-    if (this.family === C.AF_INET6 && typeof e.ip === 'number') fail(ENETUNREACH);
-    return e;
-  }
+  /** Where to send to. */
+  protected abstract readName6(b: Uint8Array): Endpoint;
 
   override send(task: TaskContext, m: Message): Maybe<number> {
     const size = m.data.left;
@@ -88,14 +86,17 @@ abstract class MessageSocket extends InetSocket {
     const early = this.check(m);
     if (typeof early === 'number') return early;
     let e: Endpoint;
-    if (m.name && !(m.name.length === 0 && this.type === C.SOCK_RAW)) {
+    if (m.name && this.family === C.AF_INET6) e = this.readName6(m.name);
+    else if (m.name && !(m.name.length === 0 && this.type === C.SOCK_RAW)) {
       if (m.name.length < 16) return -EINVAL;
       if (this.type === C.SOCK_DGRAM && addressFamily(m.name) === C.AF_UNSPEC) return -EAFNOSUPPORT;
-      e = this.checkFamily(readInet(m.name, this.family));
-    } else if (this.remoteIp !== null) e = { ip: this.remoteIp, port: this.remotePort, scope: this.scope };
+      e = readInet(m.name, this.family);
+    } else if (typeof this.remoteIp === 'number' && this.family === C.AF_INET6) return this.type === C.SOCK_RAW ? -ENETUNREACH : -EINVAL;
+    else if (this.remoteIp !== null) e = { ip: this.remoteIp, port: this.remotePort, scope: this.scope, flow: this.flowLabel };
     else return -EDESTADDRREQ;
     if (this.pendingError && this.type !== C.SOCK_RAW) return -this.takeError();
     const choice = this.choice(e.ip, e.scope);
+    if (!m.name || this.sendsFlow) this.chooseFlow(choice, e.flow);
     if (m.flags & C.MSG_DONTROUTE) choice.direct = true;
     if (m.control && m.control.length > 0) this.readControl(task, m.control, choice, e.ip);
     const r = this.transmit(early ?? m.data.takeAll(), e, choice, (m.flags & C.MSG_MORE) !== 0);
@@ -135,10 +136,10 @@ abstract class MessageSocket extends InetSocket {
     this.countIcmp(protocol, p.buf[p.off]!);
     p.sock = this;
     p.mark = choice.mark;
-    p.priority = this.priority;
+    p.priority = choice.priority;
     const o = { protocol, ttl, tos: choice.tos, dontFragment };
     if (v4) return this.outcome(this.ns.ip4.send(p, path, { ...o, options, noLoop: !this.multicastLoop }));
-    return this.outcome(this.ns.ip6.send(p, path, { ...o, headers, noLoop: !this.multicastLoop6 }));
+    return this.outcome(this.ns.ip6.send(p, path, { ...o, headers, flow: this.flowOf(path, choice, 0), noLoop: !this.multicastLoop6 }));
   }
   /** Programs that did not ask for errors are not told about packets that got lost. */
   protected outcome(e: number): number {
@@ -210,7 +211,7 @@ export class RawSocket extends MessageSocket {
   }
 
   override bind(task: TaskContext, address: Uint8Array): void {
-    if (this.remoteIp !== null) fail(EINVAL);
+    if (this.remoteIp !== null && this.family === C.AF_INET) fail(EINVAL);
     // The port has no meaning here, and nobody looks at the family.
     const b = address.slice();
     if (b.length >= 4) b[2] = b[3] = 0;
@@ -218,11 +219,25 @@ export class RawSocket extends MessageSocket {
     const e = this.readBind(task, b);
     this.localIp = e.ip;
     this.bound = !isAny(e.ip);
-    if (e.scope && this.boundDevice === 0) this.boundDevice = e.scope;
+  }
+  override get settled(): boolean {
+    return this.remoteIp !== null;
+  }
+  protected override readName6(b: Uint8Array): Endpoint {
+    if (b.length < 24) fail(EINVAL);
+    const given = addressFamily(b);
+    if (given !== C.AF_INET6 && given !== C.AF_UNSPEC) fail(EAFNOSUPPORT);
+    const like = b.slice();
+    like[0] = C.AF_INET6;
+    const e = readInet(like, C.AF_INET6);
+    // The port is the protocol, if anything.
+    if (e.port !== 0 && (this.headerIncluded ? e.port > 255 : e.port !== this.protocol)) fail(EINVAL);
+    if (typeof e.ip === 'number') fail(ENETUNREACH);
+    return e.ip === ANY6 ? { ...e, ip: LOOPBACK6 } : e;
   }
   /** Connecting to nobody takes everything away, and nothing arrives any more. */
   protected override disconnected(): void {
-    this.localIp = this.noAddress;
+    this.localIp = this.anyIp;
     this.retired = true;
     this.ns.raw.remove(this);
   }
@@ -278,7 +293,7 @@ export class RawSocket extends MessageSocket {
     b.set(data, at);
     p.net = at;
     p.mark = choice.mark;
-    p.priority = this.priority;
+    p.priority = choice.priority;
     p.sock = this;
     if (typeof path.dst === 'string') {
       if (data.length < 40) return -EINVAL;
@@ -335,7 +350,9 @@ export class RawSocket extends MessageSocket {
       let v = 0;
       b.forEach((x, i) => (v |= x << (i * 8)));
       this.icmpFilter = v;
-    } else if (level === C.SOL_ICMPV6 && name === FILTER_OPTION && this.family === C.AF_INET6) {
+    } else if (level === C.SOL_ICMPV6 && this.family === C.AF_INET6) {
+      if (this.protocol !== C.IPPROTO_ICMPV6) fail(EOPNOTSUPP);
+      if (name !== FILTER_OPTION) fail(ENOPROTOOPT);
       const b = value.bytes(32);
       const next = new Uint8Array(32);
       next.set(b);
@@ -357,9 +374,17 @@ export class RawSocket extends MessageSocket {
       if (this.protocol !== C.IPPROTO_ICMP) fail(EOPNOTSUPP);
       return new StructWriter(4).u32(this.icmpFilter >>> 0).bytes;
     }
-    if (level === C.SOL_ICMPV6 && name === FILTER_OPTION && this.family === C.AF_INET6) return new Uint8Array(this.icmp6Filter.slice().buffer);
-    if (level === C.SOL_RAW && name === C.IPV6_CHECKSUM && this.family === C.AF_INET6) return this.sumAt;
+    if (this.family === C.AF_INET) return fail(level === C.SOL_RAW ? ENOPROTOOPT : EOPNOTSUPP);
+    if (level === C.SOL_ICMPV6) {
+      if (this.protocol !== C.IPPROTO_ICMPV6) fail(EOPNOTSUPP);
+      if (name === FILTER_OPTION) return new Uint8Array(this.icmp6Filter.slice().buffer);
+    }
+    if ((level === C.SOL_RAW || level === C.SOL_IPV6) && name === C.IPV6_CHECKSUM) return this.sumAt;
     return fail(ENOPROTOOPT);
+  }
+  protected override getLevelOption(task: TaskContext, level: number, name: number, length: number, input: OptionInput): OptionValue {
+    if (level === C.SOL_IPV6 && name === C.IPV6_CHECKSUM && this.family === C.AF_INET6) return this.sumAt;
+    return super.getLevelOption(task, level, name, length, input);
   }
 
   protected override shut(): void {
@@ -377,19 +402,42 @@ export class PingSocket extends MessageSocket {
     super(task, ns, family, C.SOCK_DGRAM, protocol);
     this.inbox.hidesLength = true;
     this.least = 8;
+    this.v6only = family === C.AF_INET6;
   }
 
   override bind(task: TaskContext, address: Uint8Array): void {
     const b = address.slice();
     const port = b.length >= 4 ? get16(b, 2) : 0;
     if (b.length >= 4) b[2] = b[3] = 0;
-    const e = this.readBind(task, b);
+    const e = this.family === C.AF_INET6 ? this.readBind6(b) : this.readBind(task, b);
     if (isMulticast(e.ip) || (typeof e.ip === 'number' && e.ip !== 0 && this.ns.routes.addressType(e.ip) === RTN_BROADCAST)) fail(EADDRNOTAVAIL);
     if (this.localPort !== 0) fail(EINVAL);
     this.ns.raw.claimId(this, port);
     this.localIp = e.ip;
     this.bound = !isAny(e.ip);
     this.idByUser = port !== 0;
+    if (needsScope(e.ip)) this.boundDevice = e.scope;
+  }
+  private readBind6(b: Uint8Array): Endpoint {
+    if (b.length < 28) fail(EINVAL);
+    if (addressFamily(b) !== C.AF_INET6) fail(EAFNOSUPPORT);
+    const e = readInet(b, C.AF_INET6);
+    if (typeof e.ip === 'number' || isMulticast(e.ip) || (needsScope(e.ip) && e.scope === 0)) fail(EINVAL);
+    if (e.scope && !this.ns.devices.has(e.scope)) fail(ENODEV);
+    this.needLocal(e);
+    return e;
+  }
+  protected override readName6(b: Uint8Array): Endpoint {
+    if (b.length < 28) fail(EINVAL);
+    if (addressFamily(b) !== C.AF_INET6) fail(EAFNOSUPPORT);
+    const e = readInet(b, C.AF_INET6);
+    if (typeof e.ip === 'number') fail(EINVAL);
+    if (e.ip === ANY6) fail(ENETUNREACH);
+    if (needsScope(e.ip)) {
+      if (this.boundDevice && e.scope && this.boundDevice !== e.scope) fail(EINVAL);
+      e.scope ||= this.boundDevice || (isMulticast(e.ip) ? this.sendDevice6 || this.multicastDevice6 : this.unicastDevice6) || fail(EINVAL);
+    }
+    return e;
   }
   override send(task: TaskContext, m: Message): Maybe<number> {
     // Even a send that fails gives the socket an identifier.
@@ -405,7 +453,7 @@ export class PingSocket extends MessageSocket {
     if (this.localPort === 0) this.ns.raw.claimId(this, 0);
   }
   protected override disconnected(): void {
-    if (!this.bound) this.localIp = this.noAddress;
+    if (!this.bound) this.localIp = this.anyIp;
     if (this.idByUser || this.localPort === 0) return;
     this.ns.raw.releaseId(this);
     this.localPort = 0;
@@ -481,6 +529,18 @@ export class RawSockets {
     let taken = false;
     for (const s of [...this.sockets]) {
       if (!s.routerAlert || s.protocol !== p.proto || (s.boundDevice !== 0 && s.boundDevice !== dev.index)) continue;
+      p.flatten();
+      s.keep(p, p.net);
+      taken = true;
+    }
+    return taken;
+  }
+
+  /** The same for IPv6, where programs name the value that they wait for. */
+  alert6(p: Packet): boolean {
+    let taken = false;
+    for (const s of [...this.sockets]) {
+      if (s.protocol !== C.IPPROTO_RAW || s.routerAlert6 !== p.alert || (s.boundDevice !== 0 && s.boundDevice !== p.dev?.index)) continue;
       p.flatten();
       s.keep(p, p.net);
       taken = true;

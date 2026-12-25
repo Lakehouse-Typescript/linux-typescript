@@ -3,7 +3,7 @@ import { EAFNOSUPPORT, EINVAL, fail } from '../kernel/errno.ts';
 import { StructWriter } from '../lib/struct.ts';
 import { fromMapped, isMapped, readIp4, readIp6, toMapped, writeIp } from './addr.ts';
 import type { Ip } from './addr.ts';
-import { get16, put16 } from './checksum.ts';
+import { get16, get32, put16 } from './checksum.ts';
 import { AF_INET, AF_INET6, AF_PACKET, AF_UNSPEC } from './constants.ts';
 
 export interface Endpoint {
@@ -11,6 +11,8 @@ export interface Endpoint {
   port: number;
   /** Interface of a link-local address, 0 when it does not matter. */
   scope: number;
+  /** Flow label. */
+  flow?: number;
 }
 
 export function addressFamily(b: Uint8Array): number {
@@ -45,7 +47,7 @@ export function readInet(b: Uint8Array, family: number): Endpoint {
     if (b.length < 24) fail(EINVAL);
     const ip = readIp6(b, 8);
     const scope = b.length >= 28 ? (b[24]! | (b[25]! << 8) | (b[26]! << 16) | (b[27]! << 24)) >>> 0 : 0;
-    return { ip: isMapped(ip) ? fromMapped(ip) : ip, port: get16(b, 2), scope };
+    return { ip: isMapped(ip) ? fromMapped(ip) : ip, port: get16(b, 2), scope, flow: get32(b, 4) & 0xfffff };
   }
   if (given !== AF_INET && !(given === AF_UNSPEC && family === AF_INET)) fail(EAFNOSUPPORT);
   if (b.length < 16) fail(EINVAL);

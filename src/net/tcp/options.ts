@@ -13,16 +13,23 @@ import type { TcpSocket } from './socket.ts';
 import { CLOSE, LISTEN, maySend } from './states.ts';
 
 const TCP_RTO_MAX_MS = 44;
+// Known, but only for what is not supported.
+const MD5SIG = 14;
+const REPAIR_QUEUE = 20;
+const QUEUE_SEQ = 21;
+const REPAIR_OPTIONS = 22;
+const REPAIR_WINDOW = 29;
+const MD5SIG_EXT = 32;
 
 function between(v: number, low: number, high: number): number {
   return v < low || v > high ? fail(EINVAL) : v;
 }
 
-/** TCP_DEFER_ACCEPT is kept as a number of SYN-ACK retransmissions, which take 1, 3, 7, ... seconds. */
+/** TCP_DEFER_ACCEPT is kept as a number of SYN-ACK retransmissions, which take 1, 3, 7, ... seconds and later 2 minutes each. */
 function wholePeriods(seconds: number): number {
   if (seconds <= 0) return 0;
   let total = 1;
-  while (total < seconds && total < 127) total = total * 2 + 1;
+  for (let n = 1; total < seconds && n < 255; n++) total += Math.min(total + 1, 120);
   return total;
 }
 
@@ -37,7 +44,11 @@ export function setTcpOption(task: TaskContext, s: TcpSocket, level: number, nam
     return;
   }
   if (name === C.TCP_ULP) return fail(value.length < 1 ? EINVAL : ENOENT);
-  if (name === C.TCP_FASTOPEN_KEY) return;
+  if (name === C.TCP_FASTOPEN_KEY) {
+    if (value.length !== 16 && value.length !== 32) fail(EINVAL);
+    s.fastOpenKey = value.bytes().slice();
+    return;
+  }
   const v = value.int();
   const { conn } = s;
   switch (name) {
@@ -104,12 +115,11 @@ export function setTcpOption(task: TaskContext, s: TcpSocket, level: number, nam
       between(v, 0, 1);
       break;
     case C.TCP_SAVE_SYN:
-      if (v < 0) fail(EINVAL);
-      s.saveSyn = v;
+      s.saveSyn = between(v, 0, 2);
       break;
     case C.TCP_FASTOPEN:
       if (v < 0 || (s.state !== CLOSE && s.state !== LISTEN)) fail(EINVAL);
-      s.fastOpen = v;
+      s.fastOpen = Math.min(v, s.ns.sysctl.somaxconn);
       break;
     case C.TCP_FASTOPEN_CONNECT:
       between(v, 0, 1);
@@ -123,16 +133,25 @@ export function setTcpOption(task: TaskContext, s: TcpSocket, level: number, nam
       s.reportQueue = between(v, 0, 1) !== 0;
       break;
     case C.TCP_TX_DELAY:
-      s.txDelay = v;
+      s.txDelay = v < 0 ? fail(EINVAL) : v;
       break;
     case C.TCP_REPAIR:
       // Freezing connections for CRIU is not supported. Leaving that mode is.
       if (!netAdmin(task, s)) fail(EPERM);
-      if (v === 1) fail(EPERM);
+      if (between(v, -1, 1) === 1) fail(EPERM);
       break;
     case C.TCP_TIMESTAMP:
+    case REPAIR_QUEUE:
+    case REPAIR_WINDOW:
       return fail(EPERM);
     case TCP_RTO_MAX_MS:
+      // In the steps of the clock.
+      s.longestRto = Math.ceil(between(v, 1000, 120000) / 4) * 4;
+      break;
+    case REPAIR_OPTIONS:
+    case QUEUE_SEQ:
+    case MD5SIG:
+    case MD5SIG_EXT:
       return fail(EINVAL);
     default:
       fail(ENOPROTOOPT);
@@ -146,7 +165,7 @@ const name16 = (text: string): Uint8Array => {
 };
 
 export function getTcpOption(_task: TaskContext, s: TcpSocket, level: number, name: number, length: number): OptionValue {
-  if (level !== C.SOL_TCP) fail(EOPNOTSUPP);
+  if (level !== C.SOL_TCP) fail(s.family === C.AF_INET ? EOPNOTSUPP : ENOPROTOOPT);
   const { conn } = s;
   const { sysctl } = s.ns;
   switch (name) {
@@ -180,7 +199,7 @@ export function getTcpOption(_task: TaskContext, s: TcpSocket, level: number, na
     case C.TCP_FASTOPEN: return s.fastOpen;
     case C.TCP_FASTOPEN_CONNECT: return s.fastOpenConnect ? 1 : 0;
     case C.TCP_FASTOPEN_NO_COOKIE: return s.fastOpenNoCookie ? 1 : 0;
-    case C.TCP_FASTOPEN_KEY: return new Uint8Array(0);
+    case C.TCP_FASTOPEN_KEY: return s.fastOpenKey;
     case C.TCP_ULP: return new Uint8Array(0);
     case C.TCP_INQ: return s.reportQueue ? 1 : 0;
     case C.TCP_TX_DELAY: return s.txDelay;
@@ -188,10 +207,10 @@ export function getTcpOption(_task: TaskContext, s: TcpSocket, level: number, na
     case C.TCP_TIMESTAMP: return conn ? conn.stamp() | 0 : Math.floor(s.ns.kernel.now() / 1e6) | 0;
     case C.TCP_CC_INFO: return new Uint8Array(0);
     case C.TCP_IS_MPTCP: return 0;
-    case TCP_RTO_MAX_MS: return sysctl.tcp_rto_max_ms;
-    case 20:
-    case 21:
-    case 29:
+    case TCP_RTO_MAX_MS: return s.longestRto;
+    case REPAIR_QUEUE:
+    case QUEUE_SEQ:
+    case REPAIR_WINDOW:
     case C.TCP_ZEROCOPY_RECEIVE: return fail(EINVAL);
     default: return fail(ENOPROTOOPT);
   }

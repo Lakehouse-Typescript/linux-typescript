@@ -1,16 +1,21 @@
 /** The smaller parts of rtnetlink: queueing, settings of devices, numbers of namespaces, statistics. */
-import { EEXIST, EINVAL, ENODEV, ENOENT, ENOSPC, EOPNOTSUPP, ESRCH } from '../../../kernel/errno.ts';
-import { ipBytes } from '../../addr.ts';
+import { EEXIST, EINVAL, ENODEV, ENOSPC, EOPNOTSUPP, ESRCH } from '../../../kernel/errno.ts';
+import { familyOf, ipBits, ipBytes } from '../../addr.ts';
+import type { Ip, Ip6 } from '../../addr.ts';
 import { Bridge } from '../../bridge.ts';
-import { AF_BRIDGE, AF_INET, AF_INET6, AF_UNSPEC, IFF_LOOPBACK } from '../../constants.ts';
+import { AF_BRIDGE, AF_INET, AF_INET6, AF_UNSPEC } from '../../constants.ts';
 import { QUEUED_PACKET } from '../../conf.ts';
 import type { DeviceConf4, DeviceConf6, NeighbourConf } from '../../conf.ts';
 import type { NetDevice } from '../../device.ts';
-import type { NetNamespace } from '../../namespace.ts';
+import { RT_SCOPE_SITE } from '../../fib.ts';
+import type { NetconfKey, NetNamespace } from '../../namespace.ts';
 import { refuse, Writer } from '../attributes.ts';
 import type { Answer, Reply } from '../socket.ts';
 import { queueKind, writeStats64 } from './links.ts';
-import { GROUP_NSID, namespaceId, RTM_DELNETCONF, RTM_NEWNEIGHTBL, RTM_NEWNETCONF, RTM_NEWNSID, RTM_NEWQDISC, RTM_NEWSTATS } from './message.ts';
+import {
+  GROUP_NSID, namespaceId, RTM_DELANYCAST, RTM_DELMULTICAST, RTM_DELNETCONF, RTM_NEWANYCAST, RTM_NEWMULTICAST, RTM_NEWNEIGHTBL, RTM_NEWNETCONF, RTM_NEWNSID,
+  RTM_NEWQDISC, RTM_NEWSTATS, ticks,
+} from './message.ts';
 import type { Handler, Query } from './message.ts';
 
 const byIndex = (ns: NetNamespace): NetDevice[] => [...ns.devices.values()].sort((x, y) => x.index - y.index);
@@ -33,11 +38,11 @@ export const getQdisc: Handler = {
       yield { type: RTM_NEWQDISC, body: w.finish() };
     }
   },
-  run: () => refuse(EOPNOTSUPP),
+  run: (q) => refuse(q.ns.devices.has(q.head.getInt32(4, true)) ? EOPNOTSUPP : ENODEV),
 };
 
-/** Kinds of things that do not exist here: classes, filters, next hop objects, address labels. */
-export const nothing = (header: number): Handler => ({ header, dump: () => [], run: () => refuse(ENOENT) });
+/** Kinds of things that do not exist here: classes, filters, next hop objects. */
+export const nothing = (header: number, errno: number): Handler => ({ header, dump: () => [], run: () => refuse(errno) });
 /** Requests to make them. */
 export const unsupported = (text = ''): Handler => ({
   header: 0,
@@ -67,25 +72,40 @@ export function netconfMessage(dev: NetDevice, family: number, gone = false): Re
   if (!gone) return writeConf(family, dev.index, family === AF_INET ? dev.conf4 : dev.conf6);
   return { type: RTM_DELNETCONF, body: new Writer().b(family).b(0).h(0).u32(NETCONFA.IFINDEX, dev.index).finish() };
 }
+const KEYS: Record<NetconfKey, [attribute: number, v4: keyof DeviceConf4, v6: keyof DeviceConf6 | null]> = {
+  forwarding: [NETCONFA.FORWARDING, 'forwarding', 'forwarding'], rp_filter: [NETCONFA.RP_FILTER, 'rp_filter', null],
+  mc_forwarding: [NETCONFA.MC_FORWARDING, 'mc_forwarding', 'mc_forwarding'], bc_forwarding: [NETCONFA.BC_FORWARDING, 'bc_forwarding', null],
+  proxy: [NETCONFA.PROXY_NEIGH, 'proxy_arp', 'proxy_ndp'],
+  ignore_routes_with_linkdown: [NETCONFA.IGNORE_ROUTES_WITH_LINKDOWN, 'ignore_routes_with_linkdown', 'ignore_routes_with_linkdown'],
+};
+/** One setting that somebody changed. */
+export function settingMessage(ns: NetNamespace, family: number, index: number, key: NetconfKey): Reply {
+  const [attribute, v4, v6] = KEYS[key];
+  const c = confOf(ns, family, index);
+  const v = 'rp_filter' in c ? c[v4] : (c as DeviceConf6)[v6!];
+  return { type: RTM_NEWNETCONF, body: new Writer().b(family).b(0).h(0).u32(NETCONFA.IFINDEX, index).u32(attribute, Number(v)).finish() };
+}
 function confOf(ns: NetNamespace, family: number, index: number): DeviceConf4 | DeviceConf6 {
   const v4 = family === AF_INET;
   if (index === IFINDEX_ALL) return v4 ? ns.sysctl.all4 : ns.sysctl.all6;
   if (index === IFINDEX_DEFAULT) return v4 ? ns.sysctl.default4 : ns.sysctl.default6;
   const dev = ns.devices.get(index) ?? refuse(EINVAL);
-  return v4 ? dev.conf4 : dev.conf6;
+  return v4 ? dev.conf4 : dev.inet6 ? dev.conf6 : refuse(EINVAL);
 }
 export const getNetconf: Handler = {
   header: 4,
+  joined: (q) => q.family === AF_INET || q.family === AF_INET6,
   *dump(q) {
     for (const f of [AF_INET, AF_INET6]) {
-      if (q.family !== AF_UNSPEC && q.family !== f) continue;
-      for (const index of [...byIndex(q.ns).map((d) => d.index), IFINDEX_ALL, IFINDEX_DEFAULT]) yield writeConf(f, index, confOf(q.ns, f, index));
+      if (!q.wants(f)) continue;
+      const devices = byIndex(q.ns).filter((d) => f === AF_INET || d.inet6);
+      for (const index of [...devices.map((d) => d.index), IFINDEX_ALL, IFINDEX_DEFAULT]) yield writeConf(f, index, confOf(q.ns, f, index));
     }
   },
   run(q): Answer {
     q.needHeader();
-    const index = (q.attributes.get(NETCONFA.IFINDEX) ?? refuse(EINVAL)).i32;
     if (q.family !== AF_INET && q.family !== AF_INET6) refuse(EOPNOTSUPP);
+    const index = (q.attributes.get(NETCONFA.IFINDEX) ?? refuse(EINVAL)).i32;
     return [writeConf(q.family, index, confOf(q.ns, q.family, index))];
   },
 };
@@ -175,6 +195,7 @@ function statsMessage(dev: NetDevice, mask: number): Reply {
 }
 export const getStats: Handler = {
   header: 12,
+  joined: () => true,
   *dump(q) {
     const mask = q.head.getUint32(8, true);
     if (mask === 0) refuse(EINVAL, 'Filter mask must be set for stats dump');
@@ -187,32 +208,59 @@ export const getStats: Handler = {
   },
 };
 
+/** An address without an end, which nobody has for himself. */
+function sharedAddress(type: number, attribute: number, dev: NetDevice, ip: Ip, since: number, scope: number): Reply {
+  const w = new Writer();
+  w.b(typeof ip === 'number' ? AF_INET : AF_INET6).b(ipBits(ip)).b(0x80).b(scope).w(dev.index);
+  w.bytes(attribute, ipBytes(ip)).nest(6, () => w.w(0xffffffff).w(0xffffffff).w(ticks(since)).w(ticks(since)));
+  return { type, body: w.finish() };
+}
+export const groupMessage = (dev: NetDevice, group: Ip, gone: boolean): Reply =>
+  sharedAddress(gone ? RTM_DELMULTICAST : RTM_NEWMULTICAST, 7, dev, group, dev.ns.groupsFor(group).since(dev, group), 0);
+export const anycastMessage = (dev: NetDevice, ip: Ip6, since: number, gone: boolean): Reply =>
+  sharedAddress(gone ? RTM_DELANYCAST : RTM_NEWANYCAST, 5, dev, ip, since, 0);
+
+/** Which device an answer is limited to. Only exact requests can say that. */
+function onlyDevice(q: Query): number {
+  const index = q.r.sock.strict ? q.head.getInt32(4, true) : 0;
+  return index === 0 || q.ns.devices.has(index) ? index : refuse(ENODEV);
+}
+const siteWide = (ip: Ip): number => (typeof ip === 'string' && ip.charCodeAt(1) === 5 ? RT_SCOPE_SITE : 0);
+
 export const getMulticast: Handler = {
+  only: [AF_INET, AF_INET6],
   header: 8,
+  filtered: (q) => onlyDevice(q) !== 0,
+  joined: () => true,
   *dump(q) {
-    for (const f of [AF_INET, AF_INET6]) {
-      if (q.family !== f) continue;
-      for (const dev of byIndex(q.ns)) {
-        for (const ip of dev.groups.keys()) {
-          if ((typeof ip === 'number') !== (f === AF_INET)) continue;
-          const w = new Writer();
-          w.b(f).b(f === AF_INET ? 32 : 128).b(0x80).b(dev.flags & IFF_LOOPBACK ? 254 : 0).w(dev.index);
-          w.bytes(7, ipBytes(ip)).nest(6, () => w.w(0xffffffff).w(0xffffffff).w(0).w(0));
-          yield { type: q.r.type, body: w.finish() };
-        }
+    const only = onlyDevice(q);
+    for (const dev of byIndex(q.ns)) {
+      if (only !== 0 && dev.index !== only) continue;
+      for (const ip of [...dev.groups.keys()].reverse()) {
+        if (familyOf(ip) === q.family) yield sharedAddress(q.r.type, 7, dev, ip, q.ns.groupsFor(ip).since(dev, ip), siteWide(ip));
       }
     }
+  },
+};
+export const getAnycast: Handler = {
+  only: [AF_INET6],
+  header: 8,
+  filtered: (q) => onlyDevice(q) !== 0,
+  *dump(q) {
+    const only = onlyDevice(q);
+    for (const x of q.ns.anycast.all()) if (only === 0 || x.dev.index === only) yield sharedAddress(q.r.type, 5, x.dev, x.ip, x.since, 0);
   },
 };
 
 export const getMdb: Handler = {
   header: 8,
+  only: [AF_BRIDGE],
   *dump(q) {
-    if (q.family !== AF_BRIDGE) return;
     for (const dev of byIndex(q.ns)) {
       if (!(dev instanceof Bridge)) continue;
       // Groups are not tracked: multicast goes to every port.
       yield { type: q.r.type, body: new Writer().b(0).b(0).h(0).w(dev.index).flag(1).finish() };
     }
   },
+  run: () => refuse(EINVAL),
 };

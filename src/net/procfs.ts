@@ -1,9 +1,12 @@
 /** The files of /proc/net, see proc_pid_net(5). Compared with the output of a real system. */
+import { ALL_NODES, ALL_NODES_HOST, ANY6 } from './addr.ts';
 import type { Ip, Ip4, Ip6 } from './addr.ts';
 import { loggersOf } from './conf.ts';
 import * as C from './constants.ts';
-import { RTAX_ADVMSS, RTAX_RTT, RTAX_WINDOW, RT_TABLE_LOCAL, RT_TABLE_MAIN, RTN_LOCAL, RTN_PROHIBIT, RTN_UNREACHABLE } from './fib.ts';
-import type { Route, Table } from './fib.ts';
+import {
+  routesInOrder, RT_TABLE_LOCAL, RT_TABLE_MAIN, RTAX_ADVMSS, RTAX_RTT, RTAX_WINDOW, RTN_ANYCAST, RTN_LOCAL, RTN_PROHIBIT, RTN_UNREACHABLE,
+} from './fib.ts';
+import type { Route } from './fib.ts';
 import type { Groups } from './groups.ts';
 import { ALL_HOSTS } from './igmp.ts';
 import type { InetSocket } from './inet.ts';
@@ -173,23 +176,30 @@ function groupFilters(groups: Groups, width: number, address: (ip: Ip) => string
 function igmp6File(ns: NetNamespace): string {
   let out = '';
   for (const d of ns.devices.values()) {
-    for (const [ip, users] of d.groups) if (typeof ip === 'string') out += `${left(d.index, 4)} ${left(d.name, 15)} ${plainIp6(ip)} ${pad(users, 5)} 00000004 0\n`;
+    for (const [ip, users] of [...d.groups].reverse()) {
+      if (typeof ip !== 'string') continue;
+      // Nobody hears about the groups of all nodes. The rest was reported before.
+      const flags = ip === ALL_NODES ? (ns.addresses.quiet.has(d) ? 8 : 12) : ip === ALL_NODES_HOST ? 8 : 4;
+      out += `${left(d.index, 4)} ${left(d.name, 15)} ${plainIp6(ip)} ${pad(users, 5)} ${low(flags, 8).toUpperCase()} 0\n`;
+    }
   }
+  return out;
+}
+function anycast6File(ns: NetNamespace): string {
+  let out = '';
+  for (const { dev, ip, users } of ns.anycast.all()) out += `${left(dev.index, 4)} ${left(dev.name, 15)} ${plainIp6(ip)} ${pad(users, 5)}\n`;
   return out;
 }
 
 // ---- addresses, routes, neighbours
 
-/** By address, and the longer prefix first for the same address. */
-export function routesInOrder(t: Table | undefined): Route[] {
-  const all = t ? [...t.all()] : [];
-  const at = new Map(all.map((r, i) => [r, i]));
-  return all.sort((a, b) => (a.dst < b.dst ? -1 : a.dst > b.dst ? 1 : b.prefix - a.prefix || at.get(a)! - at.get(b)!));
-}
-
 const RTF_UP = 1;
 const RTF_GATEWAY = 2;
 const RTF_HOST = 4;
+const RTF_ANYCAST = 0x300000;
+const RTF_NONEXTHOP = 0x200000;
+const RTF_EXPIRES = 0x400000;
+const RTF_LOCAL = 0x80000000;
 const RTF_REJECT = 0x200;
 
 function routeFile(ns: NetNamespace): string {
@@ -210,18 +220,22 @@ function routeFile(ns: NetNamespace): string {
 
 function route6File(ns: NetNamespace): string {
   let out = '';
-  const fib = ns.routes.fib(C.AF_INET6);
-  const none = '\0'.repeat(16);
-  for (const id of fib.tables.keys()) {
-    for (const r of routesInOrder(fib.tables.get(id))) {
+  const line = (r: Route | null, gateway: Ip6, flags: number, name: string): string =>
+    `${plainIp6((r?.dst ?? ANY6) as Ip6)} ${low(r?.prefix ?? 0, 2)} ${plainIp6((r?.src ?? ANY6) as Ip6)} ${low(r?.srcPrefix ?? 0, 2)} ${plainIp6(gateway)} ${low(r?.priority ?? 0xffffffff, 8)} 00000001 00000000 ${low(flags, 8)} ${pad(name, 8)}\n`;
+  for (const table of ns.routes.fib6.listed()) {
+    const all = routesInOrder(table);
+    for (const r of all) {
       for (const hop of r.hops.length > 0 ? r.hops : [null]) {
-        let flags = r.type === RTN_LOCAL && r.table === RT_TABLE_LOCAL ? 0x80000001 : RTF_UP;
+        let flags = r.type === RTN_ANYCAST ? RTF_UP | RTF_ANYCAST : RTF_UP;
+        if (r.type === RTN_LOCAL) flags |= RTF_LOCAL | RTF_NONEXTHOP;
+        else if (hop === null || hop.dev === ns.lo) flags = RTF_NONEXTHOP | RTF_REJECT;
         if (hop?.gateway) flags |= RTF_GATEWAY;
-        if (r.prefix === 128 && !(flags & 0x80000000)) flags |= RTF_HOST;
-        if (hop === null) flags |= RTF_REJECT;
-        out += `${plainIp6(r.dst)} ${low(r.prefix, 2)} ${plainIp6(r.src ?? none)} ${low(r.srcPrefix, 2)} ${plainIp6(typeof hop?.gateway === 'string' ? hop.gateway : none)} ${low(r.priority, 8)} 00000001 00000000 ${low(flags, 8)} ${pad(hop?.dev?.name ?? 'lo', 8)}\n`;
+        if (r.expires !== 0) flags |= RTF_EXPIRES;
+        out += line(r, (hop?.gateway ?? ANY6) as Ip6, flags, hop?.dev?.name ?? 'lo');
       }
     }
+    // What answers when nothing else fits.
+    if (!all.some((r) => r.prefix === 0)) out += line(null, ANY6, RTF_NONEXTHOP | RTF_REJECT, 'lo');
   }
   return out;
 }
@@ -395,9 +409,11 @@ function protocols(ns: NetNamespace): string {
 }
 
 /** The files by name. Each is made when it is read. */
-export function procNetFiles(ns: NetNamespace): Record<string, () => string> {
+/** `seen` is the number of a process for whoever looks. */
+export function procNetFiles(ns: NetNamespace, seen = (pid: number): number => pid): Record<string, () => string> {
   const udp = (v6: boolean, table: UdpTable) => () => datagramFile(ns, table.all(), v6, !v6);
   return {
+    anycast6: () => anycast6File(ns),
     arp: () => arpFile(ns),
     dev: () => devFile(ns),
     dev_mcast: () => devMcast(ns),
@@ -409,6 +425,7 @@ export function procNetFiles(ns: NetNamespace): Record<string, () => string> {
     igmp6: () => igmp6File(ns),
     mcfilter: () => groupFilters(ns.ip4.igmp, 10, (ip) => `0x${(ip as Ip4).toString(16).padStart(8, '0')}`),
     mcfilter6: () => groupFilters(ns.ip6.mld, 32, (ip) => plainIp6(ip as Ip6)),
+    ip6_flowlabel: () => ns.labels.table(seen, (uid) => userOf(ns, uid)),
     ipv6_route: () => route6File(ns),
     netlink: () => ns.netlink?.table() ?? 'sk               Eth Pid        Groups   Rmem     Wmem     Dump  Locks    Drops    Inode\n',
     netstat: () => twoLines('TcpExt', ns.mib.tcpExt) + twoLines('IpExt', ns.mib.ipExt),

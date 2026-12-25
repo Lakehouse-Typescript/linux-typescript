@@ -130,12 +130,18 @@ export abstract class Socket extends OpenFile {
   sendTimeout = Infinity;
   /** SO_TIMESTAMP: 0 off, 1 microseconds, 2 nanoseconds. */
   timestamps = 0;
-  timestampsNew = false;
+  /** SO_TIMESTAMPING. */
   timestamping = 0;
+  /** The last option about them had one of the newer numbers, and so do the messages. */
+  timestampsNew = false;
   passCredentials = false;
   passPidfd = false;
   reportOverflow = false;
   reportMark = false;
+  reportPriority = false;
+  /** SO_TXTIME: the clock for the departure of single messages, and flags. */
+  departure: [clock: number, flags: number] = [0, 0];
+  departs = false;
   peekOffset = -1;
   noFcs = false;
   /** Settings that change nothing here but are remembered, by level and name. */
@@ -234,6 +240,14 @@ export abstract class Socket extends OpenFile {
   /** Memory used by both directions, for SO_MEMINFO and /proc/net/sockstat. */
   get memory(): [receive: number, send: number] {
     return this.queued;
+  }
+  /** How much has to be there for a reader to wake up. */
+  setLowWater(v: number): void {
+    this.receiveLowWater = v < 0 ? 0x7fffffff : v || 1;
+  }
+  /** Whether SOF_TIMESTAMPING_OPT_ID has something to count from. */
+  get countable(): boolean {
+    return true;
   }
   /** A buffer size changed. */
   bufferChanged(): void {}

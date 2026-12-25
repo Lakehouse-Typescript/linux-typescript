@@ -2,6 +2,7 @@
 import { EINVAL, EOPNOTSUPP, fail } from '../kernel/errno.ts';
 import { fromBytes } from '../lib/bytes.ts';
 import type { ByteString } from '../lib/bytes.ts';
+import { ANY6 } from './addr.ts';
 import type { Ip, Ip4, Ip6 } from './addr.ts';
 import { put16 } from './checksum.ts';
 import {
@@ -87,7 +88,7 @@ export abstract class NetDevice {
   scheduled = false;
   /** ARPHRD_*. */
   type = ARPHRD_ETHER;
-  mtu = 1500;
+  private largest = 1500;
   minMtu = 68;
   maxMtu = 65535;
   address: Uint8Array = new Uint8Array(6);
@@ -125,6 +126,11 @@ export abstract class NetDevice {
   conf6!: DeviceConf6;
   neigh4!: NeighbourConf;
   neigh6!: NeighbourConf;
+  /** Takes part in IPv6, which needs an MTU of 1280 bytes, and has begun to use it. */
+  inet6 = false;
+  ready6 = false;
+  /** Second half of the addresses that routers' prefixes lead to, see ip-token(8). */
+  token6: Ip6 = ANY6;
   /** Multicast groups and how many joined. */
   readonly groups = new Map<Ip, number>();
   readonly macGroups = new Map<ByteString, number>();
@@ -141,12 +147,25 @@ export abstract class NetDevice {
     this.name = name;
     this.takeDefaults(ns);
   }
+  get mtu(): number {
+    return this.largest;
+  }
+  /** IPv6 may use less, but starts from here again. */
+  set mtu(v: number) {
+    this.largest = this.conf6.mtu = v;
+  }
   /** Also a device that moves starts with the settings of its new namespace. */
   takeDefaults(ns: NetNamespace): void {
     this.conf4 = new DeviceConf4(ns.sysctl.default4);
-    this.conf6 = new DeviceConf6(ns.sysctl.default6);
     this.neigh4 = new NeighbourConf(ns.stack.neigh4);
+    this.takeDefaults6(ns);
+  }
+  takeDefaults6(ns: NetNamespace): void {
+    this.conf6 = new DeviceConf6(ns.sysctl.default6);
+    this.conf6.mtu = this.largest;
+    if (this.conf6.stable_secret !== null) this.conf6.addr_gen_mode = 2;
     this.neigh6 = new NeighbourConf(ns.stack.neigh6);
+    this.token6 = ANY6;
   }
 
   /** What `ip link add type` calls it, or '' for hardware. */
@@ -362,7 +381,7 @@ export class Loopback extends NetDevice {
     this.maxMtu = 0;
     this.broadcast = new Uint8Array(6);
     this.conf4.disable_policy = this.conf4.disable_xfrm = 1;
-    this.conf6.disable_policy = 1;
+    this.conf6.accept_dad = this.conf6.use_tempaddr = -1;
   }
   override get virtual(): boolean {
     return true;

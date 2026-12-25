@@ -17,6 +17,10 @@ export const BROADCAST4: Ip4 = 0xffffffff;
 export const ANY6: Ip6 = '\0'.repeat(16);
 export const LOOPBACK6: Ip6 = '\0'.repeat(15) + '\x01';
 
+/** The groups of all nodes, of the link and of the machine itself. */
+export const ALL_NODES: Ip6 = `\xff\x02${'\0'.repeat(13)}\x01`;
+export const ALL_NODES_HOST: Ip6 = `\xff\x01${'\0'.repeat(13)}\x01`;
+
 export const isV4 = (ip: Ip): ip is Ip4 => typeof ip === 'number';
 export const isAny = (ip: Ip): boolean => ip === 0 || ip === ANY6;
 export const anyOf = (ip: Ip): Ip => (typeof ip === 'number' ? 0 : ANY6);
@@ -27,6 +31,8 @@ export const isMulticast4 = (ip: Ip4): boolean => ip >>> 28 === 14;
 export const isLoopback4 = (ip: Ip4): boolean => ip >>> 24 === 127;
 export const isMulticast6 = (ip: Ip6): boolean => ip.charCodeAt(0) === 0xff;
 export const isLinkLocal6 = (ip: Ip6): boolean => ip.charCodeAt(0) === 0xfe && (ip.charCodeAt(1) & 0xc0) === 0x80;
+/** fec0::/10, which RFC 3879 gave up. */
+export const isSiteLocal6 = (ip: Ip6): boolean => ip.charCodeAt(0) === 0xfe && ip.charCodeAt(1) >= 0xc0;
 export const isMulticast = (ip: Ip): boolean => (typeof ip === 'number' ? isMulticast4(ip) : isMulticast6(ip));
 /** The address only means something together with an interface. */
 export const needsScope = (ip: Ip): boolean =>
@@ -145,6 +151,15 @@ export function parseIp(text: string): Ip | null {
   const all = [...left, ...new Array<number>(missing).fill(0), ...right];
   return all.map((w) => String.fromCharCode(w >> 8, w & 255)).join('');
 }
+
+/** The same for the text of an IPv6 address. */
+export function parseIp6(text: string): Ip6 | null {
+  const v = text.includes(':') ? parseIp(text) : null;
+  return typeof v === 'string' ? v : null;
+}
+/** All eight groups with all their digits. */
+export const fullIp6 = (ip: Ip6): string =>
+  Array.from({ length: 8 }, (_, i) => ((ip.charCodeAt(i * 2) << 8) | ip.charCodeAt(i * 2 + 1)).toString(16).padStart(4, '0')).join(':');
 
 /** For addresses written in the source. */
 export function ip(text: string): Ip {

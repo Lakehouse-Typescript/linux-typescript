@@ -1,6 +1,5 @@
 /** RTM_GETLINK: how a device looks in messages. The order of the attributes is the one that a real system uses. */
 import { ENODEV, EINVAL } from '../../../kernel/errno.ts';
-import { ANY6, writeIp } from '../../addr.ts';
 import { Bridge } from '../../bridge.ts';
 import type { VlanEntry } from '../../bridge.ts';
 import { AF_BRIDGE, AF_INET, AF_INET6, AF_UNSPEC } from '../../constants.ts';
@@ -42,17 +41,19 @@ const CONF4: readonly (keyof DeviceConf4)[] = [
   'drop_unicast_in_l2_multicast', 'drop_gratuitous_arp', 'bc_forwarding', 'arp_evict_nocarrier',
 ];
 /** Settings in the order of DEVCONF_*. Those that do not exist here are shown as 0. */
-const CONF6: readonly (keyof DeviceConf6 | null)[] = [
+const CONF6: readonly (keyof DeviceConf6)[] = [
   'forwarding', 'hop_limit', 'mtu', 'accept_ra', 'accept_redirects', 'autoconf', 'dad_transmits', 'router_solicitations', 'router_solicitation_interval',
-  'router_solicitation_delay', 'use_tempaddr', 'temp_valid_lft', 'temp_prefered_lft', 'regen_max_retry', null, 'max_addresses', 'force_mld_version',
-  'accept_ra_defrtr', 'accept_ra_pinfo', null, null, null, 'proxy_ndp', null, 'accept_source_route', null, 'disable_ipv6', 'accept_dad', null,
-  'ndisc_notify', 'mldv1_unsolicited_report_interval', 'mldv2_unsolicited_report_interval', null, null, null, null, null, 'use_oif_addrs_only', null,
-  'ignore_routes_with_linkdown', 'drop_unicast_in_l2_multicast', 'drop_unsolicited_na', 'keep_addr_on_down', null, null, null, 'enhanced_dad',
-  'addr_gen_mode', 'disable_policy', null, null, null, null, null, null, null, 'ndisc_evict_nocarrier',
+  'router_solicitation_delay', 'use_tempaddr', 'temp_valid_lft', 'temp_prefered_lft', 'regen_max_retry', 'max_desync_factor', 'max_addresses',
+  'force_mld_version', 'accept_ra_defrtr', 'accept_ra_pinfo', 'accept_ra_rtr_pref', 'router_probe_interval', 'accept_ra_rt_info_max_plen', 'proxy_ndp',
+  'optimistic_dad', 'accept_source_route', 'mc_forwarding', 'disable_ipv6', 'accept_dad', 'force_tllao', 'ndisc_notify', 'mldv1_unsolicited_report_interval',
+  'mldv2_unsolicited_report_interval', 'suppress_frag_ndisc', 'accept_ra_from_local', 'use_optimistic', 'accept_ra_mtu', 'stable_secret', 'use_oif_addrs_only',
+  'accept_ra_min_hop_limit', 'ignore_routes_with_linkdown', 'drop_unicast_in_l2_multicast', 'drop_unsolicited_na', 'keep_addr_on_down',
+  'router_solicitation_max_interval', 'seg6_enabled', 'seg6_require_hmac', 'enhanced_dad', 'addr_gen_mode', 'disable_policy', 'accept_ra_rt_info_min_plen',
+  'ndisc_tclass', 'rpl_seg_enabled', 'ra_defrtr_metric', 'ioam6_enabled', 'ioam6_id', 'ioam6_id_wide', 'ndisc_evict_nocarrier', 'accept_untracked_na',
+  'accept_ra_min_lft', 'force_forwarding',
 ];
-const CONF6_LENGTH = 59;
-/** Times that the messages give in clock ticks. */
-const IN_TICKS = new Set(['router_solicitation_interval', 'router_solicitation_delay']);
+/** Times that the messages give in milliseconds. */
+const IN_MILLISECONDS = new Set(['router_solicitation_interval', 'router_solicitation_delay', 'router_solicitation_max_interval', 'router_probe_interval']);
 
 /** The counters of struct rtnl_link_stats, in its order. */
 function counters(dev: NetDevice): number[] {
@@ -70,13 +71,13 @@ export const queueKind = (dev: NetDevice): string => (dev.scheduled ? 'noqueue' 
 
 function writeInet6(w: Writer, dev: NetDevice, stats: boolean): void {
   const c = dev.conf6;
-  w.u32(1, dev.running ? 0x80000000 : 0);
+  w.u32(1, dev.ready6 ? 0x80000000 : 0);
   w.nest(5, () => w.w(65535).w(ticks(dev.ns.kernel.now())).w(dev.neigh6.base_reachable_time_ms).w(dev.neigh6.retrans_time_ms));
   w.nest(2, () => {
-    for (let i = 0; i < CONF6_LENGTH; i++) {
-      const key = CONF6[i];
-      const v = key ? c[key] : 0;
-      w.w(key === 'mtu' ? dev.mtu : key && IN_TICKS.has(key) ? v * 1000 : v);
+    for (const key of CONF6) {
+      const v = c[key];
+      // The secret stays one.
+      w.w(typeof v !== 'number' ? 0 : IN_MILLISECONDS.has(key) ? v * 1000 : v);
     }
   });
   if (stats) {
@@ -89,9 +90,17 @@ function writeInet6(w: Writer, dev: NetDevice, stats: boolean): void {
       for (let i = 1; i < 7; i++) w.x(0);
     });
   }
-  const none = new Uint8Array(16);
-  writeIp(none, 0, ANY6);
-  w.bytes(7, none).u8(8, c.addr_gen_mode);
+  w.ip(7, dev.token6).u8(8, c.addr_gen_mode);
+}
+/** What there is to say about IPv6 at a device. */
+export function inet6Message(dev: NetDevice): Reply {
+  const w = new Writer();
+  w.b(AF_INET6).b(0).h(dev.type).w(dev.index).w(dev.shownFlags).w(0).text(IFLA.IFNAME, dev.name);
+  if (dev.address.length > 0) w.bytes(IFLA.ADDRESS, dev.address);
+  w.u32(IFLA.MTU, dev.mtu);
+  if (dev.link) w.u32(IFLA.LINK, dev.link.index);
+  w.u8(IFLA.OPERSTATE, dev.operState).nest(IFLA.PROTINFO, () => writeInet6(w, dev, true));
+  return { type: RTM_NEWLINK, body: w.finish() };
 }
 
 export interface LinkOptions {
@@ -135,7 +144,7 @@ export function linkMessage(dev: NetDevice, o: LinkOptions = {}): Reply {
   w.text(IFLA.QDISC, queueKind(dev));
   w.nest(IFLA.AF_SPEC, () => {
     w.nest(AF_INET, () => w.nest(1, () => CONF4.forEach((key) => w.w(dev.conf4[key]))));
-    if (dev.mtu >= 1280) w.nest(AF_INET6, () => writeInet6(w, dev, stats));
+    if (dev.inet6) w.nest(AF_INET6, () => writeInet6(w, dev, stats));
   });
   w.bytes(IFLA.MAP, new Uint8Array(32));
   if (dev.altNames.length > 0) w.nest(IFLA.PROP_LIST, () => dev.altNames.forEach((n) => w.text(IFLA.ALT_IFNAME, n)), true);
@@ -210,6 +219,7 @@ function target(q: Query): { ns: NetNamespace; id?: number } {
 export const getLink: Handler = {
   header: 16,
   filtered: (q) => (q.family !== AF_BRIDGE && (q.attributes.has(IFLA.MASTER) || q.attributes.has(IFLA.LINKINFO)) ? 'entries' : false),
+  joined: (q) => q.family === AF_INET6,
   *dump(q) {
     const a = q.attributes;
     const mask = a.get(IFLA.EXT_MASK)?.u32 ?? 0;
@@ -223,7 +233,10 @@ export const getLink: Handler = {
         if (m) yield m;
         continue;
       }
-      if (q.family === AF_INET6 && dev.mtu < 1280) continue;
+      if (q.family === AF_INET6) {
+        if (dev.inet6) yield inet6Message(dev);
+        continue;
+      }
       if (master !== undefined && (dev.master?.index ?? 0) !== master) continue;
       if (kind !== undefined && dev.kind !== kind) continue;
       yield linkMessage(dev, id === undefined ? { mask } : { mask, targetId: id });

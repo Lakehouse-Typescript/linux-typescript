@@ -2,6 +2,7 @@
 import type { TaskContext } from '../../../kernel/context.ts';
 import { CAP_NET_ADMIN } from '../../../kernel/cred.ts';
 import { EINVAL, ENODEV, EPERM } from '../../../kernel/errno.ts';
+import { AF_INET, AF_INET6 } from '../../constants.ts';
 import type { NetDevice } from '../../device.ts';
 import type { NetNamespace } from '../../namespace.ts';
 import { Attributes, refuse } from '../attributes.ts';
@@ -28,10 +29,17 @@ export const RTM_NEWQDISC = 36;
 export const RTM_GETQDISC = 38;
 export const RTM_GETTCLASS = 42;
 export const RTM_GETTFILTER = 46;
+export const RTM_NEWMULTICAST = 56;
+export const RTM_DELMULTICAST = 57;
 export const RTM_GETMULTICAST = 58;
+export const RTM_NEWANYCAST = 60;
+export const RTM_DELANYCAST = 61;
+export const RTM_GETANYCAST = 62;
 export const RTM_NEWNEIGHTBL = 64;
 export const RTM_GETNEIGHTBL = 66;
 export const RTM_SETNEIGHTBL = 67;
+export const RTM_NEWADDRLABEL = 72;
+export const RTM_DELADDRLABEL = 73;
 export const RTM_GETADDRLABEL = 74;
 export const RTM_NEWNETCONF = 80;
 export const RTM_DELNETCONF = 81;
@@ -42,7 +50,9 @@ export const RTM_NEWNSID = 88;
 export const RTM_GETNSID = 90;
 export const RTM_NEWSTATS = 92;
 export const RTM_GETSTATS = 94;
+export const RTM_GETCHAIN = 102;
 export const RTM_GETNEXTHOP = 106;
+export const RTM_GETNEXTHOPBUCKET = 118;
 export const RTM_NEWLINKPROP = 108;
 export const RTM_DELLINKPROP = 109;
 export const RTM_GETVLAN = 114;
@@ -55,11 +65,15 @@ export const GROUP_IPV4_ROUTE = 7;
 export const GROUP_IPV4_RULE = 8;
 export const GROUP_IPV6_IFADDR = 9;
 export const GROUP_IPV6_ROUTE = 11;
-export const GROUP_IPV6_RULE = 16;
-export const GROUP_IPV4_NETCONF = 21;
-export const GROUP_IPV6_NETCONF = 22;
-export const GROUP_NSID = 25;
-export const GROUPS = 36;
+export const GROUP_IPV6_IFINFO = 12;
+export const GROUP_IPV6_RULE = 19;
+export const GROUP_IPV4_NETCONF = 24;
+export const GROUP_IPV6_NETCONF = 25;
+export const GROUP_NSID = 28;
+export const GROUP_IPV4_MCADDR = 37;
+export const GROUP_IPV6_MCADDR = 38;
+export const GROUP_IPV6_ACADDR = 39;
+export const GROUPS = 39;
 
 /** Clock ticks as programs see them. */
 export const USER_HZ = 100;
@@ -94,6 +108,10 @@ export class Query {
   get family(): number {
     return this.head.getUint8(0);
   }
+  /** Whether a dump shows things of this family. Without a known one it shows all. */
+  wants(family: number): boolean {
+    return this.family === family || (this.family !== AF_INET && this.family !== AF_INET6);
+  }
   has(flag: number): boolean {
     return (this.r.flags & flag) === flag;
   }
@@ -113,7 +131,11 @@ export interface Handler {
   dump?(q: Query): Iterable<Reply>;
   /** Whether the dump leaves something out because the request said so. */
   filtered?(q: Query): boolean | 'entries';
+  /** Whether the end of the dump comes together with its last part. */
+  joined?(q: Query): boolean;
   run?(q: Query): Answer;
+  /** The only family that can be asked about, where there is one. */
+  only?: readonly number[];
 }
 
 /** Namespaces have numbers for each other. They are given out when first needed. */

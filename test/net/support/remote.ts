@@ -315,6 +315,8 @@ export class RealWorld {
   namespaceOf(name: string): NetNamespace {
     let ns = this.namespaces.get(name);
     if (!ns) this.namespaces.set(name, (ns = this.starting ?? new NetNamespace(this.nextInum++, this.kernel, this.kernel.initUserns)));
+    // The machine of the records has no IPv6.
+    ns.sysctl.default6.disable_ipv6 = 1;
     this.starting = null;
     return ns;
   }

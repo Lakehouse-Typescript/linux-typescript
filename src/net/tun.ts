@@ -195,7 +195,8 @@ export class TunFile extends OpenFile {
       ns.addDevice(made, this.wantedIndex);
       this.dev = dev = made;
     }
-    task.mem.write(addr, ifreq(dev.name, flags & ~IFF_TUN_EXCL));
+    // What comes after the flags is not ours.
+    task.mem.write(addr, ifreq(dev.name, flags & ~IFF_TUN_EXCL).subarray(0, 18));
   }
   private mayUse(task: TaskContext, dev: TunDevice): void {
     const { cred } = task;

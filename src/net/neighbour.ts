@@ -4,9 +4,9 @@ import { isMulticast, multicastMac } from './addr.ts';
 import type { Ip } from './addr.ts';
 import { QUEUED_PACKET } from './conf.ts';
 import type { NeighbourConf } from './conf.ts';
-import { AF_INET, IFF_NOARP, IFF_POINTOPOINT } from './constants.ts';
+import { AF_INET, IFF_LOOPBACK, IFF_POINTOPOINT } from './constants.ts';
 import type { NetDevice } from './device.ts';
-import { RTN_BROADCAST } from './fib.ts';
+import { RTN_BROADCAST, RTN_LOCAL, RTN_UNICAST } from './fib.ts';
 import type { NetNamespace } from './namespace.ts';
 import type { Packet } from './packet.ts';
 
@@ -21,7 +21,8 @@ export const NUD_PERMANENT = 0x80;
 export const NUD_NONE = 0;
 /** States in which the hardware address can be used. */
 export const NUD_VALID = NUD_PERMANENT | NUD_NOARP | NUD_REACHABLE | NUD_PROBE | NUD_STALE | NUD_DELAY;
-const NUD_FIXED = NUD_PERMANENT | NUD_NOARP;
+/** States in which nobody doubts it. */
+const CONNECTED = NUD_PERMANENT | NUD_NOARP | NUD_REACHABLE;
 
 const MS = 1e6;
 const SECOND = 1e9;
@@ -30,6 +31,8 @@ export class Neighbour {
   readonly table: NeighbourTable;
   readonly dev: NetDevice;
   readonly ip: Ip;
+  /** RTN_*, what the address was when this entry came into being. */
+  readonly type: number;
   mac: Uint8Array | null = null;
   state = NUD_NONE;
   /** NTF_* flags. */
@@ -43,11 +46,14 @@ export class Neighbour {
   waiting: Packet[] = [];
   timer: Timer | null = null;
 
-  constructor(table: NeighbourTable, dev: NetDevice, ip: Ip) {
+  constructor(table: NeighbourTable, dev: NetDevice, ip: Ip, type: number) {
     this.table = table;
     this.dev = dev;
     this.ip = ip;
-    this.updated = this.confirmed = this.used = table.ns.kernel.now();
+    this.type = type;
+    this.updated = this.used = table.ns.kernel.now();
+    // Nobody has heard of it so far.
+    this.confirmed = this.updated - this.conf.base_reachable_time_ms * MS * 2;
   }
 
   get conf(): NeighbourConf {
@@ -70,17 +76,18 @@ export class Neighbour {
 
   enter(state: number): void {
     if (state === this.state) return;
+    const fresh = this.state === NUD_NONE;
     this.state = state;
     this.updated = this.table.ns.kernel.now();
     this.timer?.cancel();
     this.timer = null;
-    if (state === NUD_REACHABLE) this.confirmed = this.updated;
+    if (state & CONNECTED) this.confirmed = this.updated;
     if (state === NUD_DELAY) this.after(this.conf.delay_first_probe_time * SECOND);
     if (state === NUD_PROBE) {
       this.probes = 0;
       this.after(0);
     }
-    if (state === NUD_REACHABLE || state === NUD_FAILED) this.table.ns.neighbourChanged(this, false);
+    if (state === NUD_REACHABLE || (state === NUD_FAILED && !fresh)) this.table.ns.neighbourChanged(this, false);
   }
 
   private after(ns: number): void {
@@ -92,10 +99,13 @@ export class Neighbour {
   }
 
   private expired(): void {
-    if (this.state === NUD_DELAY && this.probesAllowed(NUD_PROBE) > 0) {
-      this.enter(NUD_PROBE);
-      this.table.ns.neighbourChanged(this, false);
-      return;
+    if (this.state === NUD_DELAY) {
+      if (this.table.ns.kernel.now() <= this.confirmed + this.conf.delay_first_probe_time * SECOND) return this.enter(NUD_REACHABLE);
+      if (this.probesAllowed(NUD_PROBE) > 0) {
+        this.enter(NUD_PROBE);
+        this.table.ns.neighbourChanged(this, false);
+        return;
+      }
     }
     if ((this.state & (NUD_DELAY | NUD_PROBE | NUD_INCOMPLETE)) === 0) return;
     if (this.probes < this.probesAllowed(this.state)) this.probe();
@@ -124,7 +134,35 @@ export class Neighbour {
     for (const p of waiting) this.table.unreachable(p);
   }
 
-  /** News about the address of this neighbour. */
+  /** A packet tells the address of this neighbour. What somebody wrote down stays. */
+  hear(mac: Uint8Array, state: number, override = true): void {
+    if (this.state & (NUD_PERMANENT | NUD_NOARP)) return;
+    const same = this.mac?.every((b, i) => b === mac[i]) ?? false;
+    if (!same || state !== NUD_STALE || (this.current() & (NUD_REACHABLE | NUD_DELAY | NUD_PROBE)) === 0) this.learn(mac, state, override);
+  }
+  /** Somebody writes the entry down. Others hear of it when that changes something. */
+  assign(mac: Uint8Array | null, state: number, flags: number): void {
+    const { state: old, mac: known } = this;
+    const other = flags !== this.flags || (mac !== null && (known === null || mac.some((b, i) => b !== known[i])));
+    this.flags = flags;
+    if (state & NUD_VALID) {
+      this.learn(mac ?? known ?? new Uint8Array(this.dev.address.length), state);
+      // We were not asked to wait, but to find out.
+      if (state === NUD_DELAY && old !== state) {
+        this.timer?.cancel();
+        this.after(0);
+      }
+      // Reaching the neighbour is told by the state change itself.
+      if (state === old ? other : state !== NUD_REACHABLE) this.table.ns.neighbourChanged(this, false);
+      return;
+    }
+    this.timer?.cancel();
+    this.timer = null;
+    if (state === old) return;
+    this.state = state;
+    this.table.ns.routes.changed();
+    if (old & NUD_VALID) this.table.ns.neighbourChanged(this, false);
+  }
   learn(mac: Uint8Array, state: number, override = true): void {
     const known = this.mac !== null && (this.current() & NUD_VALID) !== 0;
     const same = known && this.mac!.every((b, i) => b === mac[i]);
@@ -132,16 +170,15 @@ export class Neighbour {
       if (this.state === NUD_REACHABLE) this.enter(NUD_STALE);
       return;
     }
-    if (known && same && state === NUD_STALE && (this.state & (NUD_REACHABLE | NUD_DELAY | NUD_PROBE)) !== 0) return;
     this.mac = mac.slice();
     if (this.state === state) {
       this.updated = this.table.ns.kernel.now();
-      if (state === NUD_REACHABLE) this.confirmed = this.updated;
+      if (state & CONNECTED) this.confirmed = this.updated;
     } else this.enter(state);
     this.table.ns.routes.changed();
     const { waiting } = this;
     this.waiting = [];
-    for (const p of waiting) this.emit(p);
+    for (const p of waiting) this.output(p);
   }
 
   emit(p: Packet): void {
@@ -199,63 +236,81 @@ export class NeighbourTable {
   /** Tells the sender of a packet that nobody answered. */
   readonly unreachable: (p: Packet) => void;
   private readonly byDevice = new Map<NetDevice, Map<Ip, Neighbour>>();
+  private size = 0;
   /** Addresses that we answer for on behalf of others (`ip neigh add proxy`), on one device or on all. */
   readonly proxies: Proxy[] = [];
+  /** Hears of the devices on which we begin and stop to answer for an address. */
+  readonly proxied: (dev: NetDevice, ip: Ip, gone: boolean) => void;
 
-  constructor(ns: NetNamespace, family: number, solicit: (n: Neighbour) => void, unreachable: (p: Packet) => void) {
+  constructor(ns: NetNamespace, family: number, solicit: (n: Neighbour) => void, unreachable: (p: Packet) => void, proxied: (dev: NetDevice, ip: Ip, gone: boolean) => void = () => {}) {
     this.ns = ns;
     this.family = family;
     this.conf = family === AF_INET ? ns.stack.neigh4 : ns.stack.neigh6;
     this.solicit = solicit;
     this.unreachable = unreachable;
+    this.proxied = proxied;
   }
 
+  /** Behind the loopback device and at the end of a line there is just one IPv4 neighbour, whatever its address. */
+  private key(dev: NetDevice, ip: Ip): Ip {
+    return typeof ip === 'number' && (dev.flags & (IFF_LOOPBACK | IFF_POINTOPOINT)) !== 0 ? 0 : ip;
+  }
   find(dev: NetDevice, ip: Ip): Neighbour | undefined {
+    return this.byDevice.get(dev)?.get(this.key(dev, ip));
+  }
+  /** The same for programs, who have to name what is in the table. On some links all hosts share one entry. */
+  named(dev: NetDevice, ip: Ip): Neighbour | undefined {
     return this.byDevice.get(dev)?.get(ip);
   }
   get(dev: NetDevice, ip: Ip): Neighbour {
     let map = this.byDevice.get(dev);
     if (!map) this.byDevice.set(dev, (map = new Map()));
+    ip = this.key(dev, ip);
     let n = map.get(ip);
     if (!n) {
-      if (map.size >= this.conf.gc_thresh3) this.collect(map);
-      map.set(ip, (n = new Neighbour(this, dev, ip)));
+      if (this.size >= this.conf.gc_thresh3) this.collect();
+      const { routes } = this.ns;
+      let type = routes.addressType(ip);
+      if (type !== RTN_LOCAL && typeof ip === 'string' && !isMulticast(ip)) type = RTN_UNICAST;
+      map.set(ip, (n = new Neighbour(this, dev, ip, type)));
+      this.size++;
+      const mac = this.given(dev, ip, type);
+      if (mac) {
+        n.mac = mac.slice();
+        n.state = NUD_NOARP;
+      }
     }
     return n;
   }
-  /** The hardware address follows from the network address or does not matter. */
-  fixed(dev: NetDevice, ip: Ip): boolean {
-    return !dev.resolves || isMulticast(ip) || (dev.flags & IFF_POINTOPOINT) !== 0;
+  /** The hardware address where nobody has to be asked: it follows from the network address or does not matter. */
+  private given(dev: NetDevice, ip: Ip, type: number): Uint8Array | null {
+    const line = (dev.flags & IFF_POINTOPOINT) !== 0;
+    if (isMulticast(ip) && dev.framed && !line) return multicastMac(ip);
+    if (!dev.resolves || line) return dev.address;
+    return type === RTN_BROADCAST ? dev.broadcast : null;
   }
 
   /** Send a packet to the next hop. */
   output(p: Packet, dev: NetDevice, hop: Ip): void {
-    if (this.fixed(dev, hop)) {
-      let mac = dev.address;
-      if (isMulticast(hop) && dev.framed && (dev.flags & IFF_NOARP) === 0 && dev.resolves) mac = multicastMac(hop);
-      dev.frame(p, p.protocol, mac);
-      dev.send(p);
-      return;
-    }
-    let n = this.find(dev, hop);
-    if (!n) {
-      if (typeof hop === 'number' && this.ns.routes.addressType(hop) === RTN_BROADCAST) {
-        dev.frame(p, p.protocol, dev.broadcast);
-        dev.send(p);
-        return;
-      }
-      n = this.get(dev, hop);
-    }
-    n.output(p);
+    const n = this.find(dev, hop) ?? this.get(dev, hop);
+    if (n.state === NUD_NOARP) n.emit(p);
+    else n.output(p);
   }
 
+  /** Somebody wants the entry to go. Others hear first that it is of no use. */
+  delete(n: Neighbour): void {
+    const { updated } = n;
+    n.enter(NUD_FAILED);
+    n.updated = updated;
+    this.remove(n);
+  }
   remove(n: Neighbour): void {
     n.forget();
     this.lose(n);
     this.ns.neighbourChanged(n, true);
   }
   private lose(n: Neighbour): void {
-    this.byDevice.get(n.dev)?.delete(n.ip);
+    if (this.byDevice.get(n.dev)?.delete(n.ip)) this.size--;
     this.ns.routes.changed();
   }
   /**
@@ -272,19 +327,30 @@ export class NeighbourTable {
     }
     if (what === 'everything') {
       this.byDevice.delete(dev);
-      for (let i = this.proxies.length - 1; i >= 0; i--) if (this.proxies[i]!.dev === dev) this.proxies.splice(i, 1);
+      for (const p of this.proxies.filter((o) => o.dev === dev)) this.dropProxy(p);
     }
+  }
+  addProxy(p: Proxy): void {
+    this.proxies.unshift(p);
+    if (p.dev) this.proxied(p.dev, p.ip, false);
+  }
+  dropProxy(p: Proxy): void {
+    this.proxies.splice(this.proxies.indexOf(p), 1);
+    if (p.dev) this.proxied(p.dev, p.ip, true);
   }
   *all(): Generator<Neighbour> {
     for (const map of [...this.byDevice.values()]) yield* [...map.values()];
   }
-  /** Drop what was not used for a while. */
-  private collect(map: Map<Ip, Neighbour>): void {
-    const now = this.ns.kernel.now();
-    for (const n of [...map.values()]) if (!(n.current() & (NUD_FIXED | NUD_INCOMPLETE)) && n.used < now - n.conf.gc_stale_time * SECOND) this.remove(n);
+  /** The table is full: drop what was not used for 5 seconds, or else the oldest quarter. */
+  private collect(): void {
+    const loose = [...this.all()].filter((n) => (n.state & (NUD_PERMANENT | NUD_INCOMPLETE)) === 0);
+    const old = this.ns.kernel.now() - 5 * SECOND;
+    for (const n of loose) if (n.used < old) this.remove(n);
+    if (this.size >= this.conf.gc_thresh3) for (const n of loose.slice(0, this.conf.gc_thresh3 >> 2)) if (this.find(n.dev, n.ip) === n) this.remove(n);
   }
   clear(): void {
     for (const map of this.byDevice.values()) for (const n of map.values()) n.forget();
     this.byDevice.clear();
+    this.size = 0;
   }
 }

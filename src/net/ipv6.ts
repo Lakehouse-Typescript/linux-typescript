@@ -1,16 +1,16 @@
 /** IPv6: RFC 8200, with the parts of RFC 4443 and RFC 4861 in icmp6.ts and discovery.ts. */
 import { EACCES, EINVAL, EMSGSIZE, EPERM } from '../kernel/errno.ts';
-import { ANY6, isLinkLocal6, isMapped, isMulticast6, LOOPBACK6, needsScope, readIp6, solicitedNode, writeIp } from './addr.ts';
+import { ALL_NODES, ALL_NODES_HOST, ANY6, isLinkLocal6, isMapped, isMulticast6, LOOPBACK6, needsScope, readIp6, solicitedNode, writeIp } from './addr.ts';
 import type { Ip6 } from './addr.ts';
 import { get16, put16, put32 } from './checksum.ts';
 import {
   AF_INET6, ETH_P_IPV6, IPPROTO_DSTOPTS, IPPROTO_FRAGMENT, IPPROTO_HOPOPTS, IPPROTO_ICMPV6, IPPROTO_NONE, IPPROTO_ROUTING, IPPROTO_TCP, IPPROTO_UDP,
-  IPPROTO_UDPLITE, PACKET_HOST, PACKET_OTHERHOST,
+  IPPROTO_UDPLITE, PACKET_BROADCAST, PACKET_HOST, PACKET_MULTICAST, PACKET_OTHERHOST,
 } from './constants.ts';
 import { countMarks } from './mib.ts';
 import type { NetDevice } from './device.ts';
 import { Discovery } from './discovery.ts';
-import { RTN_LOCAL, RTN_MULTICAST, RTN_UNICAST } from './fib.ts';
+import { RTN_ANYCAST, RTN_LOCAL, RTN_MULTICAST, RTN_UNICAST } from './fib.ts';
 import { Reassembler } from './fragment.ts';
 import { isWatched, mayLeave } from './group-programs.ts';
 import { ICMP6_PARAM_PROBLEM, ICMP6_TIME_EXCEEDED, ICMP6_TOO_BIG, ICMP6_UNREACHABLE, Icmp6 } from './icmp6.ts';
@@ -24,11 +24,16 @@ import { Packet } from './packet.ts';
 import { query } from './routing.ts';
 import type { Path } from './routing.ts';
 
-const ALL_NODES: Ip6 = `\xff\x02${'\0'.repeat(13)}\x01`;
-const ALL_NODES_HOST: Ip6 = `\xff\x01${'\0'.repeat(13)}\x01`;
+// Options of extension headers, see the IANA registry of IPv6 parameters.
+const ROUTER_ALERT = 5;
+const JUMBO = 0xc2;
+const HOME_ADDRESS = 0xc9;
+
 const ALL_ROUTERS: Ip6 = `\xff\x02${'\0'.repeat(13)}\x02`;
-export { ALL_NODES, ALL_ROUTERS };
-const inGroup = (dev: NetDevice, group: Ip6): boolean => dev.groups.has(group) || (group === ALL_ROUTERS && dev.conf6.forwarding !== 0);
+export { ALL_ROUTERS };
+const inGroup = (dev: NetDevice, group: Ip6): boolean => dev.groups.has(group);
+/** What a router belongs to in addition: all routers of the link, of the interface and of the site. */
+const ROUTER_GROUPS: Ip6[] = [ALL_ROUTERS, `\xff\x01${'\0'.repeat(13)}\x02`, `\xff\x05${'\0'.repeat(13)}\x02`];
 
 export class Ipv6 {
   readonly ns: NetNamespace;
@@ -44,7 +49,10 @@ export class Ipv6 {
     this.icmp = new Icmp6(ns);
     this.discovery = new Discovery(ns);
     this.mld = new Mld(ns);
-    this.neighbours = new NeighbourTable(ns, AF_INET6, (n) => this.discovery.solicit(n), (p) => this.unreachable(p));
+    this.neighbours = new NeighbourTable(ns, AF_INET6, (n) => this.discovery.solicit(n), (p) => this.unreachable(p), (dev, ip, gone) => {
+      if (gone) this.mld.leave(dev, solicitedNode(ip as Ip6));
+      else this.mld.join(dev, solicitedNode(ip as Ip6));
+    });
     this.fragments = new Reassembler(ns, true);
     this.fragmentId = ns.kernel.random(4).reduce((a, x) => a * 256 + x, 0);
   }
@@ -62,15 +70,18 @@ export class Ipv6 {
     this.mld.leave(dev, solicitedNode(ip));
   }
   joinAllNodes(dev: NetDevice): void {
-    this.mld.join(dev, ALL_NODES);
     this.mld.join(dev, ALL_NODES_HOST);
+    this.mld.join(dev, ALL_NODES);
   }
   leaveAllNodes(dev: NetDevice): void {
     this.mld.leave(dev, ALL_NODES);
     this.mld.leave(dev, ALL_NODES_HOST);
   }
-  probeDuplicate(dev: NetDevice, ip: Ip6): void {
-    this.discovery.probe(dev, ip);
+  joinRouters(dev: NetDevice): void {
+    for (const g of ROUTER_GROUPS) this.mld.join(dev, g);
+  }
+  leaveRouters(dev: NetDevice): void {
+    for (const g of ROUTER_GROUPS) this.mld.leave(dev, g);
   }
   advertise(dev: NetDevice, ip: Ip6, to: Ip6 | null, mac: Uint8Array | null, override: boolean): void {
     this.discovery.advertise(dev, ip, to, mac, override);
@@ -96,6 +107,7 @@ export class Ipv6 {
       mib.ip6.InAddrErrors++;
       return;
     }
+    if (p.buf[p.net + 6] === IPPROTO_HOPOPTS && !this.knowsOptions(p, p.net + 40, true)) return;
     if (filter !== null) {
       const q = filter.pass(HOOK_PRE, AF_INET6, p, dev, null);
       if (!q) return;
@@ -142,9 +154,11 @@ export class Ipv6 {
       if (inGroup(dev, dst) || p.looped) this.deliver(p, dev, RTN_MULTICAST);
       return;
     }
+    if (dev.conf6.drop_unicast_in_l2_multicast && !loop && (p.kind === PACKET_BROADCAST || p.kind === PACKET_MULTICAST)) return;
     const own = p.home ?? (isLinkLocal6(dst) && !loop ? (dev.address6(dst) ? dev : null) : routes.localDevice(dst));
     if (own) return this.deliver(p, dev, RTN_LOCAL);
-    if (loop || !(dev.conf6.forwarding || sysctl.all6.forwarding) || p.kind !== PACKET_HOST) {
+    if (routes.isAnycast(dst)) return this.deliver(p, dev, RTN_ANYCAST);
+    if (loop || !(dev.conf6.force_forwarding || sysctl.all6.forwarding) || p.kind !== PACKET_HOST) {
       if (p.kind === PACKET_HOST && routes.makesLocal(p, dev)) return this.deliver(p, dev, RTN_LOCAL);
       mib.ip6.InAddrErrors++;
       return;
@@ -156,6 +170,7 @@ export class Ipv6 {
     const { routes, mib, filter } = this.ns;
     const dst = p.dst as Ip6;
     if (needsScope(dst) || p.src === ANY6) return;
+    if (p.alert >= 0 && this.ns.raw.active && this.ns.raw.alert6(p)) return;
     if (this.neighbours.proxies.some((x) => x.dev === dev && x.ip === dst) && p.proto === IPPROTO_ICMPV6 && [133, 134, 135, 136, 137].includes(p.buf[p.transport]!)) {
       return this.deliver(p, dev, RTN_LOCAL);
     }
@@ -209,9 +224,9 @@ export class Ipv6 {
     const { raw } = this.ns;
     const taken = raw.active && raw.receive(p, dev);
     if (p.proto === IPPROTO_TCP) {
-      if (type === RTN_LOCAL) this.ns.tcp.receive(p, dev);
-    } else if (p.proto === IPPROTO_UDP) this.ns.udp.receive(p, dev, type !== RTN_LOCAL);
-    else if (p.proto === IPPROTO_UDPLITE) this.ns.udplite.receive(p, dev, type !== RTN_LOCAL);
+      if (type !== RTN_MULTICAST) this.ns.tcp.receive(p, dev, type === RTN_ANYCAST);
+    } else if (p.proto === IPPROTO_UDP) this.ns.udp.receive(p, dev, type === RTN_MULTICAST);
+    else if (p.proto === IPPROTO_UDPLITE) this.ns.udplite.receive(p, dev, type === RTN_MULTICAST);
     else if (p.proto === IPPROTO_ICMPV6) this.icmp.receive(p, dev, type);
     else if (p.proto !== IPPROTO_NONE && !taken) {
       mib.ip6.InUnknownProtos++;
@@ -234,46 +249,69 @@ export class Ipv6 {
     let at = p.net + 40;
     while (at < p.transport) {
       if (next === IPPROTO_FRAGMENT) {
+        p.fragmented = true;
         // A packet of one fragment stands alone, RFC 6946.
         if ((get16(p.buf, at + 2) & 0xfff9) === 0) return p;
         const whole = this.fragments.add(p, dev, at);
+        if (whole) whole.fragmented = true;
         return whole && whole.transport > whole.net + 40 ? this.reparse(whole, dev) : whole;
       }
-      if ((next === IPPROTO_HOPOPTS || next === IPPROTO_DSTOPTS) && !this.knowsOptions(p, at)) return null;
-      if (next === IPPROTO_ROUTING && p.buf[at + 3]! > 0) {
-        // Source routing is obsolete, RFC 5095.
-        this.icmp.error(p, ICMP6_PARAM_PROBLEM, 0, at + 2 - p.net);
-        return null;
-      }
+      if (next === IPPROTO_DSTOPTS && !this.knowsOptions(p, at, false)) return null;
+      if (next === IPPROTO_ROUTING && !this.endsRoute(p, dev, at)) return null;
       next = p.buf[at]!;
       at += (p.buf[at + 1]! + 1) * 8;
     }
     return p;
   }
   /** Whether there is nothing in a header with options that has to be understood, RFC 8200 4.2. */
-  private knowsOptions(p: Packet, header: number): boolean {
+  private knowsOptions(p: Packet, header: number, everyHop: boolean): boolean {
+    const { mib, sysctl } = this.ns;
     const b = p.buf;
-    const end = header + (b[header + 1]! + 1) * 8;
+    const size = (b[header + 1]! + 1) * 8;
+    const end = header + size;
+    const bad = (code = -1, at = 0): false => {
+      mib.ip6.InHdrErrors++;
+      if (code >= 0) this.icmp.error(p, ICMP6_PARAM_PROBLEM, code, at - p.net);
+      return false;
+    };
+    if (size > (everyHop ? sysctl.max_hbh_length : sysctl.max_dst_opts_length)) return bad();
+    const most = everyHop ? sysctl.max_hbh_opts_number : sysctl.max_dst_opts_number;
+    let left = Math.abs(most);
+    let padding = 0;
     for (let at = header + 2; at < end; ) {
       const type = b[at]!;
-      if (type === 0) {
-        at++;
-        continue;
-      }
-      const next = at + 2 + (b[at + 1] ?? 256);
-      if (next > end) {
-        this.ns.mib.ip6.InHdrErrors++;
-        return false;
-      }
-      // Padding, the router alert and the jumbo payload. For others the first two bits tell what to do.
-      if (![1, 5, 0xc2].includes(type) && type >> 6 !== 0) {
-        this.ns.mib.ip6.InHdrErrors++;
-        if (type >> 6 === 2 || (type >> 6 === 3 && !isMulticast6(p.dst as Ip6))) this.icmp.error(p, ICMP6_PARAM_PROBLEM, 2, at - p.net);
-        return false;
+      const next = type === 0 ? at + 1 : at + 2 + (b[at + 1] ?? 256);
+      if (next > end) return bad();
+      if (type < 2) {
+        // More is never needed, and nothing may hide in it.
+        padding += next - at;
+        if (padding > 7 || b.subarray(at + 2, next).some((x) => x !== 0)) return bad();
+      } else {
+        padding = 0;
+        if (--left < 0) return bad();
+        if (everyHop && type === ROUTER_ALERT) {
+          if (next - at !== 4) return bad();
+          p.alert = get16(b, at + 2);
+        } else if (everyHop && type === JUMBO) return bad(0, at + 2);
+        else if (!everyHop && type === HOME_ADDRESS) return bad();
+        // The first two bits of others tell what to do.
+        else if (most < 0 || type >> 6 === 1) return bad();
+        else if (type >> 6 !== 0) return type >> 6 === 3 && isMulticast6(p.dst as Ip6) ? bad() : bad(2, at);
       }
       at = next;
     }
     return true;
+  }
+  /** Whether a packet with a routing header is where it wanted to go. We do not send it on, RFC 5095. */
+  private endsRoute(p: Packet, dev: NetDevice, header: number): boolean {
+    const type = p.buf[header + 2]!;
+    const left = p.buf[header + 3]!;
+    // Those that only mobile hosts and special networks use, RFC 6275, 6554 and 8754.
+    const known = type === 3 || type === 4 || (type === 2 && (left === 0 || Math.min(dev.conf6.accept_source_route, this.ns.sysctl.all6.accept_source_route) >= 0));
+    if (left === 0 && !known) return true;
+    this.ns.mib.ip6.InHdrErrors++;
+    if (!known) this.icmp.error(p, ICMP6_PARAM_PROBLEM, 0, header + 2 - p.net);
+    return false;
   }
   private reparse(p: Packet, dev: NetDevice): Packet | null {
     const last = skipExtensions(p.buf, p.net, p.end);
@@ -293,7 +331,7 @@ export class Ipv6 {
     p.net = p.off;
     const b = p.buf;
     const at = p.off;
-    put32(b, at, 0x60000000 + o.tos * 0x100000);
+    put32(b, at, 0x60000000 + o.tos * 0x100000 + (o.flow ?? 0));
     put16(b, at + 4, length + extra);
     b[at + 6] = extra > 0 ? o.headers!.write(b, at + 40, o.protocol) : o.protocol;
     b[at + 7] = o.ttl;

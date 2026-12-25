@@ -1,7 +1,7 @@
 /** From an address to a way out: route lookup, source address selection and path MTU. */
 import { EACCES, EADDRNOTAVAIL, EHOSTUNREACH, EINVAL, ENETUNREACH, ENODEV } from '../kernel/errno.ts';
 import {
-  ANY6, BROADCAST4, fromMapped, inNetwork, isAny, isLinkLocal6, isLoopback4, isMapped, isMulticast, isMulticast4, isMulticast6, LOOPBACK4,
+  ANY6, BROADCAST4, fromMapped, inNetwork, isAny, isLinkLocal6, isLoopback4, isMapped, isMulticast, isMulticast4, isMulticast6, isSiteLocal6, LOOPBACK4,
   LOOPBACK6, mask4, needsScope,
 } from './addr.ts';
 import type { Ip, Ip4, Ip6 } from './addr.ts';
@@ -9,10 +9,11 @@ import { AF_INET, AF_INET6 } from './constants.ts';
 import { IFA_F_DEPRECATED, IFA_F_OPTIMISTIC, IFA_F_SECONDARY, IFA_F_TENTATIVE } from './device.ts';
 import type { NetDevice } from './device.ts';
 import {
-  Fib, RT_SCOPE_HOST, RT_SCOPE_LINK, RT_SCOPE_UNIVERSE, RT_TABLE_LOCAL, RT_TABLE_MAIN, RTAX_ADVMSS, RTAX_HOPLIMIT, RTAX_LOCK, RTAX_MTU, RTN_BROADCAST, RTN_LOCAL,
-  RTN_MULTICAST, RTN_UNICAST, RTNH_F_DEAD, RTNH_F_LINKDOWN,
+  Fib, RT_SCOPE_HOST, RT_SCOPE_LINK, RT_SCOPE_UNIVERSE, RT_TABLE_LOCAL, RT_TABLE_MAIN, RTAX_ADVMSS, RTAX_HOPLIMIT, RTAX_LOCK, RTAX_MTU, RTN_ANYCAST, RTN_BROADCAST, RTN_LOCAL,
+  RTN_MULTICAST, RTN_UNICAST, RTNH_F_DEAD, RTNH_F_LINKDOWN, RTPROT_KERNEL,
 } from './fib.ts';
 import type { Hop, Route, RouteQuery } from './fib.ts';
+import { AddressLabels } from './labels.ts';
 import { Lessons, PATH_MTU_MIN6 } from './learned.ts';
 import type { NetNamespace } from './namespace.ts';
 import type { Packet } from './packet.ts';
@@ -53,6 +54,7 @@ export class Routes {
   readonly fib6: Fib;
   generation = 1;
   readonly lessons: Lessons;
+  readonly labels = new AddressLabels();
   private localCache = new Map<Ip, Route | null>();
   private readonly devName = (index: number): string => this.ns.devices.get(index)?.name ?? '';
 
@@ -78,7 +80,7 @@ export class Routes {
     let r = this.localCache.get(ip);
     if (r === undefined) {
       const fib = typeof ip === 'number' ? this.fib4 : this.fib6;
-      r = fib.tables.get(RT_TABLE_LOCAL)!.find(ip, (x) => x.type === RTN_LOCAL || x.type === RTN_BROADCAST || x.type === RTN_MULTICAST) ?? null;
+      r = fib.tables.get(RT_TABLE_LOCAL)!.find(ip, (x) => x.type >= RTN_LOCAL && x.type <= RTN_MULTICAST) ?? null;
       if (this.localCache.size > 4096) this.localCache.clear();
       this.localCache.set(ip, r);
     }
@@ -95,6 +97,9 @@ export class Routes {
   /** The broadcast address of one of our networks. */
   isBroadcast(ip: Ip): boolean {
     return this.ownRoute(ip)?.type === RTN_BROADCAST;
+  }
+  isAnycast(ip: Ip6): boolean {
+    return this.ownRoute(ip)?.type === RTN_ANYCAST;
   }
   /** Routes of type "local" in other tables also make addresses ours. Transparent proxies depend on that. */
   makesLocal(p: Packet, dev: NetDevice): boolean {
@@ -161,27 +166,28 @@ export class Routes {
 
   private output6(q: RouteQuery, to: Ip6): Path | number {
     if (isMapped(to)) return this.output4(q, fromMapped(to));
-    let dst = to;
-    let oif: NetDevice | null = null;
-    if (q.oif !== 0) {
-      oif = this.ns.devices.get(q.oif) ?? null;
-      if (!oif) return -ENODEV;
-      if (!oif.up) return -ENETUNREACH;
-    }
-    if (dst === ANY6) dst = typeof q.src === 'string' && q.src !== ANY6 ? q.src : LOOPBACK6;
-    const src = q.src === null || q.src === ANY6 ? null : q.src;
+    const dst = to !== ANY6 ? to : typeof q.src === 'string' && q.src !== ANY6 ? q.src : LOOPBACK6;
+    let { oif } = q;
     // A scoped address belongs to the interface it was bound on.
-    const scoped = needsScope(dst);
-    if (scoped && !oif && src !== null && isLinkLocal6(src as Ip6)) oif = this.localDevice(src);
-    // The loopback device leads to every address of this machine.
-    const strict = oif !== null && oif !== this.ns.lo ? oif.index : 0;
-    const r = this.lookup({ ...q, dst, oif: strict });
-    if (typeof r === 'number') {
-      const local = this.localDevice(dst);
-      if (local && !scoped) return this.toSelf(dst, src ?? dst, null);
-      return r;
+    if (needsScope(dst) && oif === 0 && typeof q.src === 'string' && isLinkLocal6(q.src)) oif = this.localDevice(q.src)?.index ?? 0;
+    return this.follow6({ ...q, oif }, dst);
+  }
+  /** What the tables say about an address, whatever it means elsewhere. */
+  follow6(q: RouteQuery, dst: Ip6): Path | number {
+    if (q.oif !== 0 && !this.ns.devices.get(q.oif)?.up) return -ENETUNREACH;
+    const src = q.src === null || q.src === ANY6 ? null : q.src;
+    const r = this.lookup(q.dst === dst ? q : { ...q, dst });
+    if (typeof r === 'number') return r;
+    if (r.type === RTN_LOCAL) {
+      // All of a network can be ours, without a single one of its addresses.
+      const known = (r.protocol === RTPROT_KERNEL && r.prefix === 128) || [...this.ns.devices.values()].some((d) => d.address6(dst));
+      return this.toSelf(dst, src ?? (known ? dst : (r.prefsrc ?? this.source6(r.hops[0]!.dev!, dst) ?? dst)), r);
     }
-    if (r.type === RTN_LOCAL) return this.toSelf(dst, src ?? dst, r);
+    if (r.type === RTN_ANYCAST) {
+      const { dev } = r.hops[0]!;
+      const own = src ?? this.source6(dev!, dst);
+      return own === null ? -EADDRNOTAVAIL : { ...this.toSelf(dst, own, r), type: RTN_ANYCAST };
+    }
     const hop = this.pickHop(r, q);
     if (!hop?.dev) return -ENETUNREACH;
     const multicast = isMulticast6(dst);
@@ -232,7 +238,7 @@ export class Routes {
   }
 
   mtuFor(dst: Ip, dev: NetDevice, route: Route | null): number {
-    let mtu = dev.mtu;
+    let mtu = typeof dst === 'number' ? dev.mtu : dev.conf6.mtu;
     const metric = route?.metrics?.get(RTAX_MTU);
     if (metric) mtu = Math.min(mtu, metric);
     if (typeof dst === 'string') mtu = Math.max(PATH_MTU_MIN6, mtu);
@@ -267,24 +273,28 @@ export class Routes {
     return null;
   }
 
-  /** The rules of RFC 6724 section 5 that apply without mobility and labels. */
+  /** The rules of RFC 6724 section 5 that apply without mobility. */
   source6(out: NetDevice, dst: Ip6): Ip6 | null {
     const want = scope6(dst);
     let best: Ip6 | null = null;
     let bestScore: number[] = [];
-    const strict = needsScope(dst);
-    for (const dev of this.ns.devices.values()) {
-      if (strict && dev !== out) continue;
+    const all = this.ns.sysctl.all6;
+    const strict = isMulticast6(dst) || needsScope(dst) || out.conf6.use_oif_addrs_only !== 0 || all.use_oif_addrs_only !== 0;
+    const label = this.labels.about(dst, out.index)?.label;
+    for (const dev of strict ? [out] : this.ns.devices.values()) {
       for (const a of dev.addresses6) {
         const src = a.ip as Ip6;
-        if (a.flags & IFA_F_TENTATIVE && !(a.flags & IFA_F_OPTIMISTIC)) continue;
+        const optimistic = (a.flags & IFA_F_OPTIMISTIC) !== 0;
+        if ((a.flags & IFA_F_TENTATIVE && !optimistic) || isMulticast6(src)) continue;
         const scope = scope6(src);
         const score = [
           src === dst ? 1 : 0,
           scope >= want ? 100 - scope : scope - 100,
-          a.flags & IFA_F_DEPRECATED ? 0 : 1,
+          a.flags & IFA_F_DEPRECATED || (optimistic && !(dev.conf6.use_optimistic || all.use_optimistic)) ? 0 : 1,
           dev === out ? 1 : 0,
-          commonPrefix(src, dst),
+          label !== undefined && this.labels.about(src, dev.index)?.label === label ? 1 : 0,
+          // Those of one network are equally near.
+          Math.min(commonPrefix(src, dst), a.prefix),
         ];
         if (best === null || better(score, bestScore)) {
           best = src;
@@ -304,7 +314,9 @@ function better(a: number[], b: number[]): boolean {
 /** Scope number of RFC 4291 for unicast and multicast. */
 export function scope6(ip: Ip6): number {
   if (isMulticast6(ip)) return ip.charCodeAt(1) & 15;
+  if (ip === ANY6) return 0;
   if (ip === LOOPBACK6 || isLinkLocal6(ip)) return 2;
+  if (isSiteLocal6(ip)) return 5;
   return 14;
 }
 

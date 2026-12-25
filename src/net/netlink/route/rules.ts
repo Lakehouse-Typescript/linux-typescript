@@ -146,9 +146,11 @@ export const delRule: Handler = {
 
 export const getRule: Handler = {
   header: 12,
+  joined: () => true,
   *dump(q) {
+    if (![AF_UNSPEC, AF_INET, AF_INET6].includes(q.family)) refuse(EAFNOSUPPORT);
     for (const f of [AF_INET, AF_INET6]) {
-      if (q.family !== AF_UNSPEC && q.family !== f) continue;
+      if (!q.wants(f)) continue;
       for (const r of q.ns.routes.fib(f).rules) yield ruleMessage(q.ns, r, f);
     }
   },

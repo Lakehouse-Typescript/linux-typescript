@@ -1,14 +1,16 @@
 /** RTM_NEWLINK, RTM_SETLINK and RTM_DELLINK: making, changing and removing devices. */
 import { CAP_NET_ADMIN } from '../../../kernel/cred.ts';
-import { EADDRNOTAVAIL, EEXIST, EINVAL, ELOOP, ENODEV, ENOENT, EOPNOTSUPP, EPERM, ERANGE, ESRCH } from '../../../kernel/errno.ts';
+import { EADDRNOTAVAIL, EAFNOSUPPORT, EEXIST, EINVAL, ELOOP, ENODEV, ENOENT, EOPNOTSUPP, EPERM, ERANGE, ESRCH } from '../../../kernel/errno.ts';
 import type { ByteString } from '../../../lib/bytes.ts';
+import type { Ip6 } from '../../addr.ts';
 import { Bridge } from '../../bridge.ts';
-import { AF_BRIDGE, AF_INET, AF_INET6, ARPHRD_ETHER, IFF_ALLMULTI, IFF_NOARP, IFF_PROMISC, IFF_UP } from '../../constants.ts';
+import { AF_BRIDGE, AF_INET, AF_INET6, ARPHRD_ETHER, IFF_ALLMULTI, IFF_LOOPBACK, IFF_NOARP, IFF_PROMISC, IFF_UP } from '../../constants.ts';
 import type { DeviceConf4 } from '../../conf.ts';
 import { Veth } from '../../device.ts';
 import type { NetDevice } from '../../device.ts';
 import type { NetNamespace } from '../../namespace.ts';
 import { Attributes, refuse } from '../attributes.ts';
+import type { Attribute } from '../attributes.ts';
 import type { Answer } from '../socket.ts';
 import { NLM_F_CREATE, NLM_F_ECHO, NLM_F_EXCL, NLM_F_REPLACE } from '../socket.ts';
 import { changePort, kinds } from './kinds.ts';
@@ -113,6 +115,37 @@ export function setMaster(dev: NetDevice, index: number): void {
   (to as Bridge).addPort(dev);
 }
 
+const IFLA_INET6_TOKEN = 7;
+const IFLA_INET6_ADDR_GEN_MODE = 8;
+const IFLA_INET6_RA_MTU = 9;
+
+function setInet6(dev: NetDevice, settings: Attribute): void {
+  const a = settings.nested;
+  if (!dev.inet6) refuse(EAFNOSUPPORT);
+  const token = a.get(IFLA_INET6_TOKEN);
+  const mode = a.get(IFLA_INET6_ADDR_GEN_MODE);
+  for (const x of a.list) {
+    if (x.type === IFLA_INET6_RA_MTU) refuse(EINVAL, 'IFLA_INET6_RA_MTU can not be set', x.offset);
+    if (x.bytes.length < (x === token ? 16 : 1)) refuse(ERANGE, 'Attribute failed policy validation', x.offset);
+    if (x !== token && x !== mode) refuse(EINVAL);
+  }
+  if (!token && !mode) refuse(EINVAL);
+  const conf = dev.conf6;
+  if (mode && (mode.u8 > 3 || (mode.u8 === 2 && conf.stable_secret === null))) refuse(EINVAL);
+  const { addresses, announcer } = dev.ns;
+  if (token) {
+    if (dev.flags & IFF_LOOPBACK) refuse(EINVAL, 'ipv6: Device is loopback');
+    if (dev.flags & IFF_NOARP) refuse(EINVAL, 'ipv6: Device does not do neighbour discovery');
+    if (!addresses.believesRouters(dev)) refuse(EINVAL, 'ipv6: Router advertisement is disabled on device');
+    if (conf.router_solicitations === 0) refuse(EINVAL, 'Router solicitation is disabled on device');
+    dev.token6 = token.ip as Ip6;
+  }
+  // Unlike the setting in /proc, this waits for the next time that the device is switched on.
+  if (mode) conf.addr_gen_mode = mode.u8;
+  announcer?.settled(dev);
+  if (token) announcer?.inet6(dev);
+}
+
 function setFamilySettings(dev: NetDevice, a: Attributes): void {
   const inet = a.get(AF_INET)?.nested.get(1);
   if (inet) {
@@ -120,11 +153,8 @@ function setFamilySettings(dev: NetDevice, a: Attributes): void {
     const keys = Object.keys(DEVCONF4) as (keyof typeof DEVCONF4)[];
     for (const s of inet.nested.list) for (const k of keys) if (DEVCONF4[k] === s.type) dev.conf4[k] = s.u32;
   }
-  const mode = a.get(AF_INET6)?.nested.get(8);
-  if (mode) {
-    if (mode.u8 > 3) refuse(EINVAL);
-    dev.conf6.addr_gen_mode = mode.u8;
-  }
+  const inet6 = a.get(AF_INET6);
+  if (inet6) setInet6(dev, inet6);
 }
 /** IPV4_DEVCONF_* that programs set this way. */
 const DEVCONF4: Partial<Record<keyof DeviceConf4, number>> = {

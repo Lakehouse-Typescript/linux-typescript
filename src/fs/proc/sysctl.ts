@@ -357,7 +357,7 @@ class SysctlInode extends TextInode {
 class NetSysctlInode extends TextInode {
   private readonly ns: NetNamespace;
   constructor(fs: ProcFs, ns: NetNamespace, s: NetSysctl) {
-    super(fs, s.set ? 0o644 : 0o444, { ...strict({ read: () => `${s.get()}\n`, write: s.set ? (_t, text): Maybe<void | number> => s.set!(text) : undefined }, fs.kernel.settings), positions: Infinity });
+    super(fs, s.mode ?? (s.set ? 0o644 : 0o444), { ...strict({ read: () => `${s.get()}\n`, write: s.set ? (_t, text): Maybe<void | number> => s.set!(text) : undefined }, fs.kernel.settings), positions: Infinity });
     this.ns = ns;
   }
   override permission(task: unknown, mask: number): boolean | null {
@@ -393,7 +393,7 @@ export class NetSysctlDir extends VirtualDir {
 export class NetView {
   private readonly fs: ProcFs;
   private readonly ns: NetNamespace;
-  private readonly made = new Map<string, Inode>();
+  private readonly made = new Map<string, { file: NetSysctl | undefined; inode: Inode }>();
   constructor(fs: ProcFs, ns: NetNamespace) {
     this.fs = fs;
     this.ns = ns;
@@ -409,9 +409,10 @@ export class NetView {
     const isDir = !file && all.some((s) => s.path.startsWith(`${path}/`));
     if (!file && !isDir) return null;
     const have = this.made.get(path);
-    if (have) return have;
+    // A new device may have the name of an old one.
+    if (have && have.file === file) return have.inode;
     const inode = file ? new NetSysctlInode(this.fs, this.ns, file) : new NetSysctlDir(this.fs, `${path}/`);
-    this.made.set(path, inode);
+    this.made.set(path, { file, inode });
     return inode;
   }
 }

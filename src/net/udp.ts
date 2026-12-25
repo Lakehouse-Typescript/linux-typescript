@@ -24,6 +24,7 @@ import { checkSum, Packet } from './packet.ts';
 import { reservedPorts } from './ports.ts';
 import type { Path } from './routing.ts';
 import { addressFamily, readInet } from './sockaddr.ts';
+import type { Endpoint } from './sockaddr.ts';
 import type { OptionInput, OptionValue } from './sockopt.ts';
 import { chargeFor } from './socket.ts';
 import type { Message } from './socket.ts';
@@ -84,15 +85,17 @@ export class UdpSocket extends InetSocket {
     const e = this.readBind(task, address);
     if (this.localPort !== 0) fail(EINVAL);
     // Also what an earlier bind left is gone if this one fails.
-    this.localIp = this.family === C.AF_INET6 ? ANY6 : 0;
+    this.localIp = this.anyIp;
     if (e.port !== 0 || !this.bindWithoutPort) this.table.claim(this, e.ip, e.port);
     this.localIp = e.ip;
     this.bound = true;
     this.portByUser = e.port !== 0;
-    this.ipByUser = !isAny(e.ip);
-    if (typeof e.ip === 'string') this.scope = e.scope;
-    if (e.scope && this.boundDevice === 0) this.boundDevice = e.scope;
+    this.ipByUser = !isAny(e.ip) || typeof e.ip !== typeof this.anyIp;
+    this.settleFamily(e.ip);
     this.table.rehash();
+  }
+  override get convertible(): boolean {
+    return true;
   }
   private autobind(): void {
     if (this.localPort === 0) this.table.claim(this, this.localIp, 0);
@@ -104,11 +107,12 @@ export class UdpSocket extends InetSocket {
       this.disconnect();
       return 0;
     }
-    const e = readInet(address, this.family);
+    // Even one that fails gives the socket a port.
     this.autobind();
-    if (this.family === C.AF_INET6 && typeof e.ip === 'number' && this.v6only) fail(ENETUNREACH);
+    const e = this.readPeer(address);
+    const label = this.labelFor(e);
     const before = [this.localIp, this.remoteIp, this.remotePort, this.scope] as const;
-    if (!this.ipByUser) this.localIp = this.family === C.AF_INET6 ? ANY6 : 0;
+    if (!this.ipByUser && this.family === C.AF_INET) this.localIp = 0;
     this.setPath(null);
     let path: Path;
     try {
@@ -121,6 +125,7 @@ export class UdpSocket extends InetSocket {
     this.remoteIp = path.dst;
     this.remotePort = e.port;
     this.scope = e.scope;
+    this.flowLabel = label;
     this.table.rehash();
     this.setPath(path);
     // Pieces that wait for more go to the new address too.
@@ -132,9 +137,10 @@ export class UdpSocket extends InetSocket {
   }
   private disconnect(): void {
     this.remoteIp = null;
-    this.remotePort = 0;
+    this.remotePort = this.flowLabel = 0;
     this.setPath(null);
-    if (!this.ipByUser) this.localIp = this.family === C.AF_INET6 ? ANY6 : 0;
+    this.boundDevice = 0;
+    if (!this.ipByUser) this.localIp = this.anyIp;
     if (!this.portByUser) this.table.release(this);
     this.table.rehash();
   }
@@ -149,8 +155,10 @@ export class UdpSocket extends InetSocket {
     // Even a send that fails gives the socket a port.
     this.autobind();
     const size = m.data.left;
-    if (size > 65535) return -EMSGSIZE;
-    if (m.flags & C.MSG_OOB) return -EOPNOTSUPP;
+    if (size > 65535 && this.family === C.AF_INET) return -EMSGSIZE;
+    // UDP over IPv6 takes no notice of it.
+    const urgent = (m.flags & C.MSG_OOB) !== 0;
+    if (urgent && this.family === C.AF_INET) return -EOPNOTSUPP;
     if (this.corked) {
       // The destination was chosen by the first piece.
       if (m.name && addressFamily(m.name) !== C.AF_UNSPEC && addressFamily(m.name) !== C.AF_INET && addressFamily(m.name) !== C.AF_INET6) return -EINVAL;
@@ -160,27 +168,30 @@ export class UdpSocket extends InetSocket {
     let port: number;
     let scope = 0;
     let path: Path | null = null;
-    if (m.name && !(this.family === C.AF_INET6 && addressFamily(m.name) === C.AF_UNSPEC && this.remoteIp !== null)) {
-      if (this.family === C.AF_INET && m.name.length < 16) return -EINVAL;
-      const e = readInet(m.name, this.family);
-      ({ ip: dst, port, scope } = e);
-      if (port === 0) return -EINVAL;
-      if (this.family === C.AF_INET6 && typeof dst === 'number' && this.v6only) return -ENETUNREACH;
+    const named = m.name ? this.readName(m.name) : null;
+    if (named) {
+      ({ ip: dst, port, scope } = named);
+      if (size > 65535 && typeof dst === 'number') return -EMSGSIZE;
+      if (port === 0 && !(urgent && typeof dst === 'number')) return -EINVAL;
     } else {
       if (this.remoteIp === null) return -EDESTADDRREQ;
       dst = this.remoteIp;
       port = this.remotePort;
       scope = this.scope;
+      if (size > 65535 && typeof dst === 'number') return -EMSGSIZE;
+      if (port === 0 && typeof dst === 'number' && this.family === C.AF_INET6) return -EINVAL;
     }
-    if (this.pendingError) return -this.takeError();
-    if (this.writeShut) return this.brokenPipe(task, m);
+    if (urgent && typeof dst === 'number') return -EOPNOTSUPP;
     const choice = this.choice(dst, scope);
+    this.chooseFlow(choice, named ? (this.sendsFlow ? named.flow : 0) : this.flowLabel);
     choice.segment = this.segment;
     if (m.flags & C.MSG_DONTROUTE) choice.direct = true;
     if (m.control && m.control.length > 0) this.readControl(task, m.control, choice, dst);
-    if (size > (typeof dst === 'number' ? MAX_PAYLOAD : 65535 - HEADER)) return -EMSGSIZE;
     if (!m.name && !m.control && dst === this.remoteIp && choice.direct === this.dontRoute) path = this.connectedPath();
     else path = this.route(dst, port, choice);
+    if (size > (typeof dst === 'number' ? MAX_PAYLOAD : 65535 - HEADER)) return -EMSGSIZE;
+    if (this.pendingError) return -this.takeError();
+    if (this.writeShut) return this.brokenPipe(task, m);
     if (m.flags & C.MSG_MORE || this.cork) {
       this.corked = { parts: [], size: 0, path, port, choice };
       return this.addPiece(m, size);
@@ -189,6 +200,18 @@ export class UdpSocket extends InetSocket {
     if (m.flags & C.MSG_CONFIRM) this.ns.neighbours(this.ns.familyOf(path.hop)).find(path.dev, path.hop)?.confirm();
     const e = this.transmit(data, path, port, choice);
     return e < 0 ? e : size;
+  }
+
+  /** Where to send to. Null for the peer. */
+  private readName(b: Uint8Array): Endpoint | null {
+    if (this.family === C.AF_INET) return b.length < 16 ? fail(EINVAL) : readInet(b, C.AF_INET);
+    const given = addressFamily(b);
+    if (given === C.AF_UNSPEC) return typeof this.remoteIp === 'number' ? fail(ENETUNREACH) : null;
+    if (given === C.AF_INET && this.v6only) fail(ENETUNREACH);
+    if (given !== C.AF_INET && (given !== C.AF_INET6 || b.length < 24)) fail(EINVAL);
+    const e = readInet(b, C.AF_INET6);
+    e.ip = this.towards(e.ip);
+    return e;
   }
 
   private addPiece(m: Message, size: number): number {
@@ -252,7 +275,7 @@ export class UdpSocket extends InetSocket {
       p.unsummed = !(v4 ? this.noCheck : this.noSum6);
     }
     p.mark = choice.mark;
-    p.priority = this.priority;
+    p.priority = choice.priority;
     p.sock = this;
     const ttl = choice.ttl >= 0 ? choice.ttl : this.hopLimit(path);
     if (v4) {
@@ -262,6 +285,7 @@ export class UdpSocket extends InetSocket {
     }
     return this.outcome(v4, this.ns.ip6.send(p, path, {
       protocol: this.protocol, ttl, tos: choice.tos, dontFragment, headers: choice.headers ?? this.headers6, noLoop: !this.multicastLoop6,
+      flow: this.flowOf(path, choice, port),
     }));
   }
   /** Lost packets are not an error of the call, unless the program wants to hear about them. */
@@ -291,6 +315,7 @@ export class UdpSocket extends InetSocket {
     }
     if ((this.timestamps | this.timestamping) !== 0 && p.stamp === 0n) p.stamp = this.ns.kernel.realtime();
     const mib = this.mib(typeof p.dst === 'number');
+    if (this.remoteIp !== null) this.incomingCpu = 0;
     if (!this.inbox.push(p, p.payload(HEADER), chargeFor(data.length))) {
       mib.RcvbufErrors++;
       mib.InErrors++;
@@ -387,7 +412,7 @@ export class UdpSocket extends InetSocket {
     }
   }
   protected override getProtocolOption(_task: TaskContext, level: number, name: number): OptionValue {
-    if (level !== C.SOL_UDP && level !== C.IPPROTO_UDPLITE) fail(EOPNOTSUPP);
+    if (level !== C.SOL_UDP && level !== C.IPPROTO_UDPLITE) fail(this.family === C.AF_INET ? EOPNOTSUPP : ENOPROTOOPT);
     switch (name) {
       case C.UDP_CORK: return this.cork ? 1 : 0;
       case C.UDP_SEGMENT: return this.segment;

@@ -3,7 +3,7 @@ import type { Mappable } from '../fs/vfs.ts';
 import { SocketProgram } from '../kernel/bpf/socket-filter.ts';
 import type { TaskContext } from '../kernel/context.ts';
 import {
-  EADDRNOTAVAIL, EBUSY, EINVAL, EMSGSIZE, ENETDOWN, ENODEV, ENOPROTOOPT, ENXIO, EOPNOTSUPP, fail,
+  EBUSY, EINVAL, EMSGSIZE, ENETDOWN, ENODEV, ENOPROTOOPT, ENXIO, EOPNOTSUPP, fail,
 } from '../kernel/errno.ts';
 import type { Task } from '../kernel/task.ts';
 import type { Maybe } from '../kernel/wait.ts';
@@ -50,6 +50,9 @@ const TX_HAS_OFF = 19;
 const QDISC_BYPASS = 20;
 const FANOUT_DATA = 22;
 const IGNORE_OUTGOING = 23;
+
+/** Options that take nothing but an int. */
+const EXACT = new Set([COPY_THRESH, VERSION, RESERVE, LOSS, TIMESTAMP, TX_HAS_OFF, QDISC_BYPASS, IGNORE_OUTGOING]);
 
 const MR_MULTICAST = 0;
 const MR_PROMISC = 1;
@@ -340,7 +343,7 @@ export class PacketSocket extends Socket {
       }
       return;
     }
-    if (i < 0) fail(EADDRNOTAVAIL);
+    if (i < 0) return;
     const w = this.wishes[i]!;
     if (--w.count > 0) return;
     this.wishes.splice(i, 1);
@@ -355,12 +358,17 @@ export class PacketSocket extends Socket {
     if (name === ADD_MEMBERSHIP || name === DROP_MEMBERSHIP) return this.membership(value, name === ADD_MEMBERSHIP);
     if (name === RX_RING || name === TX_RING) return this.setRing(value, name === RX_RING);
     if (name === FANOUT_DATA) return this.setFanoutProgram(task, value);
+    if (name === STATISTICS || name === HDRLEN || name === ROLLOVER_STATS) fail(ENOPROTOOPT);
+    if (EXACT.has(name) && value.length !== 4) fail(EINVAL);
+    if (name === FANOUT) {
+      if (value.length !== 4 && value.length !== 8) fail(EINVAL);
+      const r = new StructReader(value.bytes(value.length));
+      this.fanout = Fanout.join(this.ns.taps.groups, this, r.u32(), value.length === 8 ? r.u32() : 0);
+      return;
+    }
     const v = value.int();
     const ringless = (): void => void ((this.receiveRing || this.sendRing) && fail(EBUSY));
     switch (name) {
-      case FANOUT:
-        this.fanout = Fanout.join(this.ns.taps.groups, this, v);
-        break;
       case VNET_HDR:
         if (this.type !== C.SOCK_RAW) fail(EINVAL);
         ringless();

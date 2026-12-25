@@ -81,8 +81,9 @@ export interface Request {
  * Answers of the kernel: nothing, a few messages, or a stream of them that is
  * read bit by bit. `filtered` says whether a mark tells that something was left
  * out, in all messages, or not in the one that ends the dump (`entries`).
+ * With `joined` the end comes along with the last of them.
  */
-export type Answer = Reply[] | { dump: Iterable<Reply>; filtered?: boolean | 'entries' } | void;
+export type Answer = Reply[] | { dump: Iterable<Reply>; filtered?: boolean | 'entries'; joined?: boolean } | void;
 
 /** The kernel's end of a protocol. */
 export interface Protocol {
@@ -118,6 +119,7 @@ interface Dump {
   flags: number;
   /** The flags of the message that ends it. */
   last: number;
+  joined: boolean;
   /** Did not fit into the last datagram. */
   next: Uint8Array | null;
 }
@@ -128,6 +130,8 @@ export class NetlinkSocket extends Socket {
   /** Address of this socket, 0 as long as it has none. */
   port = 0;
   bound = false;
+  /** Whether it ever had to do with groups. */
+  private grouped = false;
   private peer: { port: number; groups: number } | null = null;
   readonly groups = new Set<number>();
   private readonly inbox: Inbox<{ port: number; group: number; stamp: bigint }>;
@@ -184,6 +188,7 @@ export class NetlinkSocket extends Socket {
     const port = r.u32();
     const groups = r.u32();
     if (groups !== 0 && !this.mayListen(task)) fail(EPERM);
+    if (groups !== 0) this.grouped = true;
     if (this.bound && port !== this.port) fail(EINVAL);
     if (!this.bound) {
       if (port === 0) this.autobind(task);
@@ -275,7 +280,7 @@ export class NetlinkSocket extends Socket {
       const answer = this.kind.request({ task, sock: this, type, flags, seq, pid, body: message.subarray(HEADER) });
       if (answer && 'dump' in answer) {
         if (this.dump) return ack(new Refusal(EBUSY));
-        this.dump = { source: answer.dump[Symbol.iterator](), seq, flags: NLM_F_MULTI | (answer.filtered ? NLM_F_DUMP_FILTERED : 0), last: NLM_F_MULTI | (answer.filtered === true ? NLM_F_DUMP_FILTERED : 0), next: null };
+        this.dump = { source: answer.dump[Symbol.iterator](), seq, flags: NLM_F_MULTI | (answer.filtered ? NLM_F_DUMP_FILTERED : 0), last: NLM_F_MULTI | (answer.filtered === true ? NLM_F_DUMP_FILTERED : 0), joined: answer.joined ?? false, next: null };
         this.refill(true);
         return;
       }
@@ -341,13 +346,14 @@ export class NetlinkSocket extends Socket {
         }
         w.raw(next).align();
       }
-      if (w.length > 0) {
-        // The end comes separately, so that a dump is under way until the program has seen all of it.
+      const end = encode({ type: NLMSG_DONE, flags: dump.last, body: new Uint8Array(4) }, dump.seq, this.port);
+      if (w.length > 0 && !(dump.joined && w.length + end.length <= this.dumpSize)) {
+        // Where the end comes separately, a dump is under way until the program has seen all of it.
         this.reply(w.finish());
         return;
       }
       this.dump = null;
-      this.reply(encode({ type: NLMSG_DONE, flags: dump.last, body: new Uint8Array(4) }, dump.seq, this.port));
+      this.reply(w.raw(end).finish());
     } catch (e) {
       this.dump = null;
       const { errno, text, offset } = asRefusal(e);
@@ -409,6 +415,7 @@ export class NetlinkSocket extends Socket {
       if (v < 1 || v > this.kind.groups) fail(EINVAL);
       if (name === NETLINK_ADD_MEMBERSHIP) this.groups.add(v);
       else this.groups.delete(v);
+      this.grouped = true;
       this.regrouped();
       return;
     }
@@ -426,8 +433,10 @@ export class NetlinkSocket extends Socket {
       case NETLINK_EXT_ACK: return flag(this.extendedAck);
       case NETLINK_GET_STRICT_CHK: return flag(this.strict);
       case NETLINK_LIST_MEMBERSHIPS: {
-        const w = new StructWriter(Math.ceil(this.kind.groups / 32) * 4);
-        const words = new Uint32Array(Math.ceil(this.kind.groups / 32));
+        // Sockets that never cared about groups have no list.
+        if (!this.grouped) return new Uint8Array(0);
+        const words = new Uint32Array(this.kind.groups > 32 ? Math.ceil(this.kind.groups / 64) * 2 : 1);
+        const w = new StructWriter(words.length * 4);
         for (const g of this.groups) words[(g - 1) >> 5]! |= 1 << ((g - 1) & 31);
         for (const x of words) w.u32(x);
         return w.bytes;

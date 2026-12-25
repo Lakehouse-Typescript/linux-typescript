@@ -71,6 +71,10 @@ export class Packet {
   home: NetDevice | null = null;
   /** May be fragmented although the header forbids it, because we put it together from fragments. */
   mayFragment = false;
+  /** It came with a fragment header. */
+  fragmented = false;
+  /** What the router alert option of IPv6 says, or -1. */
+  alert = -1;
   /** Size of the biggest fragment it was put together from. */
   fragmentSize = 0;
   /** Addresses, protocol and hop count, once the network layer has looked at the header. */

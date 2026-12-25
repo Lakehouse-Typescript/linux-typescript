@@ -6,16 +6,18 @@ import {
 } from '../kernel/errno.ts';
 import { POLLERR, POLLHUP, POLLIN, POLLOUT, POLLPRI, POLLRDHUP, POLLRDNORM, POLLWRBAND, POLLWRNORM } from '../kernel/wait.ts';
 import { StructReader, StructWriter } from '../lib/struct.ts';
-import { ANY6, isAny, isLinkLocal6, isMapped, isMulticast, readIp4, readIp6, toMapped, writeIp } from './addr.ts';
+import { ANY6, isAny, isLinkLocal6, isMapped, isMulticast, LOOPBACK6, needsScope, readIp4, readIp6, writeIp } from './addr.ts';
 import type { Ip, Ip6 } from './addr.ts';
-import { get16 } from './checksum.ts';
+import { get16, put32 } from './checksum.ts';
 import { addTimestamp, control, control32, parseControl } from './cmsg.ts';
 import * as C from './constants.ts';
 import type { NetDevice } from './device.ts';
 import { RT_SCOPE_HOST, RT_SCOPE_UNIVERSE, RTN_BROADCAST, RTN_LOCAL, RTN_MULTICAST } from './fib.ts';
+import { LABEL } from './flowlabel.ts';
+import type { Lease } from './flowlabel.ts';
 import type { IcmpNotice } from './icmp.ts';
 import type { Inbox } from './inbox.ts';
-import { getIp6Option, getIpOption, setIp6Option, setIpOption } from './ipopt.ts';
+import { getIp6Option, getIpOption, NO_PREFERENCE, setIp6Option, setIpOption } from './ipopt.ts';
 import type { NetNamespace } from './namespace.ts';
 import type { Packet } from './packet.ts';
 import { describe6, SentHeaders, setsHeader } from './headers6.ts';
@@ -44,11 +46,14 @@ export interface SendChoice {
   ttl: number;
   tos: number;
   mark: number;
+  priority: number;
   options: Uint8Array | null;
   /** Null for those of the socket. */
   headers: SentHeaders | null;
   dontFragment: number;
   segment: number;
+  /** Flow label, 0 when the program chose none. */
+  flow: number;
   /** Only to hosts that are on the link, SO_DONTROUTE. */
   direct: boolean;
   /** The port that rules see, when it is not the one of the socket. */
@@ -70,10 +75,11 @@ export abstract class InetSocket extends Socket {
   tos = 0;
   multicastTtl = 1;
   multicastLoop = true;
-  multicastAll = true;
+  multicastAll: boolean;
   multicastDevice = 0;
   multicastSource: Ip | null = null;
   unicastDevice = 0;
+  unicastDevice6 = 0;
   readonly memberships: Membership[] = [];
   headerIncluded = false;
   /** Wants the packets with the router alert option that pass through. */
@@ -108,17 +114,31 @@ export abstract class InetSocket extends Socket {
   /** Which control messages it wants, see newsBit in headers6.ts. */
   news6 = 0;
   headers6 = SentHeaders.none;
-  /** Source and device of everything that is sent, set with IPV6_PKTINFO. */
-  sender6: { src: Ip | null; oif: number } | null = null;
+  /** Device of every datagram that is sent, set with IPV6_PKTINFO. The address next to it has no effect. */
+  sendDevice6 = 0;
   dontFragment6 = false;
   minHops6 = 0;
-  autoFlowLabel = true;
+  /** Null for what the system does by itself. */
+  autoFlowLabel: boolean | null = null;
+  /** Wants the packets with this router alert that pass through. */
+  routerAlert6: number | null = null;
+  /** The program puts flow labels next to addresses. */
+  sendsFlow = false;
+  /** What packets to the peer carry. */
+  flowLabel = 0;
+  /** Answers with the label of the other end. */
+  reflectsLabel = false;
+  readonly labels: Lease[] = [];
+  readonly anycast: [dev: NetDevice, ip: Ip6][] = [];
+  /** RFC 5014. */
+  addressPreferences = NO_PREFERENCE;
 
   private way: Path | null = null;
 
   constructor(task: TaskContext | null, ns: NetNamespace, family: number, type: number, protocol: number) {
     super(task, ns, family, type, protocol);
     this.localIp = family === C.AF_INET6 ? ANY6 : 0;
+    this.multicastAll = family === C.AF_INET;
     this.v6only = family === C.AF_INET6 && ns.sysctl.bindv6only !== 0;
     if (ns.sysctl.ip_no_pmtu_disc) this.pmtuMode = C.PMTUDISC_DONT;
   }
@@ -130,14 +150,59 @@ export abstract class InetSocket extends Socket {
   }
 
   endpoint(ip: Ip, port: number, scope: number): Uint8Array {
-    // An IPv6 socket that has no IPv4 peer yet shows "any" in its own form.
-    if (this.family === C.AF_INET6 && ip === 0) ip = this.remoteIp === null ? ANY6 : toMapped(0);
-    return inetAddress(this.family, { ip, port, scope: typeof ip === 'string' && isLinkLocal6(ip) ? scope : 0 });
+    return inetAddress(this.family, { ip, port, scope: needsScope(ip) ? scope : 0 });
   }
   override address(peer: boolean): Uint8Array {
     if (!peer) return this.endpoint(this.localIp, this.localPort, this.boundDevice || this.scope);
     if (this.remoteIp === null || this.remotePort === 0) return fail(ENOTCONN);
-    return this.endpoint(this.remoteIp, this.remotePort, this.scope);
+    const b = this.endpoint(this.remoteIp, this.remotePort, this.scope);
+    if (this.sendsFlow && this.family === C.AF_INET6) put32(b, 4, this.flowLabel);
+    return b;
+  }
+
+  /** No address, in the form of the family. */
+  get anyIp(): Ip {
+    return this.family === C.AF_INET6 ? ANY6 : 0;
+  }
+  /** Whether it is too late to choose an address. */
+  get settled(): boolean {
+    return this.localPort !== 0;
+  }
+  /** Whether IPV6_ADDRFORM can turn it into an IPv4 socket. */
+  get convertible(): boolean {
+    return false;
+  }
+  get established(): boolean {
+    return this.remoteIp !== null;
+  }
+  /** An IPv6 socket that is bound to an address of its own kind has nothing to do with IPv4 from then on. */
+  protected settleFamily(ip: Ip): void {
+    if (typeof ip === 'string' && ip !== ANY6) this.v6only = true;
+  }
+
+  /** The address to send to. An IPv6 socket whose own address is one of IPv4 stays there, see route(). */
+  protected towards(ip: Ip): Ip {
+    if (this.family === C.AF_INET) return ip;
+    if (ip === ANY6) return typeof this.localIp === 'number' ? 0 : LOOPBACK6;
+    return typeof ip === 'number' && this.v6only ? fail(ENETUNREACH) : ip;
+  }
+  /** The address in connect(2). A link-local one ties the socket to its interface. */
+  protected readPeer(b: Uint8Array): Endpoint {
+    if (this.family === C.AF_INET) return readInet(b, this.family);
+    const given = addressFamily(b);
+    if (given === C.AF_INET && this.type !== C.SOCK_STREAM) return this.v6only || !this.convertible ? fail(EAFNOSUPPORT) : readInet(b, this.family);
+    if (b.length < 24) fail(EINVAL);
+    if (given !== C.AF_INET6) fail(EAFNOSUPPORT);
+    const e = readInet(b, this.family);
+    e.ip = this.towards(e.ip);
+    if (this.type === C.SOCK_STREAM && typeof e.ip === 'string' && isMulticast(e.ip)) fail(ENETUNREACH);
+    if (!needsScope(e.ip)) return { ...e, scope: 0 };
+    if (e.scope) {
+      if (this.boundDevice && this.boundDevice !== e.scope) fail(EINVAL);
+      this.boundDevice = e.scope;
+    }
+    if (isMulticast(e.ip)) this.boundDevice ||= this.multicastDevice6;
+    return { ...e, scope: this.boundDevice || fail(EINVAL) };
   }
 
   /** What poll(2) tells about a socket with whole messages. */
@@ -154,30 +219,39 @@ export abstract class InetSocket extends Socket {
 
   /** The checks of bind(2) that all protocols share. */
   protected readBind(task: TaskContext, b: Uint8Array): Endpoint {
-    if (b.length < (this.family === C.AF_INET6 ? 24 : 16)) fail(EINVAL);
+    const v6 = this.family === C.AF_INET6;
+    if (b.length < (v6 ? 24 : 16)) fail(EINVAL);
     const given = addressFamily(b);
-    if (this.family === C.AF_INET6 && given !== C.AF_INET6) fail(EAFNOSUPPORT);
+    if (v6 && given !== C.AF_INET6) fail(this.type === C.SOCK_RAW ? EINVAL : EAFNOSUPPORT);
     const e = readInet(b, this.family);
     if (given === C.AF_UNSPEC && e.ip !== 0) fail(EAFNOSUPPORT);
-    if (this.family === C.AF_INET6 && typeof e.ip === 'number' && this.v6only) fail(EINVAL);
-    if (typeof e.ip === 'string' && isLinkLocal6(e.ip)) {
-      if (e.scope === 0 && this.boundDevice === 0) fail(EINVAL);
-      if (e.scope !== 0 && !this.ns.devices.has(e.scope)) fail(ENODEV);
-    }
-    this.needLocal(e);
+    if (!v6) this.needLocal(e);
+    else if (this.type === C.SOCK_STREAM && typeof e.ip === 'string' && isMulticast(e.ip)) fail(EINVAL);
     if (e.port !== 0 && e.port < this.ns.sysctl.ip_unprivileged_port_start && !task.capable(CAP_NET_BIND_SERVICE, this.ns.owner)) fail(EACCES);
+    if (!v6) return e;
+    if (typeof e.ip === 'number' && this.type === C.SOCK_RAW) fail(EADDRNOTAVAIL);
+    if (this.settled || (typeof e.ip === 'number' && this.v6only)) fail(EINVAL);
+    if (needsScope(e.ip)) {
+      // The interface stays, even if the address turns out to be wrong.
+      if (e.scope) this.boundDevice = e.scope;
+      if (this.boundDevice === 0) fail(EINVAL);
+      if (!this.ns.devices.has(this.boundDevice)) fail(ENODEV);
+      e.scope = this.boundDevice;
+    } else e.scope = 0;
+    this.needLocal(e);
     return e;
   }
-  private needLocal(e: Endpoint): void {
+  protected needLocal(e: Endpoint): void {
     const { routes, sysctl } = this.ns;
-    if (isAny(e.ip) || isMulticast(e.ip) || this.freeBind || this.transparent || sysctl.ip_nonlocal_bind) return;
+    if (isAny(e.ip) || isMulticast(e.ip) || this.freeBind || this.transparent) return;
+    if (typeof e.ip === 'number' ? sysctl.ip_nonlocal_bind : sysctl.ip6_nonlocal_bind) return;
     if (typeof e.ip === 'number') {
       const type = routes.addressType(e.ip);
       if (type !== RTN_LOCAL && !(type === 3 && this.type !== C.SOCK_STREAM)) fail(EADDRNOTAVAIL);
       return;
     }
-    const dev = routes.localDevice(e.ip);
-    if (!dev || (isLinkLocal6(e.ip) && e.scope !== 0 && !this.ns.devices.get(e.scope)!.address6(e.ip))) fail(EADDRNOTAVAIL);
+    const dev = isLinkLocal6(e.ip) ? this.ns.devices.get(e.scope)! : routes.localDevice(e.ip);
+    if (!dev?.address6(e.ip)) fail(EADDRNOTAVAIL);
     const a = dev.address6(e.ip);
     // An address that is still being checked for duplicates cannot be used yet.
     if (a && a.flags & 0x40 && !(a.flags & 0x04)) fail(EADDRNOTAVAIL);
@@ -185,20 +259,22 @@ export abstract class InetSocket extends Socket {
 
   // ---- routes
 
-  deviceFor(dst: Ip, scope = 0): number {
+  deviceFor(dst: Ip): number {
     if (this.boundDevice) return this.boundDevice;
+    // Connections do not care about IP_UNICAST_IF.
+    const known = this.type !== C.SOCK_STREAM;
     if (typeof dst === 'string') {
-      if (isMulticast(dst)) return scope || this.multicastDevice6;
-      return isLinkLocal6(dst) ? scope : this.unicastDevice;
+      if (isMulticast(dst)) return this.multicastDevice6;
+      return known && !isLinkLocal6(dst) ? this.unicastDevice6 : 0;
     }
-    return isMulticast(dst) ? this.multicastDevice : this.unicastDevice;
+    return isMulticast(dst) ? this.multicastDevice : known ? this.unicastDevice : 0;
   }
 
   /** The way for connect(2), which does not care about source routes. They only matter for what is sent later. */
   routeToPeer(e: Endpoint): Path {
     // For the rules a raw socket that connects has the port that getsockname(2) shows.
     const sport = this.type === C.SOCK_RAW ? this.protocol : this.localPort;
-    const choice = { ...this.choice(e.ip, e.scope), options: NO_OPTIONS, sport };
+    const choice = { ...this.choice(e.ip, e.scope, true), options: NO_OPTIONS, sport };
     let path = this.route(e.ip, e.port, choice);
     // Rules can look at the source, which is only known now.
     if (choice.src === null && isAny(this.localIp)) path = this.route(path.dst, e.port, { ...choice, src: path.src });
@@ -207,7 +283,8 @@ export abstract class InetSocket extends Socket {
   /** Find the way to `dst` and check that we may use it. Fails with the error of the call. */
   route(dst: Ip, port: number, choice: SendChoice): Path {
     let { src } = choice;
-    if (src === null && !isAny(this.localIp) && !isMulticast(this.localIp)) src = this.localIp;
+    // Between the families the own address does not count.
+    if (src === null && typeof this.localIp === typeof dst && !isAny(this.localIp) && !isMulticast(this.localIp)) src = this.localIp;
     if (src === null && typeof dst === 'number' && isMulticast(dst)) src = this.multicastSource;
     if (src !== null && typeof src !== typeof dst) fail(typeof dst === 'number' ? ENETUNREACH : EINVAL);
     const path = pathWith(
@@ -225,6 +302,7 @@ export abstract class InetSocket extends Socket {
       }
       fail(-path);
     }
+    if (typeof dst === 'string' && typeof this.localIp === 'number') fail(EAFNOSUPPORT);
     if (path.type === 3 && !this.broadcast) fail(EACCES);
     return this.ownView(path);
   }
@@ -237,14 +315,14 @@ export abstract class InetSocket extends Socket {
   ownView(path: Path): Path {
     const mode = typeof path.dst === 'number' ? this.pmtuMode : this.pmtuMode6;
     if (mode !== C.PMTUDISC_PROBE && mode !== C.PMTUDISC_INTERFACE && mode !== C.PMTUDISC_OMIT) return path;
-    return { ...path, mtu: Math.min(path.dev.mtu, 65535), mayFragment: false };
+    return { ...path, mtu: typeof path.dst === 'number' ? Math.min(path.dev.mtu, 65535) : path.dev.conf6.mtu, mayFragment: false };
   }
 
   /** The route of a connected socket. Looked up again when something changed. */
   connectedPath(port = this.remotePort): Path {
     const { way } = this;
     if (way && way.generation === this.ns.routes.generation) return way;
-    return (this.way = this.route(this.remoteIp!, port, this.choice(this.remoteIp!, this.scope)));
+    return (this.way = this.route(this.remoteIp!, port, this.choice(this.remoteIp!, this.scope, true)));
   }
   setPath(p: Path | null): void {
     this.way = p;
@@ -253,13 +331,44 @@ export abstract class InetSocket extends Socket {
     this.way = null;
   }
 
-  /** Defaults for a message to `dst`. */
-  choice(dst: Ip, scope: number): SendChoice {
-    const sender = typeof dst === 'string' ? this.sender6 : null;
+  /** Defaults for a message to `dst`, or for a connection to it. */
+  choice(dst: Ip, scope: number, connecting = false): SendChoice {
+    const usual = typeof dst === 'string' && (this.type === C.SOCK_DGRAM || (connecting && this.type === C.SOCK_RAW)) ? this.sendDevice6 : 0;
+    // The interface of a link-local address counts more than that of the socket.
+    const own = needsScope(dst) ? scope : 0;
     return {
-      oif: this.boundDevice || sender?.oif || this.deviceFor(dst, scope), src: sender?.src ?? null, ttl: -1, tos: typeof dst === 'number' ? this.tos : this.tclass,
-      mark: this.mark, options: null, headers: null, dontFragment: -1, segment: 0, direct: this.dontRoute,
+      oif: own || this.boundDevice || usual || this.deviceFor(dst), src: null, ttl: -1, tos: typeof dst === 'number' ? this.tos : this.tclass,
+      mark: this.mark, priority: this.priority, options: null, headers: null, dontFragment: -1, segment: 0, flow: 0, direct: this.dontRoute,
     };
+  }
+  /** Take over the label that a program put next to an address, if it said that it would. */
+  protected chooseFlow(c: SendChoice, label = 0): void {
+    if (label === 0) return;
+    c.flow = label;
+    const lease = this.ns.labels.use(this, label);
+    if (lease?.headers) c.headers ??= lease.headers;
+  }
+  /** The same for a new peer, whose label counts once the connection stands. */
+  protected labelFor(e: Endpoint): number {
+    const label = this.sendsFlow ? (e.flow ?? 0) : 0;
+    if (label !== 0) this.ns.labels.use(this, label);
+    return label;
+  }
+  /** What packets of the peer carried, as far as anybody remembers. */
+  get peerLabel(): number {
+    return 0;
+  }
+  /** The label of a packet. */
+  protected flowOf(path: Path, c: SendChoice, port: number): number {
+    if (c.flow !== 0 || !this.ns.labels.wantsAutomatic(this)) return c.flow;
+    return this.ns.labels.automatic(path.src, path.dst, this.protocol, this.localPort, port);
+  }
+  /** The extension headers in control messages that are not for one packet. */
+  headersFrom(task: TaskContext, controls: Uint8Array): SentHeaders {
+    const c = this.choice(ANY6, 0);
+    c.headers = SentHeaders.none;
+    this.readControl(task, controls, c, ANY6);
+    return c.headers;
   }
 
   /** Hop limit for a packet to `path`. */
@@ -287,7 +396,13 @@ export abstract class InetSocket extends Socket {
           if (!netAdmin(task, this) && !netRaw(task, this)) fail(EPERM);
           if (data.length !== 4) fail(EINVAL);
           c.mark = r.u32();
-        } else if (type === C.SO_PRIORITY || type === C.SO_TIMESTAMPING || type === C.SO_TIMESTAMPING_NEW || type === C.SO_TXTIME) continue;
+        } else if (type === C.SO_PRIORITY) {
+          if (data.length !== 4) fail(EINVAL);
+          c.priority = r.i32();
+          if ((c.priority < 0 || c.priority > 6) && !netRaw(task, this) && !netAdmin(task, this)) fail(EPERM);
+        } else if (type === C.SO_TXTIME) {
+          if (!this.departs || data.length !== 8) fail(EINVAL);
+        } else if (type === C.SO_TIMESTAMPING || type === C.SO_TIMESTAMPING_NEW) continue;
         else if (type !== C.SCM_RIGHTS && type !== C.SCM_CREDENTIALS) fail(EINVAL);
       } else if (level === C.SOL_IP && typeof dst === 'number') this.readControl4(task, type, r, c);
       else if (level === C.SOL_IPV6) this.readControl6(task, type, r, c, dst);
@@ -329,7 +444,7 @@ export abstract class InetSocket extends Socket {
       if (!this.ns.devices.has(oif)) fail(ENODEV);
     }
     const src = readIp6(b, 0);
-    if (src !== ANY6 && !isMapped(src) && !this.ns.routes.isLocal(src) && !this.freeBind && !this.transparent) fail(EINVAL);
+    if (src !== ANY6 && !isMapped(src) && !this.ns.routes.isLocal(src) && !this.freeBind && !this.transparent && !this.ns.sysctl.ip6_nonlocal_bind) fail(EINVAL);
     return { src, oif };
   }
   private readControl6(task: TaskContext, type: number, r: StructReader, c: SendChoice, dst: Ip): void {
@@ -354,10 +469,14 @@ export abstract class InetSocket extends Socket {
     } else if (type === C.IPV6_DONTFRAG) {
       if (length !== 4) fail(EINVAL);
       c.dontFragment = r.i32();
+    } else if (type === C.IPV6_FLOWINFO) {
+      if (length < 4) fail(EINVAL);
+      c.flow = 0;
+      this.chooseFlow(c, r.be32() & LABEL);
     } else if (setsHeader(type)) {
       if (!netRaw(task, this)) fail(EPERM);
       c.headers = (c.headers ?? this.headers6).with(type, r.bytes);
-    } else if ((type !== C.IPV6_RTHDR && type !== C.IPV6_2292RTHDR && type !== C.IPV6_FLOWINFO) || (length > 0 && type !== C.IPV6_FLOWINFO)) fail(EINVAL);
+    } else if ((type !== C.IPV6_RTHDR && type !== C.IPV6_2292RTHDR) || length > 0) fail(EINVAL);
   }
 
   // ---- what recvmsg tells
@@ -367,6 +486,7 @@ export abstract class InetSocket extends Socket {
     if (this.reportOverflow && this.drops > 0) m.controls.push(control32(C.SOL_SOCKET, C.SO_RXQ_OVFL, this.drops));
     addTimestamp(this, m, p.stamp);
     if (this.reportMark) m.controls.push(control32(C.SOL_SOCKET, C.SO_MARK, p.mark));
+    if (this.reportPriority) m.controls.push(control32(C.SOL_SOCKET, C.SO_PRIORITY, p.priority));
     const ifindex = p.dev?.index ?? 0;
     const v4 = typeof p.dst === 'number';
     if (v4 && this.recvPktinfo) {
@@ -461,18 +581,24 @@ export abstract class InetSocket extends Socket {
     return m.exclude !== m.sources.has(src);
   }
   leaveAll(): void {
+    this.ns.anycast.release(this);
+    this.ns.labels.release(this);
     for (const m of this.memberships.splice(0)) if (m.dev.ns === this.ns) this.ns.groupsFor(m.group).leave(m.dev, m.group, m);
   }
 
   // ---- options
 
+  /** An IPv6 socket has a use for them as soon as it talks to IPv4 addresses. Raw ones never do. */
+  private get takesIpOptions(): boolean {
+    return this.family === C.AF_INET || this.type !== C.SOCK_RAW;
+  }
   protected override setLevelOption(task: TaskContext, level: number, name: number, value: OptionInput): void {
-    if (level === C.SOL_IP) setIpOption(task, this, name, value);
+    if (level === C.SOL_IP && this.takesIpOptions) setIpOption(task, this, name, value);
     else if (level === C.SOL_IPV6 && this.family === C.AF_INET6) setIp6Option(task, this, name, value);
     else this.setProtocolOption(task, level, name, value);
   }
   protected override getLevelOption(task: TaskContext, level: number, name: number, length: number, input: OptionInput): OptionValue {
-    if (level === C.SOL_IP) return getIpOption(task, this, name, length, input);
+    if (level === C.SOL_IP && this.takesIpOptions) return getIpOption(task, this, name, length, input);
     if (level === C.SOL_IPV6 && this.family === C.AF_INET6) return getIp6Option(task, this, name, length, input);
     return this.getProtocolOption(task, level, name, length);
   }
@@ -480,7 +606,7 @@ export abstract class InetSocket extends Socket {
     fail(ENOPROTOOPT);
   }
   protected getProtocolOption(task: TaskContext, level: number, name: number, length: number): OptionValue {
-    return fail(EOPNOTSUPP);
+    return fail(this.family === C.AF_INET ? EOPNOTSUPP : ENOPROTOOPT);
   }
   /** IPV6_ADDRFORM and bind can fix the family of the addresses in use. */
   get usesV6(): boolean {

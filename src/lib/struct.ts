@@ -36,6 +36,12 @@ export class StructWriter {
     this.pos += 4;
     return this;
   }
+  /** Big-endian, as in packets. */
+  be32(v: number): this {
+    this.dv.setUint32(this.pos, v);
+    this.pos += 4;
+    return this;
+  }
   /** A 64-bit value given as number (signed or unsigned, exact below 2**53) or bigint. */
   u64(v: number | bigint): this {
     setU64(this.dv, this.pos, v);
@@ -91,6 +97,11 @@ export class StructReader {
   }
   u32(): number {
     const v = this.dv.getUint32(this.pos, true);
+    this.pos += 4;
+    return v;
+  }
+  be32(): number {
+    const v = this.dv.getUint32(this.pos);
     this.pos += 4;
     return v;
   }

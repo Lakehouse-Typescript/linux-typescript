@@ -49,7 +49,21 @@ export class OptionInput {
   at(addr: number, length: number): Uint8Array {
     return this.mem.read(addr, length);
   }
+  /** Some options answer in the structure that they came with. */
+  write(at: number, data: Uint8Array): void {
+    this.mem.write(this.addr + at, data);
+  }
 }
+
+/** What Documentation/networking/timestamping.rst lists, without the clocks of network cards. */
+const TIMESTAMPING_FLAGS = 0x7ffff;
+const OPT_ID = 1 << 7;
+const OPT_TSONLY = 1 << 11;
+const OPT_STATS = 1 << 12;
+const BIND_PHC = 1 << 15;
+const OPT_ID_TCP = 1 << 16;
+/** CLOCK_REALTIME, CLOCK_MONOTONIC and CLOCK_TAI. */
+const DEPARTURE_CLOCKS = [0, 1, 11];
 
 const MIN_SEND = 4608;
 const MIN_RECEIVE = 2304;
@@ -92,8 +106,34 @@ function timeout(value: OptionInput): number {
   return seconds * 1e9 + micros * 1e3;
 }
 
+function setTimestamping(s: Socket, v: number): void {
+  if (v & ~TIMESTAMPING_FLAGS) fail(EINVAL);
+  if (v & OPT_ID_TCP && !(v & OPT_ID)) fail(EINVAL);
+  if (v & OPT_ID && !s.countable) fail(EINVAL);
+  if (v & OPT_STATS && !(v & OPT_TSONLY)) fail(EINVAL);
+  if (v & BIND_PHC) fail(EOPNOTSUPP);
+  s.timestamping = v;
+}
+/** struct sock_txtime. Nothing here waits for the time, as on every interface without a scheduler for it. */
+function setDeparture(task: TaskContext, s: Socket, value: OptionInput): void {
+  if (value.length !== 8) fail(EINVAL);
+  const r = value.struct(8);
+  const clock = r.i32();
+  const flags = r.u32();
+  if (clock !== 1 && !netAdmin(task, s)) fail(EPERM);
+  if (!DEPARTURE_CLOCKS.includes(clock) || flags & ~3) fail(EINVAL);
+  s.departure = [clock, flags];
+  s.departs = true;
+}
+const isTcp = (s: Socket): boolean => (s.family === C.AF_INET || s.family === C.AF_INET6) && s.type === C.SOCK_STREAM;
+/** UDP without its lite variant. */
+const isUdp = (s: Socket): boolean => (s.family === C.AF_INET || s.family === C.AF_INET6) && s.protocol === C.IPPROTO_UDP && s.type === C.SOCK_DGRAM;
+/** Raw and echo sockets always look at the start. */
+const canPeekLater = (s: Socket): boolean => s.family === C.AF_UNIX || isTcp(s) || isUdp(s) || (s.protocol === C.IPPROTO_UDPLITE && s.type === C.SOCK_DGRAM);
+
 export function setSocketOption(task: TaskContext, s: Socket, name: number, value: OptionInput): void {
   if (name === C.SO_BINDTODEVICE) return bindToDevice(task, s, value);
+  if (name === C.SO_TXTIME) return setDeparture(task, s, value);
   const v = value.int();
   const on = v !== 0;
   const { sysctl } = s.ns;
@@ -175,25 +215,26 @@ export function setSocketOption(task: TaskContext, s: Socket, name: number, valu
       s.passPidfd = on;
       break;
     case C.SO_PASSSEC:
-      if (s.family !== C.AF_UNIX) fail(EOPNOTSUPP);
+      if (s.family !== C.AF_UNIX && s.family !== C.AF_NETLINK) fail(EOPNOTSUPP);
+      s.idle[name] = flag(on);
       break;
     case C.SO_TIMESTAMP:
     case C.SO_TIMESTAMP_NEW:
       s.timestamps = on ? 1 : 0;
-      s.timestampsNew = name === C.SO_TIMESTAMP_NEW;
+      if (v !== 0) s.timestampsNew = name === C.SO_TIMESTAMP_NEW;
       break;
     case C.SO_TIMESTAMPNS:
     case C.SO_TIMESTAMPNS_NEW:
       s.timestamps = on ? 2 : 0;
-      s.timestampsNew = name === C.SO_TIMESTAMPNS_NEW;
+      if (v !== 0) s.timestampsNew = name === C.SO_TIMESTAMPNS_NEW;
       break;
     case C.SO_TIMESTAMPING:
     case C.SO_TIMESTAMPING_NEW:
-      if (v & ~0x7ffff) fail(EINVAL);
-      s.timestamping = v;
+      setTimestamping(s, v);
+      s.timestampsNew = name === C.SO_TIMESTAMPING_NEW;
       break;
     case C.SO_RCVLOWAT:
-      s.receiveLowWater = v < 0 ? 0x7fffffff : v || 1;
+      s.setLowWater(v);
       s.incoming.wakeAll();
       break;
     case C.SO_SNDLOWAT:
@@ -250,11 +291,14 @@ export function setSocketOption(task: TaskContext, s: Socket, name: number, valu
       if (!netAdmin(task, s) && !netRaw(task, s)) fail(EPERM);
       s.reportMark = on;
       break;
+    case C.SO_RCVPRIORITY:
+      s.reportPriority = on;
+      break;
     case C.SO_RXQ_OVFL:
       s.reportOverflow = on;
       break;
     case C.SO_PEEK_OFF:
-      if (s.family !== C.AF_UNIX && s.family !== C.AF_INET && s.family !== C.AF_INET6) fail(EOPNOTSUPP);
+      if (!canPeekLater(s)) fail(EOPNOTSUPP);
       if (v < -1) fail(EINVAL);
       s.peekOffset = v;
       break;
@@ -272,6 +316,7 @@ export function setSocketOption(task: TaskContext, s: Socket, name: number, valu
     case C.SO_PREFER_BUSY_POLL:
     case C.SO_BUSY_POLL_BUDGET:
       if (v !== 0 && !netAdmin(task, s)) fail(EPERM);
+      if (name === C.SO_BUSY_POLL_BUDGET && (v < 0 || v > 0xffff)) fail(EINVAL);
       s.idle[name] = flag(on);
       break;
     case C.SO_WIFI_STATUS:
@@ -286,13 +331,12 @@ export function setSocketOption(task: TaskContext, s: Socket, name: number, valu
     case C.SO_CNX_ADVICE:
       break;
     case C.SO_ZEROCOPY:
-      if (!(s.family === C.AF_INET || s.family === C.AF_INET6) || (s.type !== C.SOCK_STREAM && s.type !== C.SOCK_DGRAM)) fail(EOPNOTSUPP);
+      if (!isTcp(s) && !isUdp(s)) fail(EOPNOTSUPP);
       if (v < 0 || v > 1) fail(EINVAL);
       s.zeroCopy = on;
       break;
-    case C.SO_TXTIME:
-      break;
     case C.SO_BINDTOIFINDEX:
+      // Nobody checks whether such a device exists.
       bindToIndex(task, s, v);
       break;
     case C.SO_BUF_LOCK:
@@ -301,8 +345,11 @@ export function setSocketOption(task: TaskContext, s: Socket, name: number, valu
       s.receiveBufferLocked = (v & 2) !== 0;
       break;
     case C.SO_RESERVE_MEM:
+      return fail(v < 0 ? EINVAL : EOPNOTSUPP);
+    case C.SO_PASSRIGHTS:
       return fail(EOPNOTSUPP);
     case C.SO_TXREHASH:
+      if (!isTcp(s)) fail(EOPNOTSUPP);
       if (v < -1 || v > 1) fail(EINVAL);
       s.txRehash = v === -1 ? 1 : v;
       break;
@@ -324,7 +371,6 @@ function bindToIndex(task: TaskContext, s: Socket, index: number): void {
   if (index < 0) fail(EINVAL);
   // Leaving a device needs a privilege, choosing one for the first time does not.
   if (s.boundDevice !== 0 && !netRaw(task, s)) fail(EPERM);
-  if (index !== 0 && !s.ns.devices.has(index)) fail(ENODEV);
   s.boundDevice = index;
   s.deviceBindingChanged();
 }
@@ -344,7 +390,8 @@ export function getSocketOption(task: TaskContext, s: Socket, name: number, leng
     case C.SO_REUSEADDR: return flag(s.reuseAddress);
     case C.SO_REUSEPORT: return flag(s.reusePort);
     case C.SO_TYPE: return s.type;
-    case C.SO_PROTOCOL: return s.protocol;
+    // What a packet socket listens to is not a protocol of the socket.
+    case C.SO_PROTOCOL: return s.family === C.AF_PACKET ? 0 : s.protocol;
     case C.SO_DOMAIN: return s.family;
     case C.SO_ERROR: return s.askError();
     case C.SO_DONTROUTE: return flag(s.dontRoute);
@@ -359,9 +406,10 @@ export function getSocketOption(task: TaskContext, s: Socket, name: number, leng
     case C.SO_BSDCOMPAT: return 0;
     case C.SO_TIMESTAMP: return flag(s.timestamps === 1 && !s.timestampsNew);
     case C.SO_TIMESTAMPNS: return flag(s.timestamps === 2 && !s.timestampsNew);
-    case C.SO_TIMESTAMP_NEW: return flag(s.timestamps === 1 && s.timestampsNew);
+    case C.SO_TIMESTAMP_NEW: return flag(s.timestamps !== 0 && s.timestampsNew);
     case C.SO_TIMESTAMPNS_NEW: return flag(s.timestamps === 2 && s.timestampsNew);
     case C.SO_TIMESTAMPING: return new StructWriter(8).u32(s.timestamping).bytes;
+    case C.SO_TIMESTAMPING_NEW: return new StructWriter(8).u32(s.timestampsNew ? s.timestamping : 0).bytes;
     case C.SO_RCVTIMEO:
     case C.SO_RCVTIMEO_NEW: return timeoutValue(s.receiveTimeout);
     case C.SO_SNDTIMEO:
@@ -375,8 +423,8 @@ export function getSocketOption(task: TaskContext, s: Socket, name: number, leng
       if (s.family !== C.AF_UNIX) fail(EOPNOTSUPP);
       return flag(s.passPidfd);
     case C.SO_PASSSEC:
-      if (s.family !== C.AF_UNIX) fail(EOPNOTSUPP);
-      return 0;
+      if (s.family !== C.AF_UNIX && s.family !== C.AF_NETLINK) fail(EOPNOTSUPP);
+      return s.idle[name] ?? 0;
     case C.SO_PEERCRED: {
       const c = s.peerCredentials;
       const { userns } = task.cred;
@@ -406,8 +454,9 @@ export function getSocketOption(task: TaskContext, s: Socket, name: number, leng
     case C.SO_PEERSEC: return fail(ENOPROTOOPT);
     case C.SO_MARK: return s.mark | 0;
     case C.SO_RCVMARK: return flag(s.reportMark);
+    case C.SO_RCVPRIORITY: return flag(s.reportPriority);
     case C.SO_RXQ_OVFL: return flag(s.reportOverflow);
-    case C.SO_PEEK_OFF: return s.peekOffset;
+    case C.SO_PEEK_OFF: return canPeekLater(s) ? s.peekOffset : fail(EOPNOTSUPP);
     case C.SO_NOFCS: return flag(s.noFcs);
     case C.SO_BINDTODEVICE: {
       if (s.boundDevice === 0) return new Uint8Array(0);
@@ -439,10 +488,12 @@ export function getSocketOption(task: TaskContext, s: Socket, name: number, leng
     case C.SO_COOKIE: return length < 8 ? fail(EINVAL) : new StructWriter(8).u64(s.cookie).bytes;
     case C.SO_NETNS_COOKIE: return length !== 8 ? fail(EINVAL) : new StructWriter(8).u64(s.ns.cookie).bytes;
     case C.SO_ZEROCOPY: return flag(s.zeroCopy);
+    case C.SO_TXTIME: return new StructWriter(8).u32(s.departure[0]).u32(s.departure[1]).bytes;
+    case C.SO_PASSRIGHTS: return fail(EOPNOTSUPP);
     case C.SO_BINDTOIFINDEX: return s.boundDevice;
     case C.SO_BUF_LOCK: return flag(s.sendBufferLocked) | (flag(s.receiveBufferLocked) << 1);
     case C.SO_RESERVE_MEM: return 0;
-    case C.SO_TXREHASH: return s.txRehash;
+    case C.SO_TXREHASH: return isTcp(s) ? s.txRehash : fail(EOPNOTSUPP);
     default: return fail(ENOPROTOOPT);
   }
 }

@@ -16,7 +16,8 @@ const FLAG_ROLLOVER = 0x1000;
 const FLAG_UNIQUE = 0x2000;
 const FLAG_IGNORE_OUTGOING = 0x4000;
 const FLAG_DEFRAGMENT = 0x8000;
-const MAX_MEMBERS = 256;
+const USUAL_MEMBERS = 256;
+const MOST_MEMBERS = 65536;
 
 /** Equal for both directions of a connection. */
 export function flowHash(p: Packet): number {
@@ -52,29 +53,32 @@ export class Fanout {
   readonly flags: number;
   readonly protocol: number;
   readonly dev: NetDevice | null;
+  readonly most: number;
   readonly members: PacketSocket[] = [];
   /** PACKET_FANOUT_DATA. */
   program: PacketProgram | null = null;
   private turn = 0;
 
-  constructor(id: number, mode: number, flags: number, protocol: number, dev: NetDevice | null) {
+  constructor(id: number, mode: number, flags: number, protocol: number, dev: NetDevice | null, most: number) {
     this.id = id;
     this.mode = mode;
     this.flags = flags;
     this.protocol = protocol;
     this.dev = dev;
+    this.most = most;
   }
   /** What getsockopt shows. */
   get value(): number {
     return (this.id | ((this.mode | this.flags) << 16)) >>> 0;
   }
 
-  static join(groups: Map<number, Fanout>, s: PacketSocket, value: number): Fanout {
+  static join(groups: Map<number, Fanout>, s: PacketSocket, value: number, most = 0): Fanout {
     let id = value & 0xffff;
     const mode = (value >>> 16) & 0xff;
     const flags = (value >>> 16) & 0xff00;
     if (mode > 7 || flags & ~(FLAG_ROLLOVER | FLAG_UNIQUE | FLAG_IGNORE_OUTGOING | FLAG_DEFRAGMENT)) fail(EINVAL);
     if (mode === ROLLOVER && flags & FLAG_ROLLOVER) fail(EINVAL);
+    if (most > MOST_MEMBERS) fail(EINVAL);
     if (s.fanout) fail(EALREADY);
     if (s.wanted === 0) fail(EINVAL);
     if (flags & FLAG_UNIQUE) {
@@ -83,9 +87,9 @@ export class Fanout {
     }
     let g = groups.get(id);
     const kept = flags & ~FLAG_UNIQUE;
-    if (!g) groups.set(id, (g = new Fanout(id, mode, kept, s.wanted, s.dev)));
-    else if (g.mode !== mode || g.flags !== kept || g.protocol !== s.wanted || g.dev !== s.dev) fail(EINVAL);
-    if (g.members.length >= MAX_MEMBERS) fail(ENOSPC);
+    if (!g) groups.set(id, (g = new Fanout(id, mode, kept, s.wanted, s.dev, most || USUAL_MEMBERS)));
+    else if (g.mode !== mode || g.flags !== kept || g.protocol !== s.wanted || g.dev !== s.dev || (most !== 0 && g.most !== most)) fail(EINVAL);
+    if (g.members.length >= g.most) fail(ENOSPC);
     g.members.push(s);
     return g;
   }

@@ -19,7 +19,7 @@ const controller: Family = {
   commands: { [CTRL_CMD_GETFAMILY]: DO | DUMP | HAS_POLICY, [CTRL_CMD_GETPOLICY]: DUMP | HAS_POLICY },
   groups: { notify: 16 },
   request(r) {
-    if (r.command === CTRL_CMD_GETFAMILY && r.dumping) return { dump: families.map((f) => describe(f)) };
+    if (r.command === CTRL_CMD_GETFAMILY && r.dumping) return { dump: families.map((f) => describe(f)), joined: true };
     const id = r.attributes.get(CTRL.FAMILY_ID);
     const name = r.attributes.get(CTRL.FAMILY_NAME);
     if (!id && !name) refuse(EINVAL);
@@ -54,7 +54,7 @@ function describe(f: Family): Reply {
 }
 
 export const genericProtocol: Protocol = {
-  groups: 32,
+  groups: 64,
   open: true,
   chat: true,
   closed(sock) {

@@ -57,6 +57,8 @@ export class UdpRelay {
   /** A datagram from the guest. */
   send(p: Packet, sport: number, dport: number): void {
     const { src, dst } = p;
+    // There is no such port, and hosts refuse to send to it.
+    if (dport === 0) return;
     const key = `${formatIp(src)} ${sport}`;
     let flow = this.flows.get(key);
     const { kernel } = this.ns;

@@ -1,6 +1,8 @@
 /** A segment arrives: RFC 9293 3.10.7, with the hardening of RFC 5961 and timestamps of RFC 7323. */
 import { ECONNREFUSED, ECONNRESET } from '../../kernel/errno.ts';
 import { POLLIN, POLLPRI, POLLRDBAND, POLLRDNORM } from '../../kernel/wait.ts';
+import { get32 } from '../checksum.ts';
+import { LABEL } from '../flowlabel.ts';
 import type { Packet } from '../packet.ts';
 import type { Conn } from './conn.ts';
 import { WAIT_RTO } from './conn.ts';
@@ -16,8 +18,9 @@ const STAMP_LIFE = 24 * 86400e9;
 const packetsIn = (p: Packet, length: number): number => (p.segmentSize > 0 ? Math.ceil(length / p.segmentSize) : 1);
 
 /** Take over what the SYN of the other end says. */
-export function readSyn(c: Conn, h: Header): void {
+export function readSyn(c: Conn, p: Packet, h: Header): void {
   const { sysctl } = c.ns;
+  if (c.v6) c.peerLabel = get32(p.buf, p.net) & LABEL;
   c.peerMss = Math.max(h.mss || (c.v6 ? 1220 : 536), sysctl.tcp_min_snd_mss);
   c.timeOn = h.hasTime && sysctl.tcp_timestamps !== 0;
   c.sackOn = h.sackOk && sysctl.tcp_sack !== 0;
@@ -49,6 +52,8 @@ function readEcn(c: Conn, h: Header): void {
 export function segmentArrived(c: Conn, p: Packet, h: Header): void {
   const length = p.length - h.size;
   c.segmentsIn += packetsIn(p, length);
+  // There is only one processor.
+  if (c.listener === null) c.sock.incomingCpu = 0;
   if (c.state === SYN_SENT) return answerArrived(c, p, h);
   const { in: q } = c;
   const { flags } = h;
@@ -63,7 +68,14 @@ export function segmentArrived(c: Conn, p: Packet, h: Header): void {
     answerOld(c, seq, length, now);
     return;
   }
-  const inWindow = end >= q.next && (seq < c.edge || (seq === c.edge && end === seq));
+  if (c.listener !== null && !(flags & RST) && flags & ACK && near(c.next, h.ack) !== c.next) {
+    // Before a connection exists a wrong acknowledgement counts for more than a wrong position.
+    c.ns.tcp.resetFor(p, h, false, { sock: c.sock, conn: c });
+    return;
+  }
+  // The end of data that we have already is news only to an existing connection.
+  const news = c.listener !== null && end > seq && !(flags & SYN && seq === c.irs && !(flags & ACK)) ? end > q.next : end >= q.next;
+  const inWindow = news && (seq < c.edge || (seq === c.edge && end === seq));
   if (!inWindow) {
     if (seq >= c.edge) c.ns.mib.tcpExt.BeyondWindow++;
     if (!(flags & RST)) answerOld(c, seq, length, now);
@@ -81,14 +93,19 @@ export function segmentArrived(c: Conn, p: Packet, h: Header): void {
       challenge(c);
       return;
     }
+    if (seq === c.irs && !(flags & ACK)) {
+      // Our answer got lost.
+      if (!c.held) sendSyn(c);
+      return;
+    }
+    if (c.listener) {
+      // The other end has forgotten its first attempt and starts anew.
+      c.ns.tcp.resetFor(p, h, false, { sock: c.sock, conn: c });
+      c.finish();
+      return;
+    }
     if (!(flags & ACK)) {
-      // Either our answer got lost, or the other end has forgotten its first attempt and starts anew.
-      if (seq === c.irs) {
-        if (!c.held) sendSyn(c);
-      } else if (c.listener) {
-        c.ns.tcp.resetFor(p, h, false, { sock: c.sock, conn: c });
-        c.finish();
-      } else challenge(c);
+      challenge(c);
       return;
     }
     if (c.sackOn && c.ns.sysctl.tcp_dsack) c.duplicate = [seq, seq + 1];
@@ -154,7 +171,7 @@ function answerArrived(c: Conn, p: Packet, h: Header): void {
     return;
   }
   if (!(flags & SYN)) return;
-  readSyn(c, h);
+  readSyn(c, p, h);
   c.lastReceived = c.now();
   if (!(flags & ACK)) {
     // Both ends call each other at the same time.

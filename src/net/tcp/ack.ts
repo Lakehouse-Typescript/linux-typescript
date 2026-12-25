@@ -124,9 +124,9 @@ export class AckState implements Window {
     }
   }
   rto(): number {
-    const { tcp_rto_min_us, tcp_rto_max_ms } = this.c.ns.sysctl;
+    const { tcp_rto_min_us } = this.c.ns.sysctl;
     const base = this.srtt === 0 ? 1e9 : this.srtt + Math.max(4 * this.rttvar, tcp_rto_min_us * 1e3);
-    return Math.min(base * 2 ** this.backoff, tcp_rto_max_ms * 1e6);
+    return Math.min(base * 2 ** this.backoff, this.c.sock.longestRto * 1e6);
   }
 
   // ---- the handshake
@@ -138,7 +138,7 @@ export class AckState implements Window {
   /** Time until the next SYN. The first few come at a steady pace. */
   synWait(): number {
     const steady = this.c.state === SYN_SENT ? this.c.ns.sysctl.tcp_syn_linear_timeouts : 0;
-    return Math.min(1e9 * 2 ** Math.max(0, this.timeouts - steady), this.c.ns.sysctl.tcp_rto_max_ms * 1e6);
+    return Math.min(1e9 * 2 ** Math.max(0, this.timeouts - steady), this.c.sock.longestRto * 1e6);
   }
   /** Our SYN was acknowledged. */
   opened(): void {

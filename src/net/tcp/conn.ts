@@ -6,6 +6,7 @@ import { ECONNRESET, EPIPE, ETIMEDOUT } from '../../kernel/errno.ts';
 import type { Ip } from '../addr.ts';
 import type { SendOptions } from '../ipv4.ts';
 import { IPPROTO_TCP } from '../constants.ts';
+import { REFLECT_ESTABLISHED } from '../flowlabel.ts';
 import type { NetNamespace } from '../namespace.ts';
 import { pathWith } from '../options4.ts';
 import { nearest, query } from '../routing.ts';
@@ -162,6 +163,10 @@ export class Conn {
   /** A gateway decides later whether to take the connection. */
   held = false;
   readonly ipOut: SendOptions;
+  /** The flow label of the other end when it opened the connection. */
+  peerLabel = 0;
+  /** The same if it was the one who called. Programs can only ask for this. */
+  callerLabel = 0;
   /** IP options for a connection that came with some, until it has a socket of its own. */
   ipOptions: Uint8Array | null = null;
 
@@ -221,7 +226,10 @@ export class Conn {
     o.ttl = sock.hopLimit(this.path);
     o.tos = this.v6 ? sock.tclass : sock.tos;
     o.dontFragment = sock.dontFragment(this.path);
-    if (this.v6) o.headers = sock.headers6;
+    if (this.v6) {
+      o.headers = sock.labels.find((l) => l.label === sock.flowLabel)?.headers ?? sock.headers6;
+      this.labelFlow();
+    }
     const options = this.v6 ? null : this.listener === null ? sock.ipOptions : this.ipOptions;
     if (options !== o.options) {
       o.options = options;
@@ -229,6 +237,15 @@ export class Conn {
       this.path = { ...this.path, generation: 0 };
     }
     this.fitMss();
+  }
+  /** The flow label of every packet. One that nobody chose changes `again` when packets get lost, so that they may take another way. */
+  labelFlow(again = false): void {
+    const { ipOut: o, sock } = this;
+    const { labels, sysctl } = this.ns;
+    if (sock.reflectsLabel || sysctl.flowlabel_reflect & REFLECT_ESTABLISHED) o.flow = this.peerLabel;
+    else if (this.listener === null && sock.flowLabel !== 0) o.flow = sock.flowLabel;
+    else if (!labels.wantsAutomatic(sock)) o.flow = 0;
+    else if (again || !o.flow) o.flow = labels.random();
   }
   /** The route may have changed since the last packet. */
   currentPath(): Path | null {

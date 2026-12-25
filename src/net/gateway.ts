@@ -115,7 +115,7 @@ export class Gateway {
     // Whatever is not on the link is ours as well.
     for (const any of [0, '\0'.repeat(16)]) {
       const r = makeRoute(any, 0, RT_TABLE_MAIN, RTN_LOCAL, { scope: RT_SCOPE_HOST, hops: [{ dev: ns.lo, gateway: null, weight: 1, flags: 0 }] });
-      ns.routes.fib(typeof any === 'number' ? AF_INET : AF_INET6).add(r, { create: true, exclusive: true, replace: false, append: false });
+      ns.routes.fib(typeof any === 'number' ? AF_INET : AF_INET6).table(RT_TABLE_MAIN).insert(r);
     }
     ns.routes.changed();
 

@@ -7,7 +7,7 @@ import type { Ip4 } from './addr.ts';
 import { Arp } from './arp.ts';
 import { adjust, checksum, get16, put16 } from './checksum.ts';
 import {
-  AF_INET, ETH_P_IP, IFF_LOOPBACK, IPPROTO_ICMP, IPPROTO_IGMP, IPPROTO_TCP, IPPROTO_UDP, IPPROTO_UDPLITE, PACKET_HOST, PACKET_OTHERHOST,
+  AF_INET, ETH_P_IP, IFF_LOOPBACK, IPPROTO_ICMP, IPPROTO_IGMP, IPPROTO_TCP, IPPROTO_UDP, IPPROTO_UDPLITE, PACKET_BROADCAST, PACKET_HOST, PACKET_MULTICAST, PACKET_OTHERHOST,
 } from './constants.ts';
 import { countMarks } from './mib.ts';
 import type { NetDevice } from './device.ts';
@@ -39,6 +39,8 @@ export interface SendOptions {
   options?: Uint8Array | null;
   /** Extension headers, for IPv6. */
   headers?: SentHeaders;
+  /** Flow label, for IPv6. */
+  flow?: number;
   id?: number;
   /** Keep multicast from coming back to this machine. */
   noLoop?: boolean;
@@ -162,11 +164,15 @@ export class Ipv4 {
       mib.tcpExt.IPReversePathFilter++;
       return;
     }
+    const broadcast = p.home === null && routes.addressType(dst) === RTN_BROADCAST;
+    if (!loop && !broadcast && (p.kind === PACKET_BROADCAST || p.kind === PACKET_MULTICAST)) {
+      if (dev.conf4.drop_unicast_in_l2_multicast || this.ns.sysctl.all4.drop_unicast_in_l2_multicast) return;
+    }
     if (p.home !== null || routes.isLocal(dst)) {
       if (found?.source && !this.followSource(p, dev, found)) return;
       return this.deliver(p, dev, RTN_LOCAL);
     }
-    if (routes.addressType(dst) === RTN_BROADCAST) return this.deliverToAll(p, dev);
+    if (broadcast) return this.deliverToAll(p, dev);
     if (p.looped || !dev.conf4.forwarding || p.kind !== PACKET_HOST) {
       if (p.kind === PACKET_HOST && routes.makesLocal(p, dev)) return this.deliver(p, dev, RTN_LOCAL);
       mib.ip.InAddrErrors++;

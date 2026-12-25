@@ -13,7 +13,7 @@ import { isAny, network, readIp4, readIp6, writeIp } from './addr.ts';
 import type { Ip, Ip4 } from './addr.ts';
 import { makeAddress } from './addresses.ts';
 import { Bridge } from './bridge.ts';
-import { AF_INET, AF_INET6, AF_PACKET, AF_UNSPEC, ARPHRD_LOOPBACK, IFF_UP } from './constants.ts';
+import { AF_INET, AF_INET6, AF_PACKET, AF_UNSPEC, IFF_UP } from './constants.ts';
 import type { Address, NetDevice } from './device.ts';
 import { Veth, Vlan } from './device.ts';
 import {
@@ -27,6 +27,7 @@ import type { Socket } from './socket.ts';
 import { asRefusal } from './netlink/socket.ts';
 import { setFlags, setHardwareAddress, setMaster } from './netlink/route/link-edit.ts';
 import { prepare } from './netlink/route/routes.ts';
+import { addRoute6, deleteHop6 } from './netlink/route/routes6.ts';
 
 const SIOCADDRT = 0x890b;
 const SIOCDELRT = 0x890c;
@@ -514,12 +515,12 @@ function editRoute(task: TaskContext, ns: NetNamespace, add: boolean, arg: numbe
     ns.announcer?.route(r, false);
     return 0;
   }
-  dropRoute(ns, AF_INET, (o) => o.prefix === prefix && (metric <= 0 || o.priority === metric - 1) && (reject || o.type !== RTN_UNREACHABLE || !hops)
+  dropRoute(ns, (o) => o.prefix === prefix && (metric <= 0 || o.priority === metric - 1) && (reject || o.type !== RTN_UNREACHABLE || !hops)
     && (!(flags & RTF_GATEWAY) || o.hops[0]?.gateway === gateway) && (!dev || o.hops[0]?.dev === dev), dst, prefix);
   return 0;
 }
-function dropRoute(ns: NetNamespace, family: number, fits: (r: Route) => boolean, dst: Ip, prefix: number): void {
-  const table = ns.routes.fib(family).table(RT_TABLE_MAIN);
+function dropRoute(ns: NetNamespace, fits: (r: Route) => boolean, dst: Ip4, prefix: number): void {
+  const table = ns.routes.fib4.table(RT_TABLE_MAIN);
   const r = table.same(dst, prefix).find(fits) ?? fail(ESRCH);
   table.remove(r);
   ns.routes.changed();
@@ -551,15 +552,15 @@ function arp(task: TaskContext, ns: NetNamespace, request: number, arg: number):
   const dev = name === '' ? null : (ns.byName(name) ?? fail(ENODEV));
   if (dev) {
     type ||= dev.type;
-    if (type !== dev.type) fail(EINVAL);
+    if (type !== dev.type && (request === SIOCSARP || flags & ATF_COM)) fail(EINVAL);
   }
   const table = ns.ip4.neighbours;
   if (request === SIOCGARP) {
-    const n = table.find(dev ?? fail(ENODEV), ip);
+    const n = table.named(dev ?? fail(ENODEV), ip);
     const state = n?.current() ?? 0;
     if (!n || state & NUD_NOARP) return fail(ENXIO);
     const out = new StructWriter(36);
-    out.u16(AF_INET).u16(0).raw(b.subarray(4, 16)).u16(n.dev.type).raw(n.mac ?? new Uint8Array(6)).at(32).u32((state & NUD_VALID ? ATF_COM : 0) | (state & NUD_PERMANENT ? ATF_PERM : 0));
+    out.u16(AF_INET).u16(0).raw(b.subarray(4, 16)).u16(n.dev.type).raw((n.mac ?? new Uint8Array(6)).subarray(0, n.dev.address.length)).raw(b.subarray(18 + n.dev.address.length, 24)).at(32).u32((state & NUD_VALID ? ATF_COM : 0) | (state & NUD_PERMANENT ? ATF_PERM : 0));
     mem.write(arg, out.bytes);
     mem.writeU32(arg + 40, 0xffffffff);
     const label = new Uint8Array(16);
@@ -577,26 +578,23 @@ function arp(task: TaskContext, ns: NetNamespace, request: number, arg: number):
       (where?.conf4 ?? ns.sysctl.all4).proxy_arp = set ? 1 : 0;
       return 0;
     }
-    const at = table.proxies.findIndex((p) => p.dev === where && p.ip === ip);
-    if (!set) {
-      if (at < 0) fail(ENOENT);
-      table.proxies.splice(at, 1);
-    } else if (at < 0) table.proxies.unshift({ dev: where, ip, flags: 0 });
+    const known = table.proxies.find((p) => p.dev === where && p.ip === ip);
+    if (!set) table.dropProxy(known ?? fail(ENOENT));
+    else if (!known) table.addProxy({ dev: where, ip, flags: 0 });
     return 0;
   }
   const by = dev ?? routeDevice(ns, ip);
   if (!set) {
-    const n = table.find(by, ip);
+    const n = table.named(by, ip);
     const known = n && n.current() & ~NUD_NOARP;
-    if (n && !(n.current() & NUD_NOARP)) table.remove(n);
+    if (n && !(n.current() & NUD_NOARP)) table.delete(n);
     return known ? 0 : fail(ENXIO);
   }
   if (type !== by.type) fail(EINVAL);
-  // All of the loopback device is one neighbour.
-  const n = table.get(by, by.type === ARPHRD_LOOPBACK ? 0 : ip);
-  if (!(flags & (ATF_COM | ATF_PERM))) fail(EINVAL);
-  n.learn(mac.slice(0, by.address.length), flags & ATF_PERM ? NUD_PERMANENT : NUD_STALE);
-  ns.neighbourChanged(n, false);
+  const n = table.get(by, ip);
+  const given = flags & (ATF_COM | ATF_PERM) ? mac.slice(0, by.address.length) : null;
+  if (!given && !n.mac) fail(EINVAL);
+  n.assign(given, flags & ATF_PERM ? NUD_PERMANENT : NUD_STALE, n.flags);
   return 0;
 }
 const sameStart = (a: Uint8Array, b: Uint8Array): boolean => a.every((x, i) => x === b[i]);
@@ -631,16 +629,14 @@ function inet6(task: TaskContext, ns: NetNamespace, request: number, arg: number
   const dev = index === 0 ? null : (ns.devices.get(index) ?? fail(ENODEV));
   const via = flags & RTF_GATEWAY && !isAny(gateway) ? gateway : null;
   if (request === SIOCDELRT) {
-    dropRoute(ns, AF_INET6, (r) => r.prefix === prefix && (!dev || r.hops[0]?.dev === dev) && (via === null || r.hops[0]?.gateway === via) && (metric === 0 || r.priority === metric), network(dst, prefix), prefix);
+    deleteHop6(ns, dst, prefix, metric, { dev, gateway: via });
     return 0;
   }
   const hops: Hop[] = [{ dev, gateway: via, weight: 1, flags: 0 }];
-  const r = makeRoute(network(dst, prefix), prefix, RT_TABLE_MAIN, flags & RTF_REJECT ? RTN_UNREACHABLE : RTN_UNICAST, {
+  const r = makeRoute(dst, prefix, RT_TABLE_MAIN, flags & RTF_REJECT ? RTN_UNREACHABLE : RTN_UNICAST, {
     protocol: RTPROT_BOOT, priority: metric, src: srcPrefix > 0 ? src : null, srcPrefix, hops,
   });
   prepare(ns, r, hops);
-  ns.routes.fib(AF_INET6).add(r, { create: true, exclusive: true, replace: false, append: false });
-  ns.routes.changed();
-  ns.announcer?.route(r, false);
+  addRoute6(ns, r, { create: true, exclusive: false, replace: false, append: false });
   return 0;
 }

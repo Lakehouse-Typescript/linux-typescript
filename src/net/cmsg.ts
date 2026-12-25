@@ -4,7 +4,7 @@ import type { TaskContext } from '../kernel/context.ts';
 import { EINVAL, fail } from '../kernel/errno.ts';
 import { StructWriter } from '../lib/struct.ts';
 import {
-  MSG_CMSG_CLOEXEC, MSG_CTRUNC, SCM_RIGHTS, SO_TIMESTAMP, SO_TIMESTAMP_NEW, SO_TIMESTAMPING, SO_TIMESTAMPNS, SO_TIMESTAMPNS_NEW, SOL_SOCKET,
+  MSG_CMSG_CLOEXEC, MSG_CTRUNC, SCM_RIGHTS, SO_TIMESTAMP, SO_TIMESTAMP_NEW, SO_TIMESTAMPING, SO_TIMESTAMPING_NEW, SO_TIMESTAMPNS, SO_TIMESTAMPNS_NEW, SOL_SOCKET,
 } from './constants.ts';
 import type { Message, PeerCred, Socket } from './socket.ts';
 
@@ -123,6 +123,6 @@ export function addTimestamp(s: Socket, m: Message, stamp: bigint): void {
   }
   // SOF_TIMESTAMPING_RX_SOFTWARE together with SOF_TIMESTAMPING_SOFTWARE.
   if ((s.timestamping & 0x18) === 0x18) {
-    m.controls.push(control(SOL_SOCKET, SO_TIMESTAMPING, new StructWriter(48).u64(seconds).u64(rest).bytes));
+    m.controls.push(control(SOL_SOCKET, s.timestampsNew ? SO_TIMESTAMPING_NEW : SO_TIMESTAMPING, new StructWriter(48).u64(seconds).u64(rest).bytes));
   }
 }

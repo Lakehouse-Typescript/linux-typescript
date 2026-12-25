@@ -226,6 +226,10 @@ export class Fib {
   *all(): Generator<Route> {
     for (const id of [...this.tables.keys()].sort((a, b) => a - b)) yield* this.tables.get(id)!.all();
   }
+  /** The tables in the order of listings. */
+  listed(): Table[] {
+    return [...this.tables.values()].sort((a, b) => (a.id & 255) - (b.id & 255) || a.id - b.id);
+  }
   dropEmpty(id: number): void {
     if (id !== RT_TABLE_LOCAL && id !== RT_TABLE_MAIN && this.tables.get(id)?.empty) this.tables.delete(id);
   }
@@ -250,11 +254,14 @@ export class Fib {
     for (const h of r.hops) {
       if (h.flags & RTNH_F_DEAD) continue;
       if (h.flags & RTNH_F_LINKDOWN && this.ignoresLinkdown(h.dev)) continue;
-      // The loopback device stands for all addresses of the machine.
-      if (q.oif !== 0 && h.dev?.index !== q.oif) continue;
+      if (q.oif !== 0 && h.dev?.index !== q.oif && !this.throughLoopback(r, h.dev, q.oif)) continue;
       return true;
     }
     return false;
+  }
+  /** The loopback device leads to every IPv6 address of the machine. */
+  private throughLoopback(r: Route, dev: NetDevice | null, oif: number): boolean {
+    return this.family !== AF_INET && r.type === RTN_LOCAL && dev?.ns.lo.index === oif;
   }
   private ignoresLinkdown(dev: NetDevice | null): boolean {
     if (!dev) return false;
@@ -327,8 +334,7 @@ export class Fib {
 
   add(r: Route, how: { create: boolean; exclusive: boolean; replace: boolean; append: boolean }): Route | null {
     const t = this.table(r.table);
-    const v4 = this.family === AF_INET;
-    const peers = t.same(r.dst, r.prefix).filter((o) => (v4 ? o.tos === r.tos : same6(o, r)) && o.priority === r.priority);
+    const peers = t.same(r.dst, r.prefix).filter((o) => o.tos === r.tos && o.priority === r.priority);
     const twin = peers.find((o) => sameRoute(o, r));
     if (peers.length > 0) {
       if (how.exclusive) fail(EEXIST);
@@ -358,9 +364,64 @@ export class Fib {
     t.insert(r);
     return null;
   }
+
+  /**
+   * IPv6 routes with a gateway to the same place at the same price belong together: a new one becomes another next hop
+   * of the first. Returns what listeners are told, which begins with what is new.
+   */
+  /** `listed`: the request had a list of next hops, even if there is only one in it. */
+  add6(r: Route, how: { create: boolean; exclusive: boolean; replace: boolean; append: boolean; listed?: boolean }): { told: Route; how: News } {
+    const t = this.table(r.table);
+    const equal = this.equal6(r);
+    if (equal.length > 0 && how.exclusive) fail(EEXIST);
+    if (how.replace) {
+      const old = equal.find((o) => shared(o) === shared(r)) ?? equal[0];
+      if (old) {
+        t.insert(r, t.same(r.dst, r.prefix).indexOf(old));
+        t.remove(old);
+        return { told: r, how: 'replace' };
+      }
+    }
+    const same = (o: Route): boolean => (r.hops.length === 0 ? o.type === r.type : r.hops.some((h) => o.hops.some((x) => x.dev === h.dev && x.gateway === h.gateway)));
+    if (equal.some(same)) fail(EEXIST);
+    const first = equal.length === 0 && r.hops.length < 2 && !how.listed;
+    const news = how.append ? (first ? 'append first' : 'append') : first ? 'add' : 'beside';
+    const group = shared(r) ? equal.find(shared) : undefined;
+    if (!group) {
+      t.insert(r);
+      return { told: r, how: news };
+    }
+    const before = group.hops;
+    group.hops = [...before, ...r.hops];
+    return { told: how.append && r.hops.length > 1 ? group : { ...group, hops: [...r.hops, ...before] }, how: news };
+  }
+  /** IPv6 routes to the same place at the same price. */
+  equal6(r: Route): Route[] {
+    return (this.tables.get(r.table)?.same(r.dst, r.prefix) ?? []).filter((o) => o.src === r.src && o.srcPrefix === r.srcPrefix && o.priority === r.priority);
+  }
 }
 
-const same6 = (a: Route, b: Route): boolean => a.src === b.src && a.srcPrefix === b.srcPrefix;
+/**
+ * The routes of a table as listings show them. IPv4 goes by address, with the longer prefix first for the same one. IPv6 has
+ * every network behind the smaller ones inside of it.
+ */
+export function routesInOrder(t: Table | undefined): Route[] {
+  const all = t ? [...t.all()] : [];
+  const at = new Map(all.map((r, i) => [r, i]));
+  const age = (a: Route, b: Route): number => at.get(a)! - at.get(b)!;
+  const before = (a: Route, b: Route): number => (a.dst < b.dst ? -1 : a.dst > b.dst ? 1 : b.prefix - a.prefix || age(a, b));
+  const inside = (a: Route, b: Route): number => {
+    const both = Math.min(a.prefix, b.prefix);
+    return network(a.dst, both) === network(b.dst, both) ? b.prefix - a.prefix || age(a, b) : a.dst < b.dst ? -1 : 1;
+  };
+  return all.sort(typeof all[0]?.dst === 'string' ? inside : before);
+}
+
+/** How a route came: as the first of its kind, next to equal ones, or in the place of another. */
+export type News = 'add' | 'beside' | 'append' | 'append first' | 'replace';
+
+/** Traffic can be shared only among routes with gateways. */
+const shared = (r: Route): boolean => r.hops.length > 1 || (r.hops[0]?.gateway ?? null) !== null;
 
 export function sameHops(a: Hop[], b: Hop[]): boolean {
   return a.length === b.length && a.every((h, i) => h.dev === b[i]!.dev && h.gateway === b[i]!.gateway && h.weight === b[i]!.weight);

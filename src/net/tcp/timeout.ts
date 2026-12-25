@@ -22,14 +22,14 @@ function givenUp(c: Conn, now: number, timeouts: number): boolean {
   if (c.state === SYN_SENT) {
     if (userTimeout > 0) return since > 0 && now - since >= userTimeout * 1e6;
     // The number stands for the time that so many doublings take, although the first ones do not double.
-    return since > 0 && now - since >= patience(c.sock.synRetries || sysctl.tcp_syn_retries, 1e9, sysctl.tcp_rto_max_ms * 1e6) - 1e6;
+    return since > 0 && now - since >= patience(c.sock.synRetries || sysctl.tcp_syn_retries, 1e9, c.sock.longestRto * 1e6) - 1e6;
   }
   if (c.state === SYN_RECV) return timeouts > (c.sock.synRetries || sysctl.tcp_synack_retries);
   if (since === 0) return false;
   if (userTimeout > 0) return now - since >= userTimeout * 1e6;
   // Nobody cares about the data of a closed socket for long. 0 stands for 8, see tcp(7).
   const retries = c.orphan ? sysctl.tcp_orphan_retries || 8 : sysctl.tcp_retries2;
-  return now - since >= patience(retries, sysctl.tcp_rto_min_us * 1e3, sysctl.tcp_rto_max_ms * 1e6) - 1e6;
+  return now - since >= patience(retries, sysctl.tcp_rto_min_us * 1e3, c.sock.longestRto * 1e6) - 1e6;
 }
 
 export function retransmitTimeout(c: Conn): void {
@@ -66,10 +66,12 @@ export function retransmitTimeout(c: Conn): void {
     c.ns.mib.tcpExt.TCPTimeouts++;
     c.ns.mib.tcp.RetransSegs++;
     if (c.state === SYN_SENT) c.ns.mib.tcpExt.TCPSynRetrans++;
+    if (c.v6) c.labelFlow(true);
     if (!c.held) sendSyn(c);
     c.waitFor(WAIT_RTO, ack.synWait());
     return;
   }
+  if (c.v6) c.labelFlow(true);
   ack.timeout(now);
 }
 
@@ -96,7 +98,7 @@ function windowTimeout(c: Conn, now: number): void {
   ack.probes++;
   ack.unanswered++;
   sendWindowProbe(c);
-  c.waitFor(WAIT_WINDOW, Math.min(ack.rto() * 2 ** ack.probes, sysctl.tcp_rto_max_ms * 1e6));
+  c.waitFor(WAIT_WINDOW, Math.min(ack.rto() * 2 ** ack.probes, c.sock.longestRto * 1e6));
 }
 
 export function keepAliveCheck(c: Conn): void {

@@ -152,9 +152,13 @@ class NetDir extends VirtualDir {
     this.who = who;
     this.prefix = prefix;
   }
+  private filesOf(net: NetNamespace): Record<string, () => string> {
+    const { kernel, ns } = this.sb as ProcFs;
+    return procNetFiles(net, (pid) => kernel.initPidns.numbers.get(pid)?.in(ns) ?? 0);
+  }
   private get files(): Record<string, () => string> {
     const t = this.who.task;
-    return t.exited ? fail(EINVAL) : procNetFiles(t.ns.net);
+    return t.exited ? fail(EINVAL) : this.filesOf(t.ns.net);
   }
   override lookup(name: ByteString): Inode | null {
     const { ns } = this.who.task;
@@ -167,7 +171,7 @@ class NetDir extends VirtualDir {
     if (!inode) {
       const { net } = ns;
       inode = isFile
-        ? new TextInode(this.sb, 0o444, { read: () => procNetFiles(net)[path]?.() ?? fail(ENOENT), spliceable: false, ...(OPEN_TO_WRITERS.test(path) ? {} : { open: readOnly }) })
+        ? new TextInode(this.sb, 0o444, { read: () => this.filesOf(net)[path]?.() ?? fail(ENOENT), spliceable: false, ...(OPEN_TO_WRITERS.test(path) ? {} : { open: readOnly }) })
         : new NetDir(this.sb as ProcFs, this.who, `${path}/`);
       made.set(path, inode);
     }

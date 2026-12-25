@@ -1,4 +1,7 @@
 /** Settings of a device that show up under /proc/sys/net/ipv4/conf and ipv6/conf. See ip-sysctl in the kernel documentation. */
+import type { Ip6 } from './addr.ts';
+
+const INT_MAX = 2147483647;
 
 export class DeviceConf4 {
   accept_local = 0;
@@ -44,9 +47,17 @@ export class DeviceConf6 {
   accept_dad = 1;
   accept_ra = 1;
   accept_ra_defrtr = 1;
+  accept_ra_from_local = 0;
+  accept_ra_min_hop_limit = 1;
+  accept_ra_min_lft = 0;
+  accept_ra_mtu = 1;
   accept_ra_pinfo = 1;
+  accept_ra_rt_info_max_plen = 0;
+  accept_ra_rt_info_min_plen = 0;
+  accept_ra_rtr_pref = 1;
   accept_redirects = 1;
   accept_source_route = 0;
+  accept_untracked_na = 0;
   addr_gen_mode = 0;
   autoconf = 1;
   dad_transmits = 1;
@@ -55,31 +66,60 @@ export class DeviceConf6 {
   drop_unicast_in_l2_multicast = 0;
   drop_unsolicited_na = 0;
   enhanced_dad = 1;
+  force_forwarding = 0;
   force_mld_version = 0;
+  force_tllao = 0;
   forwarding = 0;
   hop_limit = 64;
   ignore_routes_with_linkdown = 0;
+  ioam6_enabled = 0;
+  ioam6_id = 65535;
+  ioam6_id_wide = 4294967295;
   keep_addr_on_down = 0;
   max_addresses = 16;
+  max_desync_factor = 600;
+  mc_forwarding = 0;
   mldv1_unsolicited_report_interval = 10000;
   mldv2_unsolicited_report_interval = 1000;
   mtu = 1280;
   ndisc_evict_nocarrier = 1;
   ndisc_notify = 0;
+  ndisc_tclass = 0;
+  optimistic_dad = 0;
   proxy_ndp = 0;
+  ra_defrtr_metric = 1024;
+  ra_honor_pio_life = 0;
+  ra_honor_pio_pflag = 0;
   regen_max_retry = 3;
+  regen_min_advance = 2;
+  router_probe_interval = 60;
   router_solicitation_delay = 1;
   router_solicitation_interval = 4;
+  router_solicitation_max_interval = 3600;
   router_solicitations = -1;
+  rpl_seg_enabled = 0;
+  seg6_enabled = 0;
+  seg6_require_hmac = 0;
+  suppress_frag_ndisc = 1;
   temp_prefered_lft = 86400;
-  temp_valid_lft = 604800;
+  temp_valid_lft = 172800;
   use_oif_addrs_only = 0;
+  use_optimistic = 0;
   use_tempaddr = 0;
+  /** Secret for addresses that say nothing about the device, RFC 7217. */
+  stable_secret: Ip6 | null = null;
 
-  constructor(from?: DeviceConf6) {
-    if (from) Object.assign(this, from);
+  /** Tells one set of settings from the next one of the same device. */
+  get serial(): number {
+    return this.#serial;
+  }
+  readonly #serial = ++sets;
+
+  constructor(from: Partial<DeviceConf6> = {}) {
+    Object.assign(this, from);
   }
 }
+let sets = 0;
 
 /** What unres_qlen takes for the size of a packet. */
 export const QUEUED_PACKET = 2090;
@@ -96,6 +136,7 @@ export class NeighbourConf {
   gc_thresh2 = 512;
   gc_thresh3 = 1024;
   interval_probe_time_ms = 5000;
+  /** 1 second for IPv4, and IPv6 has none. */
   locktime = 100;
   mcast_solicit = 3;
   mcast_resolicit = 0;
@@ -105,8 +146,8 @@ export class NeighbourConf {
   ucast_solicit = 3;
   unres_qlen_bytes = 212992;
 
-  constructor(from?: NeighbourConf) {
-    if (from) Object.assign(this, from);
+  constructor(from: Partial<NeighbourConf> = {}) {
+    Object.assign(this, from);
   }
 }
 
@@ -118,7 +159,7 @@ export const loggersOf = (family: number): string[] => (SYSLOG[family] ? [SYSLOG
 export class NetSettings {
   readonly all4 = new DeviceConf4();
   readonly default4 = new DeviceConf4({ accept_source_route: 1 });
-  readonly all6 = new DeviceConf6();
+  readonly all6 = new DeviceConf6({ accept_dad: 0 });
   readonly default6 = new DeviceConf6();
   /** Values of settings that change nothing, once somebody wrote to them. See sysctl.ts. */
   readonly others = new Map<string, string>();
@@ -204,8 +245,26 @@ export class NetSettings {
 
   // net.ipv6
   bindv6only = 0;
-  icmp6_ratelimit = 1000;
+  ip6_nonlocal_bind = 0;
+  fwmark_reflect6 = 0;
+  anycast_src_echo_reply = 0;
+  auto_flowlabels = 1;
+  flowlabel_consistency = 1;
+  flowlabel_reflect = 0;
+  flowlabel_state_ranges = 0;
+  max_dst_opts_number = 8;
+  max_dst_opts_length = INT_MAX;
+  max_hbh_opts_number = 8;
+  max_hbh_length = INT_MAX;
+  idgen_retries = 3;
+  idgen_delay = 1;
+  icmp6_ratelimit = 100;
+  /** Types whose rate is limited, as ranges. */
+  icmp6_ratemask = '0-1,3-127';
   icmp6_echo_ignore_all = 0;
+  icmp6_echo_ignore_multicast = 0;
+  icmp6_echo_ignore_anycast = 0;
+  icmp6_error_anycast_as_unicast = 0;
   ip6frag_time = 60;
 
   // net.unix

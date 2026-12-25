@@ -154,9 +154,10 @@ test('only who sent something believes a "packet too big"', () => {
 const IPV6 = 41;
 const [HOPOPTS, RTHDRDSTOPTS, RTHDR, DSTOPTS, PKTINFO] = [54, 55, 57, 59, 50];
 const [RECVPKTINFO, RECVHOPLIMIT, RECVHOPOPTS, RECVRTHDR, RECVDSTOPTS, RECVTCLASS, RECVFRAGSIZE] = [49, 51, 53, 56, 58, 66, 77];
+/** One option: padding, or something for experiments where more than seven bytes of padding would be suspicious. */
 const padding = (size: number): Uint8Array => {
   const b = new Uint8Array(size);
-  b.set([0, size / 8 - 1, 1, size - 4]);
+  b.set([0, size / 8 - 1, size > 8 ? 0x1e : 1, size - 4]);
   return b;
 };
 const seen = (p: Program, fd: number): string => {
@@ -190,7 +191,7 @@ test('extension headers of programs', () => {
   const [hop, destination] = [{ level: IPV6, type: HOPOPTS, data: padding(8) }, { level: IPV6, type: DSTOPTS, data: padding(16) }];
   assert.equal(p.sendmsg(s, 'both', [destination, hop]), 4);
   // The next header is filled in on the way.
-  assert.equal(seen(q, r), '4 52:40000000 54:3c00010400000000 59:1101010c000000000000000000000000');
+  assert.equal(seen(q, r), '4 52:40000000 54:3c00010400000000 59:11011e0c000000000000000000000000');
   p.send(s, 'plain');
   assert.equal(seen(q, r), '5 52:40000000');
 
@@ -201,7 +202,7 @@ test('extension headers of programs', () => {
   p.send(s, 'one');
   assert.equal(seen(q, r), '3 52:40000000 59:1100010400000000');
   p.sendmsg(s, 'other', [destination]);
-  assert.equal(seen(q, r), '5 52:40000000 59:1101010c000000000000000000000000');
+  assert.equal(seen(q, r), '5 52:40000000 59:11011e0c000000000000000000000000');
   p.sendmsg(s, 'none', [{ ...destination, data: new Uint8Array(0) }]);
   assert.equal(seen(q, r), '4 52:40000000');
   // They count for the size of packets, and only the first kind is in every fragment.
@@ -263,7 +264,7 @@ test('control messages of RFC 2292, and who may send what', () => {
   assert.equal(other.setsockopt(t, IPV6, RTHDR, new Uint8Array(0)), 0);
 });
 
-test('a source address for everything that a socket sends', () => {
+test('a source address for one message, a device for all', () => {
   const w = new World();
   plug(w.ns.lo, 'fd00::1/128', 'fd00::2/128');
   const p = w.program();
@@ -282,13 +283,16 @@ test('a source address for everything that a socket sends', () => {
   };
   p.send(s, 'x', 0, inet('fd00::1', 7));
   assert.equal(from(), 'fd00::1');
+  p.sendmsg(s, 'x', [{ level: IPV6, type: PKTINFO, data: info('fd00::2') }], 0, inet('fd00::1', 7));
+  assert.equal(from(), 'fd00::2');
+  // Of the option only the device counts.
   assert.equal(p.setsockopt(s, IPV6, PKTINFO, info('fd00::2', 1)), 0);
   p.send(s, 'x', 0, inet('fd00::1', 7));
-  assert.equal(from(), 'fd00::2');
-  p.sendmsg(s, 'x', [{ level: IPV6, type: PKTINFO, data: info('fd00::1') }], 0, inet('fd00::1', 7));
   assert.equal(from(), 'fd00::1');
-  assert.equal(nameOf(p.setsockopt(s, IPV6, PKTINFO, info('fd00::3'))), 'EINVAL');
-  assert.equal(nameOf(p.setsockopt(s, IPV6, PKTINFO, info('::', 9))), 'ENODEV');
+  // And that one only has to exist when something is sent.
+  assert.equal(p.setsockopt(s, IPV6, PKTINFO, info('fd00::3')), 0);
+  assert.equal(p.setsockopt(s, IPV6, PKTINFO, info('::', 9)), 0);
+  assert.equal(nameOf(p.send(s, 'x', 0, inet('fd00::1', 7))), 'ENETUNREACH');
   assert.equal(p.setsockopt(s, IPV6, PKTINFO, info('::')), 0);
   p.send(s, 'x', 0, inet('fd00::1', 7));
   assert.equal(from(), 'fd00::1');

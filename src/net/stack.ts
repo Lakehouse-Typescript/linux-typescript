@@ -20,7 +20,7 @@ export class NetStack {
   readonly namespaces = new Set<NetNamespace>();
   /** What new devices of all namespaces start with, and the limits of the tables. */
   readonly neigh4 = new NeighbourConf();
-  readonly neigh6 = new NeighbourConf();
+  readonly neigh6 = new NeighbourConf({ locktime: 0 });
   private queue: Packet[] = [];
   private scheduled = false;
   /** Number of the last event about a device, /sys/kernel/uevent_seqnum. */

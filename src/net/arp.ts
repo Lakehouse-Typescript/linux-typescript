@@ -84,7 +84,7 @@ export class Arp {
     if (operation === REQUEST && ip4.credible(src, dev) && ip4.plausible(src, target, 0, dev)) {
       const proxied = !routes.isLocal(target) && this.proxies(target, dev);
       if (this.answersFor(target, src, dev) || proxied) {
-        if (!routes.isBroadcast(src)) neighbours.get(dev, src).learn(mac, NUD_STALE);
+        if (!routes.isBroadcast(src)) neighbours.get(dev, src).hear(mac, NUD_STALE);
         this.send(dev, REPLY, target, src, mac, mac);
         return;
       }
@@ -94,7 +94,7 @@ export class Arp {
     if (!known) return;
     // Only an answer to us proves that both directions work.
     const solicited = operation === REPLY && p.kind === PACKET_HOST;
-    known.learn(mac, solicited ? NUD_REACHABLE : NUD_STALE);
+    known.hear(mac, solicited ? NUD_REACHABLE : NUD_STALE);
   }
 
   private answersFor(target: Ip4, src: Ip4, dev: NetDevice): boolean {

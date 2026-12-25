@@ -44,6 +44,8 @@ interface Change {
 
 interface Link {
   members: Map<Ip, Wish[]>;
+  /** When the first member of a group came. */
+  since: Map<Ip, number>;
   /** The wishes of all members of a group put together. */
   wanted: Map<Ip, Wish>;
   changes: Map<Ip, Change>;
@@ -82,6 +84,13 @@ export abstract class Groups {
 
   /** Groups that nobody outside of this machine has to know about. */
   protected abstract quiet(group: Ip): boolean;
+  /** Groups that a device is in as long as it exists. */
+  protected inherent(_group: Ip): boolean {
+    return false;
+  }
+  since(dev: NetDevice, group: Ip): number {
+    return this.links.get(dev)?.since.get(group) ?? 0;
+  }
   /** A report of the current version. */
   protected abstract report(dev: NetDevice, records: GroupRecord[]): void;
   protected abstract oldReport(dev: NetDevice, group: Ip, version: number): void;
@@ -97,15 +106,17 @@ export abstract class Groups {
   // ---- members
 
   join(dev: NetDevice, group: Ip, wish: Wish = ANYTHING): void {
-    const { members } = this.link(dev);
+    const { members, since } = this.link(dev);
     const list = members.get(group);
     dev.groups.set(group, (dev.groups.get(group) ?? 0) + 1);
     if (list) list.push(wish);
     else {
       members.set(group, [wish]);
+      since.set(group, this.ns.kernel.now());
       if (dev.type === ARPHRD_ETHER) dev.joinMac(multicastMac(group));
     }
     this.changed(dev, group);
+    if (!list) this.ns.announcer?.group(dev, group, false);
   }
   leave(dev: NetDevice, group: Ip, wish: Wish = ANYTHING): void {
     const members = this.links.get(dev)?.members;
@@ -118,6 +129,8 @@ export abstract class Groups {
       members.delete(group);
       dev.groups.delete(group);
       if (dev.type === ARPHRD_ETHER) dev.leaveMac(multicastMac(group));
+      if (!this.inherent(group)) this.ns.announcer?.group(dev, group, true);
+      this.links.get(dev)!.since.delete(group);
     }
     this.changed(dev, group);
   }
@@ -156,7 +169,7 @@ export abstract class Groups {
     let link = this.links.get(dev);
     if (!link) {
       const timer = new LazyTimer(this.ns.kernel, () => this.tell(dev));
-      link = { members: new Map(), wanted: new Map(), changes: new Map(), timer, old: [0, 0], answers: new Map(), answerAll: null };
+      link = { members: new Map(), since: new Map(), wanted: new Map(), changes: new Map(), timer, old: [0, 0], answers: new Map(), answerAll: null };
       this.links.set(dev, link);
     }
     return link;
