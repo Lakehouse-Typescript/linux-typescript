@@ -35,6 +35,8 @@ export interface Imports extends Library {
 
 const SIGNATURES: Record<(typeof LIBRARY)[number], [readonly ValType[], ValType]> = {
   mulAdd: [[I64, I64, I64, I32, I32], I64],
+  add: [[I64, I64, I32, I32], I64],
+  mul: [[I64, I64, I32, I32], I64],
   div: [[I64, I64, I32, I32], I64],
   sqrt: [[I64, I32, I32], I64],
   convert: [[I64, I32, I32], I64],

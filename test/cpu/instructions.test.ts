@@ -8,7 +8,7 @@ import { asm } from './support/asm.ts';
 import { Machine, R, X } from './support/machine.ts';
 import { Random } from './support/random.ts';
 import { reference } from './support/reference.ts';
-import { boxedSingle, double, integer } from './support/values.ts';
+import { boxedSingle, double, integer, product } from './support/values.ts';
 
 const FUZZ = Number(process.env['CPU_FUZZ'] ?? 1);
 const CODE = 0x100000;
@@ -39,6 +39,11 @@ class Bench {
     for (let round = 0; round < rounds; round++) {
       const x = Array.from({ length: 32 }, (_, i) => (i ? integer(r) : 0n));
       const f = Array.from({ length: 32 }, () => (/_s$/.test(name) ? boxedSingle(r) : double(r)));
+      if (/^f(div|sqrt)/.test(name) && r.chance(0.4)) {
+        const { whole, part } = product(r, /_s$/.test(name), /sqrt/.test(name));
+        f[insn.rs2] = part;
+        f[insn.rs1] = whole;
+      }
       const input = { x1: x[insn.rs1]!, x2: x[insn.rs2]!, f1: f[insn.rs1]!, f2: f[insn.rs2]!, f3: f[insn.rs3]!, imm: insn.imm, pc: BigInt(at), rm: insn.rm === 7 ? frm : insn.rm };
       const expected = reference(name, input);
       const flags = r.range(0, 32) & r.range(0, 32);

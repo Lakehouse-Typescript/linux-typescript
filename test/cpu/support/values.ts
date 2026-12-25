@@ -62,5 +62,16 @@ export function single(r: Random): bigint {
       return r.u64() & 0xffffffffn;
   }
 }
+/**
+ * Three numbers: two short ones, and their product or one right beside it. A division or
+ * a square root of such a product is exact or nearly so.
+ */
+export function product(r: Random, isSingle: boolean, square: boolean): { whole: bigint; part: bigint } {
+  const view = new DataView(new ArrayBuffer(8));
+  const short = (): number => (r.range(1, 2 ** (isSingle ? 12 : 26)) * 2 ** r.range(-40, 20)) * (square || r.chance(0.5) ? 1 : -1);
+  const part = short();
+  const put = (v: number): bigint => (isSingle ? (view.setFloat32(0, v), 0xffffffff00000000n | BigInt(view.getUint32(0))) : (view.setFloat64(0, v), view.getBigUint64(0)));
+  return { whole: put(part * (square ? part : short())) + BigInt(r.pick([0, 0, 0, 1, -1])), part: put(part) };
+}
 /** What a floating point register may hold when the operand should be a single: sometimes not one at all. */
 export const boxedSingle = (r: Random): bigint => (r.chance(0.05) ? double(r) : 0xffffffff00000000n | single(r));

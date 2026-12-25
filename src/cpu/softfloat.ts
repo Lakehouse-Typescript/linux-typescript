@@ -8,17 +8,24 @@
  *
  * `fmt` is 0 for double and 1 for single precision. Bit patterns of singles
  * are passed in the low half of an i64. Flags are added to STATE_FFLAGS.
+ *
+ * Nearly all operations round to nearest and give an ordinary number. The host
+ * computes the same then, and all that is left to find out is whether the result
+ * is exact. Those ways come first, and what they do not cover goes on to the rest.
  */
 import { STATE_FFLAGS } from './layout.ts';
 import { FLAG_DIVZERO, FLAG_INEXACT, FLAG_INVALID, FLAG_OVERFLOW, FLAG_UNDERFLOW, RM_AWAY, RM_DOWN, RM_NEAREST, RM_UP } from './ops.ts';
-import { call, F32, f32, F64, f64, type F64x, type Fn, type Func, I32, i32, type I32x, I64, i64, type I64x, ifElse, type Local, type ModuleBuilder, select } from './wasm.ts';
+import { call, F32, f32, type F32x, F64, f64, type F64x, type Fn, type Func, I32, i32, type I32x, I64, i64, type I64x, ifElse, type Local, type ModuleBuilder, select } from './wasm.ts';
 
 export const NAN64 = 0x7ff8000000000000n;
 export const NAN32 = 0x7fc00000;
 
 export interface SoftFloat {
-  /** (a, b, c, rm, fmt): a * b + c. Also does plain add and multiply. */
+  /** (a, b, c, rm, fmt): a * b + c. */
   mulAdd: Func<typeof I64>;
+  /** (a, b, rm, fmt) */
+  add: Func<typeof I64>;
+  mul: Func<typeof I64>;
   /** (a, b, rm, fmt) */
   div: Func<typeof I64>;
   /** (a, rm, fmt) */
@@ -120,6 +127,29 @@ const nanBits = (fmt: I32x): I64x => select(fmt, i64.const(NAN32), i64.const(NAN
 const signBit = (sign: I32x, fmt: I32x): I64x => i64.shl(i64.extendU(sign), select(fmt, i64.const(31), i64.const(63)));
 const infBits = (sign: I32x, fmt: I32x): I64x => i64.or(signBit(sign, fmt), select(fmt, i64.const(0x7f800000), i64.const(0x7ff0000000000000n)));
 
+const ONE64 = i64.const(0x3ff0000000000000n);
+const ONE32 = i64.const(0x3f800000);
+const FRACTION = i64.const(0xfffffffffffffn);
+const HIDDEN = i64.const(0x10000000000000n);
+
+const single = (bits: I64x): F32x => f32.reinterpret(i32.wrap(bits));
+const bits32 = (x: F32x): I64x => i64.extendU(i32.reinterpret(x));
+const exponent = (bits: I64x): I32x => i32.and(i32.wrap(i64.shrU(bits, i64.const(52))), i32.const(0x7ff));
+/** Neither infinity nor NaN. */
+const finite64 = (x: F64x): I32x => f64.lt(f64.abs(x), f64.const(Infinity));
+const finite32 = (x: F32x): I32x => f32.lt(f32.abs(x), f32.bits(0x7f800000));
+/** Finite, and large enough that no bits got lost at the lower end. */
+const ordinary64 = (x: Local<typeof F64>): I32x => i32.and(finite64(x), f64.gt(f64.abs(x), f64.const(2 ** -1022)));
+const ordinary32 = (x: Local<typeof F32>): I32x => i32.and(finite32(x), f32.gt(f32.abs(x), f32.bits(0x00800000)));
+const isInexact = i32.and(i32.load(zero, STATE_FFLAGS), i32.const(FLAG_INEXACT));
+
+/** Whether a * b is c, for normal numbers of which one is the rounded result. A difference shows in the low half of the product. */
+function isProduct(f: Fn, a: Local<typeof I64>, b: Local<typeof I64>, c: Local<typeof I64>): I32x {
+  const whole = (x: I64x): I64x => i64.or(i64.and(x, FRACTION), HIDDEN);
+  const shift = i32.sub(i32.add(exponent(c), i32.const(1075)), i32.add(exponent(a), exponent(b)));
+  return i64.eq(i64.mul(whole(a), whole(b)), i64.shl(whole(c), i64.extendU(f.keep(shift))));
+}
+
 export function buildSoftFloat(m: ModuleBuilder): SoftFloat {
   /** (odd, rest, sign, rm): 1 when the magnitude has to go up. `rest` is what was cut off, a half is its top bit. */
   const roundUp = m.func([I32, I64, I32, I32], I32, (f) => {
@@ -187,7 +217,7 @@ export function buildSoftFloat(m: ModuleBuilder): SoftFloat {
     f.push(i64.or(signBit(sign, fmt), bits));
   });
 
-  const mulAdd = m.func([I64, I64, I64, I32, I32], I64, (f) => {
+  const slowMulAdd = m.func([I64, I64, I64, I32, I32], I64, (f) => {
     const rm = f.param(3, I32);
     const fmt = f.param(4, I32);
     const a = unpack(f, f.param(0, I64), fmt);
@@ -293,9 +323,99 @@ export function buildSoftFloat(m: ModuleBuilder): SoftFloat {
     f.push(call(roundPack, sign, exp, i64.or(hi, i64.extendU(i64.ne(lo, i64.const(0)))), rm, fmt));
   });
 
+  /**
+   * The way for ordinary results. `f64` and `f32` compute one, whether it needs a look at the
+   * rest (`fits`), and whether it is inexact, which only matters as long as nothing else was.
+   */
+  interface Quick<T> {
+    value: T;
+    fits: I32x;
+    /** When `inexact` can tell. */
+    sure?: I32x;
+    inexact: () => I32x;
+  }
+  const quickly = (f: Fn, rm: I32x, fmt: I32x, wide: () => Quick<I64x>, narrow: () => Quick<I64x>): void => {
+    const settle = ({ value, fits, sure = i32.const(1), inexact }: Quick<I64x>): void =>
+      f.if(fits, () => {
+        f.if(isInexact, () => f.ret(value));
+        f.if(sure, () => {
+          f.if(inexact(), () => raise(f, i32.const(FLAG_INEXACT)));
+          f.ret(value);
+        });
+      });
+    f.if(i32.eqz(rm), () => f.if(fmt, () => settle(narrow()), () => settle(wide())));
+  };
+  const normal = (bits: I64x): I32x => i32.ltU(i32.sub(exponent(bits), i32.const(1)), i32.const(0x7fe));
+
+  const add = m.func([I64, I64, I32, I32], I64, (f) => {
+    const [x, y, rm, fmt] = [f.param(0, I64), f.param(1, I64), f.param(2, I32), f.param(3, I32)];
+    // The error of a sum can be computed. Sums below the normal numbers are exact.
+    quickly(
+      f, rm, fmt,
+      () => {
+        const [a, b] = [f.keep(f64.reinterpret(x)), f.keep(f64.reinterpret(y))];
+        const s = f.keep(f64.add(a, b));
+        return {
+          value: i64.reinterpret(s),
+          fits: finite64(s),
+          inexact: () => {
+            const part = f.keep(f64.sub(s, a));
+            return f64.ne(f64.add(f64.sub(a, f64.sub(s, part)), f64.sub(b, part)), f64.const(0));
+          },
+        };
+      },
+      () => {
+        const [a, b] = [f.keep(single(x)), f.keep(single(y))];
+        const s = f.keep(f32.add(a, b));
+        return {
+          value: bits32(s),
+          fits: finite32(s),
+          inexact: () => {
+            const part = f.keep(f32.sub(s, a));
+            return f32.ne(f32.add(f32.sub(a, f32.sub(s, part)), f32.sub(b, part)), f32.bits(0));
+          },
+        };
+      },
+    );
+    f.push(call(slowMulAdd, x, select(fmt, ONE32, ONE64), y, rm, fmt));
+  });
+
+  const mul = m.func([I64, I64, I32, I32], I64, (f) => {
+    const [x, y, rm, fmt] = [f.param(0, I64), f.param(1, I64), f.param(2, I32), f.param(3, I32)];
+    quickly(
+      f, rm, fmt,
+      () => {
+        const p = f.keep(f64.mul(f64.reinterpret(x), f64.reinterpret(y)));
+        const bits = f.keep(i64.reinterpret(p));
+        return { value: bits, fits: ordinary64(p), sure: i32.and(normal(x), normal(y)), inexact: () => i32.eqz(isProduct(f, x, y, bits)) };
+      },
+      () => {
+        // The product of two singles is exact in a double.
+        const whole = f.keep(f64.mul(f64.promote(single(x)), f64.promote(single(y))));
+        const p = f.keep(f32.demote(whole));
+        return { value: bits32(p), fits: ordinary32(p), inexact: () => f64.ne(f64.promote(p), whole) };
+      },
+    );
+    // Adding a zero of the sign of the product changes nothing.
+    f.push(call(slowMulAdd, x, y, i64.and(i64.xor(x, y), select(fmt, i64.const(0x80000000), TOP)), rm, fmt));
+  });
+
   const div = m.func([I64, I64, I32, I32], I64, (f) => {
     const rm = f.param(2, I32);
     const fmt = f.param(3, I32);
+    const [x, y] = [f.param(0, I64), f.param(1, I64)];
+    quickly(
+      f, rm, fmt,
+      () => {
+        const q = f.keep(f64.div(f64.reinterpret(x), f64.reinterpret(y)));
+        const bits = f.keep(i64.reinterpret(q));
+        return { value: bits, fits: ordinary64(q), sure: i32.and(normal(x), normal(y)), inexact: () => i32.eqz(isProduct(f, bits, y, x)) };
+      },
+      () => {
+        const q = f.keep(f32.div(single(x), single(y)));
+        return { value: bits32(q), fits: ordinary32(q), inexact: () => f64.ne(f64.mul(f64.promote(q), f64.promote(single(y))), f64.promote(single(x))) };
+      },
+    );
     const a = unpack(f, f.param(0, I64), fmt);
     const b = unpack(f, f.param(1, I64), fmt);
     const sign = f.keep(i32.xor(a.sign, b.sign));
@@ -337,7 +457,20 @@ export function buildSoftFloat(m: ModuleBuilder): SoftFloat {
   const sqrt = m.func([I64, I32, I32], I64, (f) => {
     const rm = f.param(1, I32);
     const fmt = f.param(2, I32);
-    const a = unpack(f, f.param(0, I64), fmt);
+    const x = f.param(0, I64);
+    quickly(
+      f, rm, fmt,
+      () => {
+        const r = f.keep(f64.sqrt(f64.reinterpret(x)));
+        const bits = f.keep(i64.reinterpret(r));
+        return { value: bits, fits: ordinary64(r), sure: normal(x), inexact: () => i32.eqz(isProduct(f, bits, bits, x)) };
+      },
+      () => {
+        const r = f.keep(f32.sqrt(single(x)));
+        return { value: bits32(r), fits: ordinary32(r), inexact: () => f64.ne(f64.mul(f64.promote(r), f64.promote(r)), f64.promote(single(x))) };
+      },
+    );
+    const a = unpack(f, x, fmt);
     f.if(a.zero, () => f.ret(f.param(0, I64)));
     f.if(i32.or(a.nan, a.sign), () => {
       f.if(i32.or(a.signaling, i32.eqz(a.nan)), () => raise(f, i32.const(FLAG_INVALID)));
@@ -373,7 +506,17 @@ export function buildSoftFloat(m: ModuleBuilder): SoftFloat {
     const rm = f.param(1, I32);
     const fmt = f.param(2, I32);
     const to = f.keep(i32.eqz(fmt));
-    const a = unpack(f, f.param(0, I64), fmt);
+    const x = f.param(0, I64);
+    f.if(fmt, () => f.if(finite32(single(x)), () => f.ret(i64.reinterpret(f64.promote(single(x))))));
+    quickly(
+      f, rm, fmt,
+      () => {
+        const r = f.keep(f32.demote(f64.reinterpret(x)));
+        return { value: bits32(r), fits: ordinary32(r), inexact: () => f64.ne(f64.promote(r), f64.reinterpret(x)) };
+      },
+      () => ({ value: x, fits: zero, inexact: () => zero }),
+    );
+    const a = unpack(f, x, fmt);
     f.if(a.nan, () => {
       f.if(a.signaling, () => raise(f, i32.const(FLAG_INVALID)));
       f.ret(nanBits(to));
@@ -491,16 +634,15 @@ export function buildSoftFloat(m: ModuleBuilder): SoftFloat {
     const a = f.param(0, F64);
     const b = f.param(1, F64);
     const c = f.param(2, F64);
-    const exponent = (x: F64x): I32x => i32.and(i32.wrap(i64.shrU(i64.reinterpret(x), i64.const(52))), i32.const(0x7ff));
-    const ea = f.keep(exponent(a));
-    const eb = f.keep(exponent(b));
+    const ea = f.keep(exponent(i64.reinterpret(a)));
+    const eb = f.keep(exponent(i64.reinterpret(b)));
     const product = f.keep(f64.mul(a, b));
     const zeroProduct = i32.or(f64.eq(a, f64.const(0)), f64.eq(b, f64.const(0)));
     f.if(zeroProduct, () => f.ret(f64.add(product, c)));
     // Away from the ends of the range no step below can overflow or lose bits.
     const near = (e: I32x, margin: number): I32x => i32.ltU(i32.sub(e, i32.const(1023 - margin)), i32.const(2 * margin));
-    const safe = i32.and(i32.and(near(ea, 400), near(eb, 400)), i32.or(near(exponent(c), 800), f64.eq(c, f64.const(0))));
-    f.if(i32.eqz(safe), () => f.ret(f64.reinterpret(call(mulAdd, i64.reinterpret(a), i64.reinterpret(b), i64.reinterpret(c), i32.const(RM_NEAREST), zero))));
+    const safe = i32.and(i32.and(near(ea, 400), near(eb, 400)), i32.or(near(exponent(i64.reinterpret(c)), 800), f64.eq(c, f64.const(0))));
+    f.if(i32.eqz(safe), () => f.ret(f64.reinterpret(call(slowMulAdd, i64.reinterpret(a), i64.reinterpret(b), i64.reinterpret(c), i32.const(RM_NEAREST), zero))));
     // The exact error of the product, from halves of 26 bits.
     const half = (x: Local<typeof F64>): [Local<typeof F64>, Local<typeof F64>] => {
       const p = f.keep(f64.mul(x, f64.const(134217729)));
@@ -522,5 +664,24 @@ export function buildSoftFloat(m: ModuleBuilder): SoftFloat {
     f.push(f32.demote(addOdd(f, product, c)));
   });
 
-  return { mulAdd, div, sqrt, convert, toInt, fromInt, compare, minMax, fma64, fma32 };
+  const mulAdd = m.func([I64, I64, I64, I32, I32], I64, (f) => {
+    const [x, y, z, rm, fmt] = [f.param(0, I64), f.param(1, I64), f.param(2, I64), f.param(3, I32), f.param(4, I32)];
+    // Whether it is exact takes more than the result.
+    f.if(i32.and(i32.eqz(rm), isInexact), () =>
+      f.if(
+        fmt,
+        () => {
+          const r = f.keep(call(fma32, single(x), single(y), single(z)));
+          f.if(ordinary32(r), () => f.ret(bits32(r)));
+        },
+        () => {
+          const r = f.keep(call(fma64, f64.reinterpret(x), f64.reinterpret(y), f64.reinterpret(z)));
+          f.if(ordinary64(r), () => f.ret(i64.reinterpret(r)));
+        },
+      ),
+    );
+    f.push(call(slowMulAdd, x, y, z, rm, fmt));
+  });
+
+  return { mulAdd, add, mul, div, sqrt, convert, toInt, fromInt, compare, minMax, fma64, fma32 };
 }

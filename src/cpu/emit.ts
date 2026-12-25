@@ -443,9 +443,6 @@ export function fastKey(name: OpName, rm: number): string {
   return /^fcvt_(w|l)u?_/.test(name) ? `${name}:${rm}` : name;
 }
 
-const ONE64 = n64(0x3ff0000000000000n);
-const ONE32 = n64(0x3f800000);
-
 /** All rounding modes and flags, for both formats. */
 function exact(name: OpName): ((c: Context, rm: I32x) => void) | undefined {
   const [op, a, b] = name.split('_') as [string, string, string | undefined];
@@ -468,14 +465,9 @@ function exact(name: OpName): ((c: Context, rm: I32x) => void) | undefined {
       return fused(true, true);
     case 'fadd':
     case 'fsub':
-      return (c, rm) => set(c, call(c.lib.mulAdd, bits(c, 1), single ? ONE32 : ONE64, flip(bits(c, 2), op === 'fsub'), rm, fmt));
+      return (c, rm) => set(c, call(c.lib.add, bits(c, 1), flip(bits(c, 2), op === 'fsub'), rm, fmt));
     case 'fmul':
-      // Adding a zero of the sign of the product changes nothing.
-      return (c, rm) => {
-        const x = c.f.keep(bits(c, 1));
-        const y = c.f.keep(bits(c, 2));
-        set(c, call(c.lib.mulAdd, x, y, i64.and(i64.xor(x, y), sign), rm, fmt));
-      };
+      return (c, rm) => set(c, call(c.lib.mul, bits(c, 1), bits(c, 2), rm, fmt));
     case 'fdiv':
       return (c, rm) => set(c, call(c.lib.div, bits(c, 1), bits(c, 2), rm, fmt));
     case 'fsqrt':

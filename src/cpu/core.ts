@@ -50,7 +50,7 @@ const n64 = i64.const;
 const zero = n32(0);
 
 /** Names of the functions that compiled regions import from the core module. */
-export const LIBRARY = ['mulAdd', 'div', 'sqrt', 'convert', 'toInt', 'fromInt', 'compare', 'minMax', 'fma64', 'fma32', 'classify', 'csr', 'loadSlow', 'storeSlow', 'atomicSlow', 'enterRegion', 'proceed'] as const;
+export const LIBRARY = ['mulAdd', 'add', 'mul', 'div', 'sqrt', 'convert', 'toInt', 'fromInt', 'compare', 'minMax', 'fma64', 'fma32', 'classify', 'csr', 'loadSlow', 'storeSlow', 'atomicSlow', 'enterRegion', 'proceed'] as const;
 
 /** Compiled regions: (pc, entry number, how much deeper calls may go) -> next pc. */
 export const REGION_PARAMS = [I64, I32, I32] as const;
