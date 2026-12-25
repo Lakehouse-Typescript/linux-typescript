@@ -363,7 +363,7 @@ export class Processes {
     const killed = (status & 0x7f) !== 0 || (t.pending.set & sigBit(SIGKILL)) !== 0n;
     t.pending.clear();
 
-    this.kernel.futexes.threadExit(t);
+    this.kernel.futexes.release(t);
     for (const fn of this.onThreadExit) fn(t);
     const others = [...p.tasks].filter((o) => o !== t && !o.exited);
     const last = others.length === 0;

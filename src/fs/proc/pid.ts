@@ -12,7 +12,6 @@ import { mayInspect } from '../../kernel/ptrace.ts';
 import { Scheduler } from '../../kernel/scheduler.ts';
 import { SIG_DFL, SIG_IGN, sigBit } from '../../kernel/signals.ts';
 import type { SigSet } from '../../kernel/signals.ts';
-import { SCHED_DEADLINE } from '../../kernel/task.ts';
 import { policyOf } from '../../kernel/mempolicy.ts';
 import type { Process, Task } from '../../kernel/task.ts';
 import { ProcessTimers } from '../../kernel/timers.ts';
@@ -641,10 +640,6 @@ const STATES: Record<Task['state'], string> = {
 };
 const stateOf = (t: Task): string => (t.process.zombie ? STATES.zombie : STATES[t.state]);
 
-function priorityOf(t: Task): number {
-  if (t.policy === SCHED_DEADLINE) return -101;
-  return Scheduler.isRealtime(t) ? -1 - t.rtPriority : 20 + t.nice;
-}
 /** Signals that are ignored and caught. */
 function dispositions(t: Task): [ignored: SigSet, caught: SigSet] {
   let ignored = 0n;
@@ -673,7 +668,7 @@ function stat(who: Subject, reader: Task): string {
   return [
     who.pid.in(ns), `(${t.comm})`, stateOf(t)[0], parentPid(who), p.group.in(ns), p.session.in(ns), tty?.dev ?? 0, tty?.foreground?.in(ns) ?? -1,
     0x400000, u.minorFaults + (space && !who.single ? space.minorFaults : 0), c.minorFaults, u.majorFaults + (space && !who.single ? space.majorFaults : 0), c.majorFaults,
-    ticks(u.utime), ticks(u.stime + running), ticks(c.utime), ticks(c.stime), priorityOf(t), t.nice, p.threads.length, 0,
+    ticks(u.utime), ticks(u.stime + running), ticks(c.utime), ticks(c.stime), Scheduler.priority(t.role), t.nice, p.threads.length, 0,
     ticks((who.single ? t.startTime : p.startTime) + reader.ns.time.boottime), (space?.totalPages ?? 0) * PAGE_SIZE, space?.rss ?? 0,
     rss === Infinity ? '18446744073709551615' : rss,
     space ? (open ? space.codeStart : 1) : 0, space ? (open ? space.codeEnd : 1) : 0, secret(space?.stackStart ?? 0), 0, 0,
@@ -760,7 +755,7 @@ function schedText(who: Subject): string {
   const rows: [string, string | number][] = [
     ['se.exec_start', ms(who.fs.kernel.now())], ['se.vruntime', ms(t.virtualTime)], ['se.sum_exec_runtime', ms(t.usage.utime + t.usage.stime)], ['se.nr_migrations', 0],
     ['nr_switches', t.usage.voluntary + t.usage.involuntary], ['nr_voluntary_switches', t.usage.voluntary], ['nr_involuntary_switches', t.usage.involuntary],
-    ['policy', t.policy], ['prio', 100 + priorityOf(t)],
+    ['policy', t.policy], ['prio', 100 + Scheduler.priority(t.role)],
   ];
   const title = `${t.comm} (${who.pid.in(who.fs.ns)}, #threads: ${p.tasks.size})\n${'-'.repeat(67)}\n`;
   return title + rows.map(([n, v]) => `${n.padEnd(45)}:${String(v).padStart(21)}\n`).join('');

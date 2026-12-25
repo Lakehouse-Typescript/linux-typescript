@@ -280,6 +280,12 @@ export class Task implements TaskContext, HeapItem, Waiter {
   policy = SCHED_OTHER;
   nice = 0;
   rtPriority = 0;
+  /** A more important thread waits for a lock of this one, which goes first in its place until then. See futex.ts. */
+  standIn: Task | null = null;
+  /** Whose scheduling parameters count. */
+  get role(): Task {
+    return this.standIn ?? this;
+  }
   resetOnFork = false;
   /** Runtime scaled by weight: who has the least goes first. */
   virtualTime = 0;

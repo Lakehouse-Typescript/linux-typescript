@@ -66,6 +66,7 @@ function setPolicy(t: Task, target: Task, a: Attributes): number {
       target.deadline = { runtime, deadline, period: period || deadline, flags, left: runtime, due: 0 };
     }
   });
+  t.kernel.futexes.passOn(target);
   return 0;
 }
 
@@ -146,6 +147,7 @@ function setPriority(t: Task, which: number, who: number, nice: number): number 
     }
     if (error === ESRCH) error = 0;
     t.kernel.scheduler.change(target, () => (target.nice = nice));
+    t.kernel.futexes.passOn(target);
   }
   return error === 0 ? 0 : fail(error);
 }

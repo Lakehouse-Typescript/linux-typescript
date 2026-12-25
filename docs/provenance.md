@@ -42,7 +42,7 @@ This table names the document behind each part.
 | Processes, threads, waiting | clone(2), clone3 in clone(2), _exit(2), wait(2), credentials(7), pthreads(7), set_robust_list(2), pidfd_open(2) |
 | Program start | execve(2), elf(5), getauxval(3), vdso(7), System V ABI for ELF, RISC-V ELF psABI, the document on binfmt_misc |
 | Signals | signal(7), sigaction(2), sigaltstack(2), sigreturn(2), rt_sigqueueinfo(2), signalfd(2); register layout from musl headers |
-| Futexes | futex(2), get_robust_list(2) |
+| Futexes | futex(2), get_robust_list(2), Documentation/locking/pi-futex.rst. Who gets which priority when, and what the lock word holds, was measured on a real system |
 | Scheduling | sched(7), sched_setattr(2), setpriority(2), ioprio_set(2). The run queue is designed here: weighted fair shares in a heap. When in a period real-time programs make room was measured on a real system |
 | Clocks and timers | time(7), clock_getres(2), clock_nanosleep(2), timer_create(2), timerfd_create(2), adjtimex(2) |
 | Waiting for files | poll(2), select(2), epoll(7), eventfd(2) |

@@ -10,6 +10,9 @@
  * Real-time threads that never sleep would starve all others. So these are sure
  * to get a small part of every period, at the end if there was no room before:
  * what sched_rt_runtime_us leaves of sched_rt_period_us.
+ *
+ * Who holds a lock that a more important thread waits for takes on its role,
+ * see Documentation/locking/pi-futex.rst.
  */
 import { Heap } from '../lib/heap.ts';
 import { SCHED_DEADLINE, SCHED_FIFO, SCHED_IDLE, SCHED_RR } from './task.ts';
@@ -51,6 +54,9 @@ export class Scheduler {
   static isRealtime(t: Task): boolean {
     return t.policy === SCHED_FIFO || t.policy === SCHED_RR;
   }
+  private static isFair(t: Task): boolean {
+    return t.policy !== SCHED_DEADLINE && !Scheduler.isRealtime(t);
+  }
 
   get runnable(): number {
     return this.fair.size + this.realtimeCount + this.deadlines.size + (this.current?.state === 'runnable' ? 1 : 0);
@@ -60,8 +66,14 @@ export class Scheduler {
     return this.fair.size + this.realtimeCount + this.deadlines.size > 0;
   }
 
+  /** Its own priority as /proc shows it, less is more. */
+  static priority({ policy, rtPriority, nice }: Task): number {
+    if (policy === SCHED_DEADLINE) return -101;
+    return policy === SCHED_FIFO || policy === SCHED_RR ? -1 - rtPriority : 20 + nice;
+  }
   private weight(t: Task): number {
-    return t.policy === SCHED_IDLE ? IDLE_WEIGHT : niceWeight(t.nice);
+    const { policy, nice } = t.role;
+    return policy === SCHED_IDLE ? IDLE_WEIGHT : niceWeight(nice);
   }
 
   // ---- control groups: each divides its share between those of its members that are ready
@@ -69,7 +81,7 @@ export class Scheduler {
   /** Is it ready to run? Then it counts in its group from now on. */
   count(t: Task): void {
     const level = t.cgroup.level;
-    if (t.competing || !level.parent || Scheduler.isRealtime(t) || t.policy === SCHED_DEADLINE) return;
+    if (t.competing || !level.parent || !Scheduler.isFair(t.role)) return;
     t.competing = { level, weight: this.weight(t) };
     level.ready(t.competing.weight, true);
   }
@@ -95,7 +107,7 @@ export class Scheduler {
   wake(t: Task): void {
     if (t === this.current) return;
     this.count(t);
-    if (!t.queued && !Scheduler.isRealtime(t) && t.policy !== SCHED_DEADLINE) {
+    if (!t.queued && Scheduler.isFair(t.role)) {
       t.virtualTime = Math.max(t.virtualTime, this.floor - SLEEP_CREDIT);
     }
     this.enqueue(t, false);
@@ -105,11 +117,12 @@ export class Scheduler {
   enqueue(t: Task, front: boolean): void {
     if (t.queued) return;
     t.queued = true;
-    if (t.policy === SCHED_DEADLINE) {
-      this.renew(t);
+    const { role } = t;
+    if (role.policy === SCHED_DEADLINE) {
+      this.renew(role);
       this.deadlines.add(t);
-    } else if (Scheduler.isRealtime(t)) {
-      const line = (this.realtime[t.rtPriority] ??= []);
+    } else if (Scheduler.isRealtime(role)) {
+      const line = (this.realtime[role.rtPriority] ??= []);
       if (front) line.unshift(t);
       else line.push(t);
       this.realtimeCount++;
@@ -152,7 +165,10 @@ export class Scheduler {
     const waiting = t.queued;
     if (waiting) this.dequeue(t);
     const ready = this.uncount(t);
+    const wasFair = Scheduler.isFair(t.role);
     fn();
+    // The time since then does not count.
+    if (!wasFair) t.virtualTime = Math.max(t.virtualTime, this.floor);
     t.sliceLeft = 0;
     if (ready) this.count(t);
     if (waiting) this.enqueue(t, false);
@@ -168,17 +184,18 @@ export class Scheduler {
   }
 
   private rank(t: Task): number {
-    if (t.policy === SCHED_DEADLINE) return 1000;
-    return Scheduler.isRealtime(t) ? t.rtPriority : 0;
+    const { role } = t;
+    if (role.policy === SCHED_DEADLINE) return 1000;
+    return Scheduler.isRealtime(role) ? role.rtPriority : 0;
   }
 
   private beats(a: Task, b: Task): boolean {
     const ra = this.rank(a);
     const rb = this.rank(b);
     if (ra !== rb) return ra > rb && !(this.rescue && rb === 0 && ra < 1000);
-    if (ra === 1000) return a.deadline.due < b.deadline.due;
+    if (ra === 1000) return a.role.deadline.due < b.role.deadline.due;
     if (ra > 0) return false;
-    if (b.policy === SCHED_IDLE && a.policy !== SCHED_IDLE) return true;
+    if (b.role.policy === SCHED_IDLE && a.role.policy !== SCHED_IDLE) return true;
     return a.virtualTime < b.virtualTime;
   }
 
@@ -192,7 +209,7 @@ export class Scheduler {
   private first(): Task | null {
     if (this.deadlines.size > 0) {
       let best: Task | null = null;
-      for (const t of this.deadlines) if (!best || t.deadline.due < best.deadline.due) best = t;
+      for (const t of this.deadlines) if (!best || t.role.deadline.due < best.role.deadline.due) best = t;
       this.deadlines.delete(best!);
       best!.queued = false;
       return best;
@@ -216,14 +233,15 @@ export class Scheduler {
 
   /** `t` used the CPU for `ns`. Decides whether it has to let go. */
   charge(t: Task, ns: number): void {
-    if (t.policy === SCHED_DEADLINE) {
-      t.deadline.left -= ns;
-      if (t.deadline.left <= 0) this.preempt = true;
-    } else if (Scheduler.isRealtime(t)) {
+    const { role } = t;
+    if (role.policy === SCHED_DEADLINE) {
+      role.deadline.left -= ns;
+      if (role.deadline.left <= 0) this.preempt = true;
+    } else if (Scheduler.isRealtime(role)) {
       if (this.starving(t)) this.rescue = this.preempt = true;
-      if (t.policy !== SCHED_RR) return;
+      if (role.policy !== SCHED_RR) return;
       t.sliceLeft -= ns;
-      if (t.sliceLeft <= 0 && (this.realtime[t.rtPriority]?.length ?? 0) > 0) this.preempt = true;
+      if (t.sliceLeft <= 0 && (this.realtime[role.rtPriority]?.length ?? 0) > 0) this.preempt = true;
     } else {
       t.virtualTime += (ns * NICE_0) / (t.cgroup.parent ? this.weight(t) * t.cgroup.share : this.weight(t));
       t.sliceLeft -= ns;
@@ -240,7 +258,7 @@ export class Scheduler {
   start(t: Task): void {
     this.current = t;
     this.preempt = false;
-    if (t.sliceLeft <= 0) t.sliceLeft = t.policy === SCHED_RR ? RR_SLICE : FAIR_SLICE;
+    if (t.sliceLeft <= 0) t.sliceLeft = t.role.policy === SCHED_RR ? RR_SLICE : FAIR_SLICE;
   }
 
   /** The current thread leaves the CPU. If it is still ready it goes back to the queue. */
@@ -251,15 +269,16 @@ export class Scheduler {
       return;
     }
     // A preempted FIFO thread stays first in line, one that used up its slice or yielded goes last.
-    const toEnd = this.yielded === t || (t.policy === SCHED_RR && t.sliceLeft <= 0);
+    const toEnd = this.yielded === t || (t.role.policy === SCHED_RR && t.sliceLeft <= 0);
     if (this.yielded === t) this.yielded = null;
-    this.enqueue(t, Scheduler.isRealtime(t) && !toEnd);
+    this.enqueue(t, Scheduler.isRealtime(t.role) && !toEnd);
   }
 
   /** sched_yield(2) */
   yield(t: Task): void {
-    if (Scheduler.isRealtime(t)) {
-      const line = this.realtime[t.rtPriority];
+    const { role } = t;
+    if (Scheduler.isRealtime(role)) {
+      const line = this.realtime[role.rtPriority];
       if (!line || line.length === 0) return;
       t.sliceLeft = 0;
       this.yielded = t;

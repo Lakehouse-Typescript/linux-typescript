@@ -508,7 +508,7 @@ export class Exec {
     const old = t.space!;
     p.pastUsage.minorFaults += old.minorFaults;
     p.pastUsage.majorFaults += old.majorFaults;
-    kernel.futexes.releaseMemory(t);
+    kernel.futexes.release(t);
     for (const fn of kernel.processes.onExec) fn(t);
     t.space = space;
     kernel.activeSpace = space;
