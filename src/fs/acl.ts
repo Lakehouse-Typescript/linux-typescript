@@ -1,6 +1,6 @@
 /** POSIX access control lists, see acl(5). They are stored as extended attributes. */
 import type { Cred } from '../kernel/cred.ts';
-import { EINVAL, ENODATA, EOPNOTSUPP, Errno, fail } from '../kernel/errno.ts';
+import { EINVAL, EIO, ENODATA, EOPNOTSUPP, Errno, fail } from '../kernel/errno.ts';
 import { StructReader, StructWriter } from '../lib/struct.ts';
 import { SeenOwner } from './owner.ts';
 import type { Inode, Owner } from './vfs.ts';
@@ -56,9 +56,13 @@ export function validateAcl(entries: readonly AclEntry[]): void {
 function load(inode: Inode, name: string): AclEntry[] | null {
   if (!inode.sb.usesAcls) return null;
   try {
-    return parseAcl(inode.getXattr(name));
+    const acl = parseAcl(inode.getXattr(name));
+    validateAcl(acl);
+    return acl;
   } catch (e) {
     if (e instanceof Errno && (e.errno === ENODATA || e.errno === EOPNOTSUPP)) return null;
+    // A disk that is damaged, or a server that makes things up.
+    if (e instanceof Errno && e.errno === EINVAL) fail(EIO);
     throw e;
   }
 }

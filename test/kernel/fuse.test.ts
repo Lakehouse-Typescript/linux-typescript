@@ -6,9 +6,10 @@ import { Puppet } from '../support/puppet.ts';
 
 const [MOUNT, UMOUNT2, OPENAT, CLOSE, READ, WRITE, VMSPLICE, SPLICE, PIPE2] = [40, 39, 56, 57, 63, 64, 75, 76, 59];
 const [ENOENT, ENODEV, ENOSYS] = [2, 19, 38];
+const POSIX_ACL = 1 << 20;
 const [DIRECTORY, FILE] = [0o40755, 0o100644];
 const OPS: Record<number, string> = {
-  1: 'LOOKUP', 2: 'FORGET', 3: 'GETATTR', 4: 'SETATTR', 14: 'OPEN', 15: 'READ', 16: 'WRITE', 18: 'RELEASE', 25: 'FLUSH', 26: 'INIT', 27: 'OPENDIR', 28: 'READDIR', 29: 'RELEASEDIR', 35: 'CREATE', 42: 'BATCH_FORGET',
+  1: 'LOOKUP', 2: 'FORGET', 3: 'GETATTR', 4: 'SETATTR', 14: 'OPEN', 15: 'READ', 16: 'WRITE', 18: 'RELEASE', 22: 'GETXATTR', 25: 'FLUSH', 26: 'INIT', 27: 'OPENDIR', 28: 'READDIR', 29: 'RELEASEDIR', 35: 'CREATE', 42: 'BATCH_FORGET',
 };
 
 /** One 64-bit number after the other, or two 32-bit numbers in the place of one. */
@@ -27,23 +28,29 @@ const word = (bytes: Uint8Array): string => new TextDecoder().decode(bytes).repl
 /** A program that keeps files in its memory and serves them at /m. Node 1 is the directory, the files follow. */
 class Server {
   readonly files: { name: string; mode: number; bytes: Uint8Array }[] = [];
+  /** Take no more requests after an answer to this one, until it goes on. */
+  stopAfter = '';
+  goOn = (): void => {};
+  /** The access list of every file. */
+  private readonly acl: Uint8Array | null;
   private readonly puppet: Puppet;
   private readonly fd: number;
   /** What read(2) says when the filesystem is gone. */
   readonly end: Promise<number>;
-  private constructor(puppet: Puppet, fd: number, files: Record<string, string>) {
+  private constructor(puppet: Puppet, fd: number, files: Record<string, string>, acl: Uint8Array | null) {
+    this.acl = acl;
     this.puppet = puppet;
     this.fd = fd;
     for (const [name, text] of Object.entries(files)) this.files.push({ name, mode: FILE, bytes: new TextEncoder().encode(text) });
     this.end = this.serve();
   }
-  static async start(linux: Linux, files: Record<string, string>): Promise<Server> {
-    await linux.exec('mkdir -p /m');
+  static async start(linux: Linux, files: Record<string, string>, at = '/m', acl: Uint8Array | null = null): Promise<Server> {
+    await linux.exec(['mkdir', '-p', at]);
     const puppet = await Puppet.start(linux);
     const fd = await puppet.call(OPENAT, [-100, '/dev/fuse', 2, 0]);
     assert.ok(fd > 0);
-    assert.equal(await puppet.call(MOUNT, ['test', '/m', 'fuse', 0, `fd=${fd},rootmode=40000,user_id=0,group_id=0`]), 0);
-    return new Server(puppet, fd, files);
+    assert.equal(await puppet.call(MOUNT, ['test', at, 'fuse', 0, `fd=${fd},rootmode=40000,user_id=0,group_id=0,default_permissions,allow_other`]), 0);
+    return new Server(puppet, fd, files, acl);
   }
 
   private async serve(): Promise<number> {
@@ -59,6 +66,7 @@ class Server {
       const body = typeof answer === 'number' ? new Uint8Array(0) : answer;
       const reply = joined(numbers([16 + body.length, typeof answer === 'number' ? -answer : 0], Number(v.getBigUint64(8, true))), body);
       assert.equal(await this.puppet.call(WRITE, [this.fd, reply, reply.length]), reply.length);
+      if (op === this.stopAfter) await new Promise<void>((done) => (this.goOn = done));
     }
   }
   private attributes(node: number): Uint8Array {
@@ -76,7 +84,7 @@ class Server {
     const [at, size] = args.length >= 24 ? [Number(v.getBigUint64(8, true)), v.getUint32(16, true)] : [0, 0];
     switch (op) {
       case 'INIT':
-        return joined(numbers([7, 31], [65536, 0], [0, 32768], [1, 0]), new Uint8Array(32));
+        return joined(numbers([7, 31], [65536, this.acl ? POSIX_ACL : 0], [0, 32768], [1, 0]), new Uint8Array(32));
       case 'LOOKUP': {
         const found = files.findIndex((f) => f.name === word(args));
         return found < 0 ? ENOENT : this.entry(found + 2);
@@ -89,6 +97,8 @@ class Server {
         return joined(numbers(1, 0), this.attributes(node));
       case 'GETATTR':
         return joined(numbers(1, 0), this.attributes(node));
+      case 'GETXATTR':
+        return this.acl ?? ENOSYS;
       case 'OPEN':
       case 'OPENDIR':
         return numbers(0, 0);
@@ -173,6 +183,27 @@ describe('FUSE', { skip: !(await online()) && 'Docker Hub cannot be reached' }, 
     assert.equal(await got(20), 'new text');
     await p.call(CLOSE, [file]);
     await p.end();
+  });
+
+  test('a program that waits for a busy server can be killed', async () => {
+    const slow = await Server.start(linux, { hello: 'Hello world\n' }, '/slow');
+    slow.stopAfter = 'OPEN';
+    const cat = linux.spawn(['cat', '/slow/hello']);
+    await sh('sleep 0.2');
+    cat.kill('SIGKILL');
+    // Closing the file is a request as well, and that one has to be answered.
+    assert.match(await sh('sleep 0.1; grep State /proc/$(pgrep cat)/status'), /disk sleep/);
+    slow.stopAfter = '';
+    slow.goOn();
+    assert.equal((await cat.exit).signal, 'SIGKILL');
+    assert.equal(await sh('cat /slow/hello; umount /slow'), 'Hello world\n');
+  });
+
+  test('access lists without sense are an error', async () => {
+    const odd = await Server.start(linux, { hello: 'Hello world\n' }, '/odd', Uint8Array.of(2, 0, 0, 0, 2, 0, 7, 0, 0, 0, 0, 0));
+    assert.match(await sh('su -s /bin/cat nobody /odd/hello'), /I\/O error/);
+    await sh('umount /odd');
+    assert.equal(await odd.end, -ENODEV);
   });
 
   test('the server hears when it is over', async () => {

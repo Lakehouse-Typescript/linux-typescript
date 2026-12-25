@@ -639,7 +639,7 @@ class PageMapInode extends MemoryInode {
 const STATES: Record<Task['state'], string> = {
   runnable: 'R (running)', sleeping: 'S (sleeping)', blocked: 'D (disk sleep)', stopped: 'T (stopped)', traced: 't (tracing stop)', zombie: 'Z (zombie)', dead: 'Z (zombie)',
 };
-const stateOf = (t: Task): string => (t.exited || t.process.zombie ? STATES.zombie : STATES[t.state]);
+const stateOf = (t: Task): string => (t.process.zombie ? STATES.zombie : STATES[t.state]);
 
 function priorityOf(t: Task): number {
   if (t.policy === SCHED_DEADLINE) return -101;

@@ -132,6 +132,9 @@ export interface MapRequest {
 export const pageDown = (a: number): number => a - (a % PAGE_SIZE);
 export const pageUp = (a: number): number => Math.ceil(a / PAGE_SIZE) * PAGE_SIZE;
 
+/** No call takes that much at once. */
+const LARGEST_COPY = 2 ** 31;
+
 /** The memory of a program: its mappings, its page table, and the kernel's access to it. */
 export class AddressSpace implements UserMemory {
   readonly machine: Machine;
@@ -1490,6 +1493,7 @@ export class AddressSpace implements UserMemory {
     return done;
   }
   read(addr: number, length: number): Uint8Array {
+    if (length < 0 || length > LARGEST_COPY) fail(EFAULT);
     const out = new Uint8Array(length);
     if (this.readSome(addr, out) !== length) fail(EFAULT);
     return out;

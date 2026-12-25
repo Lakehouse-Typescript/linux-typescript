@@ -349,7 +349,7 @@ function send(t: Task, fd: number, at: number, length: number, priority: number,
   const file = queueArg(t, fd);
   if (!file.writable) fail(EBADF);
   const q = file.inode;
-  if (length > q.limits.messageSize) fail(EMSGSIZE);
+  if (length < 0 || length > q.limits.messageSize) fail(EMSGSIZE);
   const message = { priority, data: t.mem.read(at, length) };
   if (!q.full) {
     q.put(t, message);
@@ -364,7 +364,7 @@ function receive(t: Task, fd: number, at: number, length: number, priorityAt: nu
   const file = queueArg(t, fd);
   if (!file.readable) fail(EBADF);
   const q = file.inode;
-  if (length < q.limits.messageSize) fail(EMSGSIZE);
+  if (length >= 0 && length < q.limits.messageSize) fail(EMSGSIZE);
   const deliver = (m: Message): number => {
     if (priorityAt !== 0) t.mem.writeU32(priorityAt, m.priority);
     t.mem.write(at, m.data);

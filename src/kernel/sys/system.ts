@@ -194,12 +194,12 @@ function hwprobe(t: Task, pairs: number, count: number, size: number, cpus: numb
   let all = true;
   if (which || size !== 0 || cpus !== 0) {
     if (size === 0 || cpus === 0) fail(EINVAL);
-    const mask = t.mem.read(cpus, Math.min(size, 128));
+    const mask = t.mem.read(cpus, size < 0 ? 128 : Math.min(size, 128));
     const empty = mask.every((b) => b === 0);
     if (!which && !(mask[0]! & 1)) fail(EINVAL);
     if (which && !empty && !(mask[0]! & 1)) all = false;
   }
-  for (let i = 0; i < count; i++) {
+  for (let i = 0; i < (count < 0 ? Infinity : count); i++) {
     const at = pairs + i * 16;
     const key = BigInt.asIntN(64, t.mem.readBig(at));
     const known = probes.get(key);

@@ -97,7 +97,7 @@ export class Request<T = unknown> implements Question {
       // The program works on it: it has to be told, and has the last word.
       const why = yield* t.sleep(this.answered, patient || (this.interrupted && given) ? { uninterruptible: true } : { killable: this.interrupted });
       if (why !== 'signal') continue;
-      if (t.dying && !this.background && (this.state as string) === 'queued') return this.connection.withdraw(this);
+      if (t.dying && (this.state as string) === 'queued') return this.connection.withdraw(this);
       if (!this.interrupted) this.connection.interrupt(this);
     }
   }
@@ -308,6 +308,11 @@ export class Connection {
   }
   /** Nobody read it yet, and nobody wants to know any more. */
   withdraw(r: Request): void {
+    const waits = this.later.indexOf(r);
+    if (waits >= 0) {
+      this.later.splice(waits, 1);
+      this.inBackground++;
+    }
     this.queue = this.queue.filter((q) => q !== r);
     this.interrupts = this.interrupts.filter((q) => q !== r);
     r.complete(EINTR);
