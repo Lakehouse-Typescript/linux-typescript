@@ -4,6 +4,7 @@ import type { BlockDevice } from '../fs/block.ts';
 import type { PageCache } from '../fs/pagecache.ts';
 import type { OpenFile } from '../fs/vfs.ts';
 import { Errno } from '../kernel/errno.ts';
+import { Changes } from '../kernel/wait.ts';
 
 /** As many as swapon(2) names, and as fit into an entry. */
 export const MAX_AREAS = 32;
@@ -142,6 +143,8 @@ export interface SwapAccounts {
 }
 
 export class SwapSpace {
+  /** Areas come and go. */
+  readonly changes = new Changes();
   /** Areas by number, with gaps. */
   readonly areas: (SwapArea | undefined)[] = [];
   /** The same by priority, the best first. */
@@ -176,6 +179,7 @@ export class SwapSpace {
     const area = new SwapArea(number, source, source.priority ?? lowest - 1);
     this.areas[number] = area;
     this.sort();
+    this.changes.happened();
     return area;
   }
   /** Nobody has pages there any more. */
@@ -183,6 +187,7 @@ export class SwapSpace {
     this.areas[area.number] = undefined;
     for (const a of this.order) if (area.usual && a.usual && a.priority < area.priority) a.priority++;
     this.sort();
+    this.changes.happened();
   }
   private sort(): void {
     this.order = this.areas.filter((a) => a !== undefined).sort((a, b) => b.priority - a.priority);

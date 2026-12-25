@@ -474,6 +474,9 @@ export class UserfaultDevice extends OpenFile {
   constructor(inode: Inode, path: Path, flags: number) {
     super(inode, path, flags);
   }
+  override get pollable(): boolean {
+    return false;
+  }
   override ioctl(task: TaskContext, request: number, arg: number): number {
     return request === IOC_NEW ? open(task as Task, arg) : fail(EINVAL);
   }

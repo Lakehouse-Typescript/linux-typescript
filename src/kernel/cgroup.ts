@@ -16,7 +16,7 @@ import { EAGAIN, EBADF, EBUSY, EINVAL, ENODEV, ENOENT, EOPNOTSUPP, fail } from '
 import type { Kernel } from './kernel.ts';
 import type { Process, Task } from './task.ts';
 import type { Timer } from './services.ts';
-import { POLLERR, POLLPRI, WaitQueue } from './wait.ts';
+import { Changes, WaitQueue } from './wait.ts';
 import type { Blocking } from './wait.ts';
 
 export const CONTROLLERS = ['cpuset', 'cpu', 'io', 'memory', 'pids'] as const;
@@ -30,25 +30,23 @@ const NICE_0 = 1024;
 const IDLE_WEIGHT = 3;
 
 /** Counters that poll(2) and inotify(7) can watch. */
-export class EventCounts {
+export class EventCounts extends Changes {
   readonly counts: Record<string, number>;
-  readonly queue = new WaitQueue();
-  version = 0;
   /** Set by the file that shows them. */
   onChange: (() => void) | null = null;
   constructor(names: readonly string[]) {
+    super();
     this.counts = Object.fromEntries(names.map((n) => [n, 0]));
   }
   add(name: string): void {
     this.counts[name]!++;
-    this.changed();
+    this.happened();
   }
-  changed(): void {
-    this.version++;
-    this.queue.wakeAll(POLLPRI | POLLERR);
+  override happened(): void {
+    super.happened();
     this.onChange?.();
   }
-  toString(): string {
+  override toString(): string {
     return Object.entries(this.counts).map(([k, v]) => `${k} ${v}\n`).join('');
   }
 }
@@ -127,6 +125,8 @@ export class Cgroup {
   readonly passes = new Set<Controller>();
   threaded = false;
   removed = false;
+  /** Woken when it is removed, for those who watch its files. */
+  readonly removal = new WaitQueue();
   /** BPF programs that decide for the threads here. */
   programs: Attachments | null = null;
   /** Open sockets that were made here or below. They keep the programs of a removed group. */
@@ -242,6 +242,7 @@ export class Cgroup {
     const c = this.children.get(name) ?? fail(ENOENT);
     if (c.children.size > 0 || c.population > 0) fail(EBUSY);
     c.removed = true;
+    c.removal.wakeAll();
     this.children.delete(name);
     c.refill?.cancel();
     // What it still pays for is the parent's business now, whose numbers include it anyway.
@@ -351,13 +352,13 @@ export class Cgroup {
     t.cgroup = this;
     for (let g: Cgroup | null = this; g; g = g.parent) {
       g.populationPeak = Math.max(g.populationPeak, ++g.population);
-      if (g.population === 1) g.state.changed();
+      if (g.population === 1) g.state.happened();
     }
     if (t === this.tree.kernel.scheduler.current) this.tree.kernel.phys.payer = this.payer;
   }
   remove(t: Task): void {
     if (!this.tasks.delete(t)) return;
-    for (let g: Cgroup | null = this; g; g = g.parent) if (--g.population === 0) g.state.changed();
+    for (let g: Cgroup | null = this; g; g = g.parent) if (--g.population === 0) g.state.happened();
   }
   /** May a thread, or a whole process, move here? */
   checkEntry(): void {
@@ -425,7 +426,7 @@ export class Cgroup {
         g.frozenBefore += now - g.frozenAt;
         g.release();
       } else g.frozenAt = now;
-      g.state.changed();
+      g.state.happened();
     }
     // The threads stop when they would go on next, and nothing runs in between.
     this.tree.kernel.scheduler.preempt = true;

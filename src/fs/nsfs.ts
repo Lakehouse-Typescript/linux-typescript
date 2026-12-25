@@ -18,7 +18,7 @@ import { HiddenFs, HiddenInode } from './anon.ts';
 import { DentryNode } from './dentry.ts';
 import { MountNode, PathRef } from './mount.ts';
 import type { MountNamespace } from './mount.ts';
-import { O_CLOEXEC, O_RDONLY, OpenFile, S_IFDIR, S_IFREG } from './vfs.ts';
+import { O_ACCMODE, O_CLOEXEC, O_RDONLY, OpenFile, S_IFDIR, S_IFREG } from './vfs.ts';
 import type { Inode, Path } from './vfs.ts';
 
 export type AnyNamespace =
@@ -51,6 +51,7 @@ export class NsInode extends HiddenInode {
     if (target.kind === 'mnt' || target.kind === 'net' || target.kind === 'ipc') target.ns.hold();
   }
   override open(_task: TaskContext, path: Path, flags: number): OpenFile {
+    if ((flags & O_ACCMODE) !== O_RDONLY) fail(EPERM);
     return new NsFile(this, path, flags);
   }
 }
@@ -59,6 +60,9 @@ export class NsInode extends HiddenInode {
 export class NsFile extends OpenFile {
   get target(): AnyNamespace {
     return (this.inode as NsInode).target;
+  }
+  override get pollable(): boolean {
+    return false;
   }
   override get label(): string {
     return nsTitle(this.target);

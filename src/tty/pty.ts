@@ -1,6 +1,7 @@
 /** Pseudoterminals, see pty(7) and the devpts documentation. */
 import type { TaskContext } from '../kernel/context.ts';
 import { EAGAIN, EINVAL, EIO, ENOSPC, fail, RESTART_IF_ALLOWED } from '../kernel/errno.ts';
+import { KernelBuf } from '../kernel/iobuf.ts';
 import type { IoBuf } from '../kernel/iobuf.ts';
 import type { Kernel } from '../kernel/kernel.ts';
 import type { Task } from '../kernel/task.ts';
@@ -9,9 +10,9 @@ import type { Blocking, Maybe } from '../kernel/wait.ts';
 import { MemFs, MemInode } from '../fs/tmpfs.ts';
 import type { FileSystemType, Inode, MountRequest, Path } from '../fs/vfs.ts';
 import { makeDev, O_CLOEXEC, O_NOCTTY, O_NONBLOCK, OpenFile, S_IFCHR } from '../fs/vfs.ts';
-import { Terminal, TerminalFile, terminalIoctl } from './terminal.ts';
+import { ByteQueue, TCFLSH, Terminal, TerminalFile, terminalIoctl } from './terminal.ts';
 import type { TerminalPort } from './terminal.ts';
-import { EXTPROC } from './termios.ts';
+import { HUPCL, Termios } from './termios.ts';
 
 const PTS_MAJOR = 136;
 const TIOCPKT = 0x5420;
@@ -24,6 +25,10 @@ const TIOCSIG = 0x40045436;
 const FIONREAD = 0x541b;
 /** What a program may write before someone reads the other side. */
 const CAPACITY = 65536;
+/** What can be typed ahead, besides the 4095 bytes that the terminal itself keeps. */
+const TYPED_CAPACITY = 16384;
+/** Output this close to the reader is not flushed any more. */
+const OUT_OF_REACH = 4095;
 
 /** The wire between both sides. */
 export class Pty implements TerminalPort {
@@ -33,6 +38,9 @@ export class Pty implements TerminalPort {
   readonly inode: MemInode;
   private chunks: Uint8Array[] = [];
   private held = 0;
+  /** Typed at the controlling side, for when the terminal has room. */
+  private readonly typed = new ByteQueue();
+  private passing = false;
   readonly roomQueue = new WaitQueue();
   readonly dataQueue = new WaitQueue();
   locked = true;
@@ -47,10 +55,54 @@ export class Pty implements TerminalPort {
     this.index = index;
     this.inode = inode;
     this.terminal = new Terminal(kernel, this, inode.rdev, `pts/${index}`);
-    this.terminal.termios.lflag &= ~EXTPROC;
-    this.terminal.inputTaken = () => this.dataQueue.wakeAll(POLLOUT | POLLWRNORM);
+    this.terminal.termios = this.fresh();
+    this.terminal.inputTaken = () => {
+      this.pass();
+      this.dataQueue.wakeAll(POLLOUT | POLLWRNORM);
+    };
   }
 
+  get typeRoom(): number {
+    return TYPED_CAPACITY - this.typed.length;
+  }
+  type(b: Uint8Array): void {
+    this.typed.push(b);
+    this.pass();
+  }
+  private pass(): void {
+    const { terminal, typed } = this;
+    if (this.passing) return;
+    this.passing = true;
+    while (typed.length > 0) {
+      const part = typed.peek(Math.min(terminal.inputRoom, 512)).slice();
+      if (part.length === 0) break;
+      typed.drop(part.length);
+      terminal.input(part);
+    }
+    this.passing = false;
+  }
+  flush(input: boolean, output: boolean): void {
+    if (input) this.typed.clear();
+    if (!output || this.held <= OUT_OF_REACH) return;
+    const kept = new KernelBuf(new Uint8Array(OUT_OF_REACH));
+    this.pull(kept);
+    this.chunks = [kept.bytes];
+    this.held = OUT_OF_REACH;
+  }
+  /** The same, asked by the controlling side. */
+  flushFar(input: boolean, output: boolean): void {
+    if (output) this.typed.clear();
+    if (!input) return;
+    this.chunks = [];
+    this.held = 0;
+    this.roomQueue.wakeAll(POLLOUT | POLLWRNORM);
+  }
+
+  fresh(): Termios {
+    const t = new Termios();
+    t.cflag &= ~HUPCL;
+    return t;
+  }
   room(): number {
     return CAPACITY - this.held;
   }
@@ -82,7 +134,10 @@ export class Pty implements TerminalPort {
       if (n === 0) break;
     }
     this.held -= done;
-    if (done > 0) this.roomQueue.wakeAll(POLLOUT | POLLWRNORM);
+    if (done > 0) {
+      this.terminal.sendEcho();
+      this.roomQueue.wakeAll(POLLOUT | POLLWRNORM);
+    }
     return done;
   }
 }
@@ -141,14 +196,13 @@ export class PtyMaster extends OpenFile {
   }
   /** Pass on what the terminal takes. True when that was anything. */
   private type(buf: IoBuf): boolean {
-    const { terminal } = this.pty;
     let any = false;
     while (buf.left > 0) {
-      const room = Math.min(terminal.inputRoom, buf.left, 512);
+      const room = Math.min(this.pty.typeRoom, buf.left, 4096);
       if (room <= 0) break;
       const part = new Uint8Array(room);
       const got = buf.take(part);
-      terminal.input(part.subarray(0, got));
+      this.pty.type(part.subarray(0, got));
       any = true;
       if (got < room) break;
     }
@@ -167,7 +221,7 @@ export class PtyMaster extends OpenFile {
     let mask = 0;
     if (pty.waiting > 0) mask |= POLLIN | POLLRDNORM;
     if (pty.packet && pty.notices !== 0) mask |= POLLIN | POLLRDNORM | POLLPRI;
-    if (pty.terminal.inputRoom > 0) mask |= POLLOUT | POLLWRNORM;
+    if (pty.typeRoom > 0) mask |= POLLOUT | POLLWRNORM;
     if (this.hungUp) mask |= POLLHUP;
     return mask;
   }
@@ -198,6 +252,10 @@ export class PtyMaster extends OpenFile {
       case TIOCSIG:
         if (arg < 1 || arg > 31) fail(EINVAL);
         pty.terminal.signalForeground(arg);
+        return 0;
+      case TCFLSH:
+        if (arg < 0 || arg > 2) fail(EINVAL);
+        pty.flushFar(arg !== 1, arg !== 0);
         return 0;
       case FIONREAD:
         t.mem.writeU32(arg, pty.waiting);

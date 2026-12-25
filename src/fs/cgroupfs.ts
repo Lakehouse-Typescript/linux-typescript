@@ -9,13 +9,15 @@ import type { Kinds } from '../kernel/cgroup-reclaim.ts';
 import type { Kernel } from '../kernel/kernel.ts';
 import { niceWeight } from '../kernel/scheduler.ts';
 import type { Task } from '../kernel/task.ts';
-import type { Maybe } from '../kernel/wait.ts';
+import { POLLERR, POLLPRI } from '../kernel/wait.ts';
+import type { Maybe, WaitQueue } from '../kernel/wait.ts';
 import type { ByteString } from '../lib/bytes.ts';
 import { IN_MODIFY } from './inotify.ts';
+import { awaitPressure, PRESSURE, pressureReady } from './pressure.ts';
 import { devMajor, devMinor, dirType, makeDev, S_IFDIR, S_IFREG } from './vfs.ts';
 import type { DirEmit, FileSystemType, Inode, MountRequest, OpenFile, Owner, Path, SuperBlock } from './vfs.ts';
 import { MAY_WRITE, permittedFor } from './walk.ts';
-import { POSITIONS, TextFile, VirtualFs, VirtualInode } from './virtual.ts';
+import { ALWAYS_READY, POSITIONS, TextFile, VirtualFs, VirtualInode } from './virtual.ts';
 import type { TextSpec } from './virtual.ts';
 
 const PAGE = 4096;
@@ -23,7 +25,6 @@ const PAGE = 4096;
 export const DELEGATED = ['cgroup.procs', 'cgroup.threads', 'cgroup.subtree_control', 'memory.oom.group', 'memory.reclaim'];
 const OPTIONS = ['nsdelegate', 'favordynmods', 'memory_localevents', 'memory_recursiveprot', 'memory_hugetlb_accounting', 'pids_localevents'];
 const XATTR_LIMIT = 128 * 1024;
-const PRESSURE = 'some avg10=0.00 avg60=0.00 avg300=0.00 total=0\nfull avg10=0.00 avg60=0.00 avg300=0.00 total=0\n';
 
 interface Spec {
   mode?: number;
@@ -32,6 +33,7 @@ interface Spec {
   read?(g: Cgroup, t: Task, file: CgroupFile): string;
   write?(g: Cgroup, text: string, t: Task, file: CgroupFile): Maybe<void>;
   watch?(g: Cgroup): EventCounts;
+  ready?(file: TextFile): number;
 }
 
 // ---- values
@@ -110,14 +112,7 @@ const events = (which: 'memoryEvents' | 'pidEvents', local: boolean): Spec => ({
   read: (g) => String(local ? g[which].local : g[which].all),
   watch: (g) => (local ? g[which].local : g[which].all),
 });
-const pressure: Spec = {
-  read: () => PRESSURE,
-  // "some 150000 1000000": wake me when that much time was lost. There is nothing to lose here.
-  write: (_g, text) => {
-    const m = /^(some|full)\s+(\d+)\s+(\d+)\s*\0?$/.exec(text.trim()) ?? fail(EINVAL);
-    if (Number(m[3]) < 500000 || Number(m[3]) > 10e6 || Number(m[2]) === 0 || Number(m[2]) > Number(m[3])) fail(EINVAL);
-  },
-};
+const pressure: Spec = { read: () => PRESSURE, write: (_g, text, t, file) => awaitPressure(t, text, file), ready: pressureReady };
 
 function memoryStat(g: Cgroup): string {
   const { kernel } = g.tree;
@@ -388,12 +383,13 @@ class CgroupFile extends TextFile {
     const { read, write } = spec;
     const text: TextSpec = {
       positions: POSITIONS,
-      ...(read ? { read: (t: Task) => (group.removed ? fail(ENODEV) : read(group, t, this)) } : {}),
+      ...(read ? { read: (t: Task) => read(group, t, this) } : {}),
       ...(write ? { write: (t: Task, s: ByteString) => {
         if (group.removed) fail(ENODEV);
         if (inode.sb.nsDelegate && group === t.ns.cgroup.root && group.parent && !DELEGATED.includes(inode.name)) fail(EPERM);
         return write(group, s, t, this);
       } } : {}),
+      ...(spec.ready ? { ready: spec.ready } : {}),
       ...(spec.watch ? { watch: { queue: spec.watch(group).queue, version: () => spec.watch!(group).version } } : {}),
     };
     super(inode, path, flags, text);
@@ -404,6 +400,15 @@ class CgroupFile extends TextFile {
   protected override release(): void {
     for (const readers of Object.values(this.group.peakReaders)) readers.delete(this);
     super.release();
+  }
+  override read(task: TaskContext, buf: IoBuf, at: number): number {
+    return this.group.removed ? fail(ENODEV) : super.read(task, buf, at);
+  }
+  override poll(): number {
+    return this.group.removed ? ALWAYS_READY | POLLERR | POLLPRI : super.poll();
+  }
+  override pollQueues(): readonly WaitQueue[] {
+    return [...super.pollQueues(), this.group.removal];
   }
   override write(task: TaskContext, buf: IoBuf, at: number): Maybe<number> {
     return buf.left === 0 ? 0 : super.write(task, buf, at);
@@ -506,6 +511,7 @@ export class CgroupDir extends VirtualInode {
 }
 
 export class CgroupFs extends VirtualFs {
+  override readonly polling = 'unread';
   private readonly dirs = new WeakMap<Cgroup, CgroupDir>();
   private lastFile = 2 ** 32;
   constructor(type: FileSystemType, kernel: Kernel) {

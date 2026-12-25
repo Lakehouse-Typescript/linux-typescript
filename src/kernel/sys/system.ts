@@ -33,6 +33,7 @@ function setName(t: Task, addr: number, length: number, which: 'hostname' | 'dom
   if (!t.capable(CAP_SYS_ADMIN, uts.userns)) fail(EPERM);
   if (length < 0 || length > 64) fail(EINVAL);
   uts[which] = fromBytes(t.mem.read(addr, length)).replace(/\0.*$/s, '');
+  t.kernel.renamed[which].happened();
   return 0;
 }
 

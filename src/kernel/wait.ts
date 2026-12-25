@@ -86,6 +86,16 @@ export class WaitQueue {
   }
 }
 
+/** Something that changes now and then. poll(2) tells who watches the file that shows it. */
+export class Changes {
+  readonly queue = new WaitQueue();
+  version = 0;
+  happened(): void {
+    this.version++;
+    this.queue.wakeAll(POLLERR | POLLPRI);
+  }
+}
+
 export interface SleepOptions {
   /** Give up at this point of the monotonic clock (nanoseconds). */
   deadline?: number;

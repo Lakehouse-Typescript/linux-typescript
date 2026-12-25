@@ -1,5 +1,7 @@
 /** /sys: devices, network interfaces and switches, see sysfs(5). Each network namespace sees its own interfaces. */
 import { CAP_NET_ADMIN } from '../kernel/cred.ts';
+import { devicePath, deviceVariables, repeatUevent } from '../net/netlink/uevent.ts';
+import type { UeventSubject } from '../net/netlink/uevent.ts';
 import { NetStack } from '../net/stack.ts';
 import { EINVAL, EPERM, fail } from '../kernel/errno.ts';
 import type { Kernel } from '../kernel/kernel.ts';
@@ -16,10 +18,10 @@ import type { Place } from './walk.ts';
 import type { MemInode } from './tmpfs.ts';
 import { devMajor, devMinor, dirType, S_IFCHR, S_IFDIR, S_IFMT } from './vfs.ts';
 import type { DirEmit, FileSystemType, Inode, MountRequest, SuperBlock } from './vfs.ts';
-import { LinkInode, parseNumber, POSITIONS, TextInode, VirtualDir, VirtualFs } from './virtual.ts';
+import { LinkInode, parseNumber, POSITIONS, readOnly, TextInode, VirtualDir, VirtualFs, writeOnly } from './virtual.ts';
 
 type Value = string | number;
-type Attribute = Value | (() => Value) | [() => Value, (t: Task, text: string) => void];
+type Attribute = Value | (() => Value) | [(() => Value) | null, (t: Task, text: string) => void];
 
 /** Files with one value each. */
 function attributes(dir: VirtualDir, list: Record<string, Attribute>): VirtualDir {
@@ -28,13 +30,13 @@ function attributes(dir: VirtualDir, list: Record<string, Attribute>): VirtualDi
     const set = Array.isArray(a) ? a[1] : undefined;
     const spec = {
       positions: POSITIONS,
-      read: () => {
+      ...(get ? { read: () => {
         const v = String(get());
         return v === '' || v.endsWith('\n') ? v : `${v}\n`;
-      },
-      ...(set ? { write: (t: Task, text: string) => set(t, text.replace(/\n$/, '')) } : {}),
+      } } : { open: writeOnly }),
+      ...(set ? { write: (t: Task, text: string) => set(t, text.replace(/\n$/, '')) } : { open: readOnly }),
     };
-    dir.add(name, new TextInode(dir.sb, set ? 0o644 : 0o444, spec)).size = 4096;
+    dir.add(name, new TextInode(dir.sb, (get ? 0o444 : 0) | (set ? 0o200 : 0), spec)).size = 4096;
   }
   return dir;
 }
@@ -81,6 +83,7 @@ const hex = (b: Uint8Array): string => [...b].map((x) => x.toString(16).padStart
 const devText = (rdev: number): string => `${devMajor(rdev)}:${devMinor(rdev)}`;
 
 export class SysFs extends VirtualFs {
+  override readonly polling = 'unread';
   readonly net: NetNamespace;
   private readonly chars = new Map<MemInode, CharNode>();
 
@@ -103,6 +106,12 @@ export class SysFs extends VirtualFs {
   private sub(dir: VirtualDir, ...path: string[]): VirtualDir {
     for (const name of path) dir = (dir.lookup(name) as VirtualDir | null) ?? dir.add(name, new VirtualDir(this, 0o755));
     return dir;
+  }
+
+  /** Tells what events about something say, and sends them again. */
+  private uevent(subject: UeventSubject, readable = true): Attribute {
+    const text = (): string => Object.entries(subject.more ?? {}).map(([k, v]) => `${k}=${v}\n`).join('');
+    return [readable ? text : null, (_t, asked) => repeatUevent(NetStack.of(this.kernel), subject, asked)];
   }
 
   // ---- devices
@@ -138,8 +147,13 @@ export class SysFs extends VirtualFs {
   private charDir(c: CharNode): VirtualDir {
     const dir = attributes(new VirtualDir(this, 0o755), {
       dev: devText(c.rdev),
-      uevent: [() => `MAJOR=${devMajor(c.rdev)}\nMINOR=${devMinor(c.rdev)}\nDEVNAME=${c.path}\n${c.mode === 0o600 ? '' : `DEVMODE=0${c.mode.toString(8)}\n`}`, () => {}],
+      uevent: this.uevent({
+        path: `/devices/virtual/${c.subsystem}/${c.name}`, subsystem: c.subsystem,
+        more: { MAJOR: devMajor(c.rdev), MINOR: devMinor(c.rdev), DEVNAME: c.path, ...(c.mode !== 0o600 && { DEVMODE: `0${c.mode.toString(8)}` }) },
+      }),
     });
+    // Where messages of the kernel go, which is also where to put a login.
+    if (c.name === 'console') attributes(dir, { active: 'ttyS0' });
     dir.add('subsystem', this.link(`../../../../class/${c.subsystem}`));
     return dir;
   }
@@ -164,7 +178,7 @@ export class SysFs extends VirtualFs {
     const dir = attributes(new ListDir(this, inside, (_n, x) => (x instanceof LoopDisk ? this.loopDir(x) : this.diskDir(x))), {
       alignment_offset: 0, dev: devText(dev), discard_alignment: 0, inflight: '       0        0', ro: () => Number(d.readOnly), size: () => Math.floor(d.size / 512),
       stat: () => use.blockStat.map((n) => String(n).padStart(8)).join(' '),
-      uevent: [() => Object.entries(d.description).map(([k, v]) => `${k}=${v}\n`).join(''), () => {}],
+      uevent: this.uevent({ path: `/devices/virtual/block/${d.sysPath}`, subsystem: 'block', get more() { return d.description; } }),
     });
     this.sub(dir, 'holders');
     if (place) {
@@ -209,7 +223,7 @@ export class SysFs extends VirtualFs {
       mtu: set(() => d.mtu, 0x7fffffff, (n) => d.setMtu(n)), name_assign_type: 2, netdev_group: set(() => d.group, 0xffffffff, (n) => (d.group = n)),
       operstate: () => (d.kind === '' && d.name === 'lo' ? 'unknown' : OPER_STATES[d.operState]!), proto_down: 0, speed: () => (d.kind === 'veth' ? 10000 : fail(EINVAL)),
       testing: 0, threaded: 0, tx_queue_len: set(() => d.queueLength, 0x7fffffff, (n) => (d.queueLength = n)), type: () => d.type,
-      uevent: [() => `INTERFACE=${d.name}\nIFINDEX=${d.index}\n`, () => {}],
+      uevent: this.uevent({ get path() { return devicePath(d.name); }, subsystem: 'net', get more() { return deviceVariables(d); }, only: d.ns }),
     });
     const s = d.stats;
     const zero = [
@@ -249,6 +263,7 @@ export class SysFs extends VirtualFs {
 
     const system = this.sub(root, 'devices', 'system');
     const cpus = attributes(this.sub(system, 'cpu'), { isolated: '\n', kernel_max: 0, offline: '\n', online: 0, possible: 0, present: 0, uevent: [() => '', () => {}] });
+    attributes(this.sub(cpus, 'cpu0'), { uevent: this.uevent({ path: '/devices/system/cpu/cpu0', subsystem: 'cpu' }) });
     attributes(this.sub(cpus, 'cpu0', 'topology'), {
       cluster_cpus: 1, cluster_cpus_list: 0, cluster_id: -1, core_cpus: 1, core_cpus_list: 0, core_id: 0, core_siblings: 1, core_siblings_list: 0,
       package_cpus: 1, package_cpus_list: 0, physical_package_id: 0, thread_siblings: 1, thread_siblings_list: 0,
@@ -261,7 +276,9 @@ export class SysFs extends VirtualFs {
       cpulist: 0, cpumap: 1, distance: 10,
       meminfo: () => `Node 0 MemTotal:       ${kib(phys.total)}\nNode 0 MemFree:        ${kib(phys.free)}\nNode 0 MemUsed:        ${kib(phys.total - phys.free)}\n`,
     });
-    attributes(this.sub(system, 'clocksource', 'clocksource0'), { available_clocksource: 'riscv_clocksource', current_clocksource: [() => 'riscv_clocksource', () => {}] });
+    attributes(this.sub(system, 'clocksource', 'clocksource0'), { available_clocksource: 'riscv_clocksource', current_clocksource: [() => 'riscv_clocksource', () => {}], uevent: this.uevent({ path: '/devices/system/clocksource/clocksource0', subsystem: 'clocksource' }) });
+    for (const bus of ['cpu', 'clocksource']) attributes(this.sub(root, 'bus', bus), { uevent: this.uevent({ path: `/bus/${bus}`, subsystem: 'bus' }, false) });
+    this.sub(root, 'bus', 'clocksource', 'devices').add('clocksource0', this.link('../../../devices/system/clocksource/clocksource0'));
     this.sub(root, 'bus', 'cpu', 'devices').add('cpu0', this.link('../../../devices/system/cpu/cpu0'));
   }
 
@@ -281,7 +298,7 @@ export class SysFs extends VirtualFs {
     attributes(this.sub(root, 'kernel', 'cgroup'), { delegate: DELEGATED.join('\n'), features: 'nsdelegate\nfavordynmods\nmemory_localevents\nmemory_recursiveprot\n' });
     attributes(this.sub(root, 'kernel', 'mm', 'transparent_hugepage'), { enabled: 'always madvise [never]', defrag: 'always defer defer+madvise madvise [never]', shmem_enabled: 'always within_size advise [never] deny force', hpage_pmd_size: 2097152 });
     attributes(this.sub(root, 'kernel', 'mm', 'swap'), { vma_ra_enabled: 'true' });
-    for (const name of ['debug', 'security', 'tracing', 'config']) this.sub(root, 'kernel', name);
+    this.sub(root, 'kernel', 'security');
   }
 }
 

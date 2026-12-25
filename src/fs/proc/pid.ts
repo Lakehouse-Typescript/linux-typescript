@@ -31,7 +31,7 @@ import { readPages, RegularFile } from '../regular.ts';
 import { MemFs } from '../tmpfs.ts';
 import { devMajor, devMinor, dirType, O_CLOEXEC, OpenFile, SEEK_CUR, SEEK_SET } from '../vfs.ts';
 import type { DirEmit, Inode, Path } from '../vfs.ts';
-import { beforeZero, POSITIONS, LinkInode, parseNumber, TextInode, VirtualDir, VirtualInode } from '../virtual.ts';
+import { beforeZero, POSITIONS, LinkInode, parseNumber, readyToRead, TextInode, VirtualDir, VirtualInode } from '../virtual.ts';
 import type { TextSpec } from '../virtual.ts';
 import { pathString } from '../walk.ts';
 import type { Place } from '../walk.ts';
@@ -96,7 +96,7 @@ export class Subject {
 class PidText extends TextInode {
   private readonly who: Subject;
   constructor(who: Subject, mode: number, spec: TextSpec) {
-    super(who.fs, mode, { spliceable: false, ...spec });
+    super(who.fs, mode, { spliceable: false, pollable: false, ...spec });
     this.who = who;
     who.own(this);
   }
@@ -532,6 +532,9 @@ class MemoryFile extends OpenFile {
   override get spliceable(): boolean {
     return false;
   }
+  override get pollable(): boolean {
+    return false;
+  }
   override get seekable(): boolean {
     return true;
   }
@@ -815,7 +818,9 @@ const mountTable = (mode: number, make: (root: Place) => string): Maker =>
   text(mode, (who) => ({
     read: () => (who.task.space ? make(who.task.fs.root) : fail(EINVAL)),
     watch: { queue: who.task.ns.mount.queue, version: () => who.find()?.ns.mount.version ?? 0 },
+    ready: readyToRead,
     spliceable: true,
+    pollable: true,
   }));
 
 /** More of a write is not looked at. */
@@ -944,7 +949,7 @@ const PER_PROCESS: Record<string, Maker> = {
   autogroup: text(0o644, () => ({ read: () => '/autogroup-1 nice 0\n', write: (_t, v) => void parseNumber(v, { min: -20, max: 19 }) })),
   coredump_filter: ended(note(0o644, 'coredump_filter', '00000033\n', (v) => `${hex(parseNumber(v, { max: 0xffffffff, bare: true }) & 0x1ff)}\n`)),
   map_files: (who) => new MapFilesDir(who, 0o500),
-  mountstats: mountTable(0o400, mountStats),
+  mountstats: text(0o400, (who) => ({ read: () => (who.task.space ? mountStats(who.task.fs.root) : fail(EINVAL)), spliceable: true })),
   task: (who) => new TaskDir(who),
   timens_offsets: text(0o644, (who) => ({
     read: () => {

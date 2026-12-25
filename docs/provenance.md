@@ -47,7 +47,7 @@ This table names the document behind each part.
 | Waiting for files | poll(2), select(2), epoll(7), eventfd(2) |
 | Tracing and filters | ptrace(2), seccomp(2), the kernel document on seccomp filters |
 | Namespaces | namespaces(7), pid_namespaces(7), user_namespaces(7), uts_namespaces(7), time_namespaces(7), setns(2), unshare(2), ioctl_ns(2) |
-| Terminals | termios(3), ioctl_tty(2), pty(7), credentials(7), POSIX.1-2017 chapter 11 |
+| Terminals | termios(3), ioctl_tty(2), vhangup(2), pty(7), credentials(7), POSIX.1-2017 chapter 11; hangups, flushing and stopped output tried on a real 6.18 system |
 | Device files, loop devices | null(4), random(4), loop(4), tty(4), kmsg in the kernel's ABI documents |
 | Limits, machine information | getrlimit(2), sysinfo(2), syslog(2), reboot(2), uname(2), the kernel document on riscv hwprobe |
 | Archives | POSIX.1-2017 pax interchange format, the GNU tar manual |
@@ -63,6 +63,7 @@ This table names the document behind each part.
 | Control groups | cgroups(7), cgroup_namespaces(7), the kernel document "Control Group v2", files of a real 6.18 system |
 | Which cached pages go under memory.min and memory.low | the kernel document "Control Group v2": a parent's protection is shared by what the children use of theirs, and the overage decides how much each gives |
 | The sys filesystem | sysfs(5), the kernel's ABI documents, files of a real 6.18 system |
+| Watching files of proc, sys and control groups; pressure triggers | poll(2), epoll_ctl(2), proc(5), the kernel documents "Control Group v2" and `Documentation/accounting/psi.rst`; which files can be watched and what they answer tried on a real 6.18 system |
 | /proc/config.gz | proc(5), RFC 1951 and RFC 1952 for the compression |
 | Process descriptors: PIDFD_GET_INFO | pidfd_open(2), ioctl_pidfd(2), programs run on a real 6.18 system |
 | Landlock | landlock(7), landlock_create_ruleset(2), landlock_add_rule(2), landlock_restrict_self(2), `Documentation/userspace-api/landlock.rst`, `Documentation/security/landlock.rst`, programs run on a real 6.18 system |

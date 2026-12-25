@@ -9,7 +9,7 @@ import type { NetNamespace } from '../../net/namespace.ts';
 import { procNetFiles } from '../../net/procfs.ts';
 import { dirType } from '../vfs.ts';
 import type { DirEmit, FileSystemType, Inode, MountRequest, OpenFile, SuperBlock } from '../vfs.ts';
-import { LinkInode, TextInode, VirtualDir, VirtualFs } from '../virtual.ts';
+import { LinkInode, readOnly, TextInode, VirtualDir, VirtualFs } from '../virtual.ts';
 import { ProcessDir, Subject } from './pid.ts';
 import { NetSysctlDir, NetView, sysctlTree } from './sysctl.ts';
 import { sysvFiles } from './sysvipc.ts';
@@ -25,7 +25,11 @@ interface Options {
   onlyPids: boolean;
 }
 
+/** Files of /proc/net that root may open to write, for whatever reason. */
+const OPEN_TO_WRITERS = /^(snmp6?|netstat|sockstat6?|softnet_stat|psched|fib_triestat|xfrm_stat|rt_acct|rt_cache|\w+_(matches|targets))$/;
+
 export class ProcFs extends VirtualFs {
+  override readonly polling = 'ready';
   readonly ns: PidNamespace;
   options: Options;
   private readonly directories = new WeakMap<Pid, ProcessDir>();
@@ -163,7 +167,7 @@ class NetDir extends VirtualDir {
     if (!inode) {
       const { net } = ns;
       inode = isFile
-        ? new TextInode(this.sb, 0o444, { read: () => procNetFiles(net)[path]?.() ?? fail(ENOENT), spliceable: false })
+        ? new TextInode(this.sb, 0o444, { read: () => procNetFiles(net)[path]?.() ?? fail(ENOENT), spliceable: false, ...(OPEN_TO_WRITERS.test(path) ? {} : { open: readOnly }) })
         : new NetDir(this.sb as ProcFs, this.who, `${path}/`);
       made.set(path, inode);
     }

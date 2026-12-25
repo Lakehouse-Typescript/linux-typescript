@@ -1,20 +1,22 @@
 /** Files whose content is made when somebody reads them: the base of /proc, /sys and the cgroup tree. */
 import type { TaskContext } from '../kernel/context.ts';
-import { EINVAL, EIO, ENXIO, fail } from '../kernel/errno.ts';
+import { EACCES, EINVAL, EIO, ENXIO, fail } from '../kernel/errno.ts';
 import type { IoBuf } from '../kernel/iobuf.ts';
 import type { Kernel } from '../kernel/kernel.ts';
 import type { Task } from '../kernel/task.ts';
-import { after, POLLERR, POLLIN, POLLPRI, POLLRDNORM } from '../kernel/wait.ts';
+import { after, POLLERR, POLLIN, POLLOUT, POLLPRI, POLLRDNORM, POLLWRNORM } from '../kernel/wait.ts';
 import type { Maybe, WaitQueue } from '../kernel/wait.ts';
 import { fromBytes, toBytes } from '../lib/bytes.ts';
 import type { ByteString } from '../lib/bytes.ts';
-import { dirType, Inode, OpenFile, S_IFDIR, S_IFLNK, S_IFREG, SEEK_CUR, SEEK_DATA, SEEK_END, SEEK_HOLE, SEEK_SET, SuperBlock } from './vfs.ts';
+import { dirType, Inode, O_ACCMODE, O_RDONLY, O_WRONLY, OpenFile, S_IFDIR, S_IFLNK, S_IFREG, SEEK_CUR, SEEK_DATA, SEEK_END, SEEK_HOLE, SEEK_SET, SuperBlock } from './vfs.ts';
 import type { DirEmit, FileSystemType, Path, StatFs } from './vfs.ts';
 
 export abstract class VirtualFs extends SuperBlock {
   readonly kernel: Kernel;
   override volatile = true;
   override directoryEnd = 0;
+  /** Whether epoll(7) takes its files, and whether those count as changed until somebody reads them. */
+  readonly polling: 'never' | 'ready' | 'unread' = 'never';
   private readonly magic: number;
   private lastIno = 0;
   /** Time stamp of files that never change. */
@@ -92,11 +94,15 @@ export class VirtualDir extends VirtualInode {
 export interface TextSpec {
   read?(t: Task): string | Uint8Array;
   /** Gets each write(2) as a whole, and where in the file it goes. Returns how much of it was used, if not all. */
-  write?(t: Task, text: ByteString, at: number): Maybe<void | number>;
+  write?(t: Task, text: ByteString, at: number, file: TextFile): Maybe<void | number>;
   /** Checked when it is opened, on top of the permission bits. */
   open?(t: Task, flags: number): void;
   /** For files that poll(2) can watch for changes: the queue, and a number that grows with each change. */
   watch?: { queue: WaitQueue; version(): number };
+  /** What poll(2) says besides that. */
+  ready?(file: TextFile, changed: boolean): number;
+  /** false for files that epoll(7) refuses, on a filesystem where it takes most. */
+  pollable?: boolean;
   ioctl?(t: Task, request: number, arg: number): number;
   /** The largest position, for files where lseek(2) knows an end. Most of /proc has none. */
   positions?: number;
@@ -104,6 +110,12 @@ export interface TextSpec {
   spliceable?: boolean;
 }
 export const POSITIONS = 2 ** 31 - 1;
+export const ALWAYS_READY = POLLIN | POLLRDNORM | POLLOUT | POLLWRNORM;
+/** For files that are only there to be read. */
+export const readyToRead = (): number => POLLIN | POLLRDNORM;
+/** For files that even root may not open to write. */
+export const writeOnly = (_t: Task, flags: number): void => void ((flags & O_ACCMODE) === O_WRONLY || fail(EACCES));
+export const readOnly = (_t: Task, flags: number): void => void ((flags & O_ACCMODE) === O_RDONLY || fail(EACCES));
 
 export class TextInode extends VirtualInode {
   readonly spec: TextSpec;
@@ -122,11 +134,22 @@ const MAX_WRITE = 1 << 20;
 export class TextFile extends OpenFile {
   private readonly spec: TextSpec;
   private content: Uint8Array | null = null;
+  /** Where the last read ended. Going on from there shows the same text, anything else what there is now. */
+  private next = 0;
+  private readonly unread: boolean;
+  private readonly polling: VirtualFs['polling'];
   private seen: number;
+  /** It waits for pressure, see pressure.ts. */
+  armed = false;
   constructor(inode: Inode, path: Path, flags: number, spec: TextSpec) {
     super(inode, path, flags);
     this.spec = spec;
-    this.seen = spec.watch?.version() ?? 0;
+    this.polling = (inode as VirtualInode).sb.polling;
+    this.unread = this.polling === 'unread';
+    this.seen = this.unread && !spec.ready ? -1 : this.version;
+  }
+  private get version(): number {
+    return this.spec.watch?.version() ?? 0;
   }
   override get seekable(): boolean {
     return true;
@@ -136,20 +159,22 @@ export class TextFile extends OpenFile {
   }
   override read(task: TaskContext, buf: IoBuf, at: number): number {
     if (!this.spec.read) return fail(EINVAL);
-    if (at === 0 || !this.content) {
+    if (at === 0 || at !== this.next || !this.content) {
       const made = this.spec.read(task as Task);
       this.content = typeof made === 'string' ? toBytes(made) : made;
-      this.seen = this.spec.watch?.version() ?? 0;
+      if (this.unread) this.seen = this.version;
     }
     const part = this.content.subarray(at, at + buf.left);
-    return part.length === 0 ? 0 : buf.put(part);
+    const n = part.length === 0 ? 0 : buf.put(part);
+    this.next = at + n;
+    return n;
   }
   override write(task: TaskContext, buf: IoBuf, at: number): Maybe<number> {
     if (!this.spec.write) return fail(EIO);
     if (buf.left > MAX_WRITE) fail(EINVAL);
     const data = buf.takeAll();
     this.content = null;
-    return after(this.spec.write(task as Task, fromBytes(data), at), (used) => used ?? data.length);
+    return after(this.spec.write(task as Task, fromBytes(data), at, this), (used) => used ?? data.length);
   }
   override seek(_task: TaskContext, offset: number, whence: number): number {
     const { positions } = this.spec;
@@ -164,14 +189,19 @@ export class TextFile extends OpenFile {
     return (this.pos = offset);
   }
   override poll(): number {
-    const ready = POLLIN | POLLRDNORM;
-    return this.spec.watch && this.spec.watch.version() !== this.seen ? ready | POLLERR | POLLPRI : ready;
+    const { version } = this;
+    const changed = version !== this.seen;
+    const ready = this.spec.ready?.(this, changed) ?? ALWAYS_READY;
+    if (!changed) return ready;
+    // Most tell it once, others until it was read.
+    if (!this.unread) this.seen = version;
+    return ready | POLLERR | POLLPRI;
   }
   override pollQueues(): readonly WaitQueue[] {
     return this.spec.watch ? [this.spec.watch.queue] : [];
   }
   override get pollable(): boolean {
-    return this.spec.watch !== undefined;
+    return this.polling !== 'never' && this.spec.pollable !== false;
   }
   override ioctl(task: TaskContext, request: number, arg: number): Maybe<number> {
     return this.spec.ioctl ? this.spec.ioctl(task as Task, request, arg) : super.ioctl(task, request, arg);

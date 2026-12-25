@@ -58,7 +58,7 @@ import type { Task } from './task.ts';
 import { reportChanges } from './userfaultfd.ts';
 import type { Userfault } from './userfaultfd.ts';
 import type { Vdso } from './vdso.ts';
-import { isBlocking, POLLIN, WaitQueue } from './wait.ts';
+import { Changes, isBlocking, POLLIN, WaitQueue } from './wait.ts';
 import type { Blocking, Maybe } from './wait.ts';
 
 /** What the kernel needs from the program it is embedded in. */
@@ -153,6 +153,8 @@ export class Kernel implements KernelServices, Machine, CpuHost {
   logCleared = 0;
   /** Woken by every new record: readers of /dev/kmsg and syslog(2). */
   readonly logQueue = new WaitQueue();
+  /** New names of the machine, whatever the namespace. */
+  readonly renamed = { hostname: new Changes(), domainname: new Changes() };
   /** Nanoseconds without work. */
   idleTime = 0;
   /** The part of the rest during which somebody waited for input or output, and how many do now. */

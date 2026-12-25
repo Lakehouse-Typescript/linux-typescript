@@ -11,7 +11,7 @@ import type { IoBuf } from '../kernel/iobuf.ts';
 import type { Kernel, LogRecord } from '../kernel/kernel.ts';
 import type { Task } from '../kernel/task.ts';
 import { UserfaultDevice } from '../kernel/userfaultfd.ts';
-import { POLLERR, POLLIN, POLLOUT, POLLPRI, POLLRDNORM, POLLWRNORM, WaitQueue } from '../kernel/wait.ts';
+import { POLLERR, POLLIN, POLLPRI, POLLRDNORM, WaitQueue } from '../kernel/wait.ts';
 import type { Blocking, Maybe } from '../kernel/wait.ts';
 import { cString, fromBytes, toBytes } from '../lib/bytes.ts';
 import { StructReader, StructWriter } from '../lib/struct.ts';
@@ -90,7 +90,10 @@ class MemoryDevice extends OpenFile {
     return this.minor === 5 ? { pages: null } : fail(ENODEV);
   }
   override get pollable(): boolean {
-    return this.minor >= 8;
+    return this.minor === 8;
+  }
+  override poll(task: TaskContext): number {
+    return this.minor === 8 ? POLLIN | POLLRDNORM : super.poll(task);
   }
   override ioctl(task: TaskContext, request: number, arg: number): number {
     if (this.minor !== 8 && this.minor !== 9) return fail(ENOTTY);
@@ -171,7 +174,7 @@ class LogDevice extends OpenFile {
     const { logRecords } = this.kernel;
     const last = logRecords[logRecords.length - 1]?.sequence ?? -1;
     const lost = this.next < (logRecords[0]?.sequence ?? 0);
-    return (this.next <= last ? POLLIN | POLLRDNORM : 0) | (lost ? POLLERR | POLLPRI : 0) | POLLOUT | POLLWRNORM;
+    return (this.next <= last ? POLLIN | POLLRDNORM : 0) | (lost ? POLLERR | POLLPRI : 0);
   }
   override pollQueues(): readonly WaitQueue[] {
     return [this.kernel.logQueue];
@@ -773,7 +776,9 @@ export class Devices {
 
   private openConsole(t: Task, inode: Inode, path: Path, flags: number, mayControl: boolean): OpenFile {
     const terminal = this.console ?? fail(ENODEV);
-    const f = new TerminalFile(inode, path, flags & ~(O_NOCTTY | O_CLOEXEC), terminal);
+    const f = new TerminalFile(inode, path, flags & ~(O_NOCTTY | O_CLOEXEC), terminal, !mayControl);
+    // What was typed before somebody listened.
+    terminal.input(new Uint8Array());
     const p = t.process;
     if (mayControl && !(flags & O_NOCTTY) && p.session === p.pid && !p.terminal && !terminal.session) terminal.attach(p);
     return f;
@@ -936,6 +941,9 @@ class LoopControl extends OpenFile {
   constructor(devices: Devices, inode: Inode, path: Path, flags: number) {
     super(inode, path, flags);
     this.devices = devices;
+  }
+  override get pollable(): boolean {
+    return false;
   }
   override ioctl(_t: TaskContext, request: number, arg: number): number {
     const { loops } = this.devices;

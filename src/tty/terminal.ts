@@ -30,7 +30,7 @@ const MAX_LINE = 4095;
 const DISABLED = 0;
 
 /** Bytes waiting to be read, first in first out. */
-class ByteQueue {
+export class ByteQueue {
   private data = new Uint8Array(4096);
   private head = 0;
   private tail = 0;
@@ -73,8 +73,12 @@ export interface TerminalPort {
   readonly roomQueue: WaitQueue;
   /** Tell the other side about flushes and flow control (packet mode). */
   notice?(bits: number): void;
+  /** Forget what is on its way: tcflush(3). */
+  flush?(input: boolean, output: boolean): void;
   /** The last user of the terminal side closed it. */
   closed?(): void;
+  /** A hangup brings the settings back to what they were in the beginning. */
+  fresh?(): Termios;
 }
 
 export const TIOCPKT_FLUSHREAD = 1;
@@ -110,8 +114,16 @@ export class Terminal {
   session: Pid | null = null;
   foreground: Pid | null = null;
   exclusive = false;
-  hungUp = false;
   opens = 0;
+  /** Files opened before a hangup are dead, later ones work again. */
+  hangups = 0;
+  /** Files that work. */
+  live = 0;
+  /** Those of /dev/console: a hangup does not reach them, since the messages of the system go there. */
+  lasting = 0;
+  /** Typed after a hangup, while nobody had the terminal open. */
+  private late: number[] = [];
+  private echoes: Uint8Array[] = [];
   readonly inputQueue = new WaitQueue();
   readonly outputQueue = new WaitQueue();
 
@@ -139,6 +151,8 @@ export class Terminal {
   }
 
   input(bytes: Uint8Array): void {
+    if (this.hangups > 0 && this.live === 0) return void this.late.push(...bytes);
+    if (this.late.length > 0) bytes = Uint8Array.from([...this.late.splice(0), ...bytes]);
     const before = this.lines.length;
     const raw: number[] = [];
     const { iflag, lflag } = this.termios;
@@ -322,14 +336,22 @@ export class Terminal {
   /** Echo and answers do not wait for room, what does not fit is lost. */
   private emit(out: number[], cooked: boolean): void {
     const b = cooked ? this.cook(Uint8Array.from(out)).bytes : Uint8Array.from(out);
-    if (b.length <= this.port.room()) this.port.output(b);
+    this.echoes.push(b);
+    this.sendEcho();
+    while (this.echoes.length > MAX_LINE) this.echoes.pop();
+  }
+  /** Echo waits like everything else while output is stopped or the other side is full. */
+  sendEcho(): void {
+    while (!this.stopped && this.echoes.length > 0 && this.echoes[0]!.length <= this.port.room()) this.port.output(this.echoes.shift()!);
   }
 
   private flow(stop: boolean): void {
     if (this.stopped === stop) return;
     this.stopped = stop;
     this.port.notice?.(stop ? TIOCPKT_STOP : TIOCPKT_START);
-    if (!stop) this.outputQueue.wakeAll(POLLOUT | POLLWRNORM);
+    if (stop) return;
+    this.sendEcho();
+    this.outputQueue.wakeAll(POLLOUT | POLLWRNORM);
   }
 
   flushInput(): void {
@@ -392,6 +414,7 @@ export class Terminal {
   /** Write what fits, returns the bytes consumed. */
   write(b: Uint8Array): number {
     if (this.stopped) return 0;
+    this.sendEcho();
     const room = this.port.room();
     if (room <= 0) return 0;
     const { bytes, used } = this.cook(b, room);
@@ -459,6 +482,7 @@ export class Terminal {
     if (this.stopped && !(next.iflag & T.IXON) && was.iflag & T.IXON) this.flow(false);
     const stops = (t: Termios): boolean => (t.iflag & T.IXON) !== 0 && t.cc[T.VSTOP] === 19 && t.cc[T.VSTART] === 17;
     if (stops(was) !== stops(next)) this.port.notice?.(stops(next) ? TIOCPKT_DOSTOP : TIOCPKT_NOSTOP);
+    this.inputDrained();
   }
 
   resize(size: WinSize): void {
@@ -508,8 +532,11 @@ export class Terminal {
   }
 
   hangUp(): void {
-    if (this.hungUp) return;
-    this.hungUp = true;
+    this.hangups++;
+    this.live = this.lasting;
+    this.echoes = [];
+    this.flushInput();
+    this.termios = this.port.fresh?.() ?? this.termios;
     const leader = this.session?.process;
     if (leader) {
       this.kernel.signals.sendToProcess(leader, { signo: SIGHUP, code: SI_KERNEL });
@@ -551,7 +578,7 @@ const TCSETAW = 0x5407;
 const TCSETAF = 0x5408;
 const TCSBRK = 0x5409;
 const TCXONC = 0x540a;
-const TCFLSH = 0x540b;
+export const TCFLSH = 0x540b;
 const TIOCEXCL = 0x540c;
 const TIOCNXCL = 0x540d;
 const TIOCSCTTY = 0x540e;
@@ -581,16 +608,26 @@ const TIOCGEXCL = 0x80045440;
 export class TerminalFile extends OpenFile {
   readonly terminal: Terminal;
 
-  constructor(inode: Inode, path: Path | null, flags: number, terminal: Terminal) {
+  private readonly hangups: number;
+  private readonly lasting: boolean;
+
+  constructor(inode: Inode, path: Path | null, flags: number, terminal: Terminal, lasting = false) {
     super(inode, path, flags);
     this.terminal = terminal;
+    this.hangups = terminal.hangups;
+    this.lasting = lasting;
     terminal.opens++;
+    terminal.live++;
+    if (lasting) terminal.lasting++;
+  }
+  private get hungUp(): boolean {
+    return !this.lasting && this.hangups !== this.terminal.hangups;
   }
 
   override read(task: TaskContext, buf: IoBuf, _at: number, nonBlocking: boolean): Maybe<number> {
     const t = task as Task;
     const tty = this.terminal;
-    if (tty.hungUp) return 0;
+    if (this.hungUp) return 0;
     if (!tty.mayUse(t, SIGTTIN)) return -RESTART_IF_ALLOWED;
     if (buf.left === 0) return 0;
     const now = nonBlocking || this.nonBlocking;
@@ -610,7 +647,7 @@ export class TerminalFile extends OpenFile {
   private *waitLine(t: Task, buf: IoBuf): Blocking<number> {
     const tty = this.terminal;
     for (;;) {
-      if (tty.hungUp) return 0;
+      if (this.hungUp) return 0;
       if (!(tty.termios.lflag & T.ICANON)) {
         if (tty.rawLength > 0) return tty.takeRaw(buf);
       } else if (tty.readable()) {
@@ -631,7 +668,7 @@ export class TerminalFile extends OpenFile {
     if (seen > 0 && time > 0) deadline = t.kernel.now() + tick;
     let done = 0;
     for (;;) {
-      if (tty.hungUp) return done;
+      if (this.hungUp) return done;
       if (tty.rawLength > 0 && (min === 0 || tty.rawLength >= wanted)) return tty.takeRaw(buf);
       const why = yield* t.sleep(tty.inputQueue, { deadline });
       if (why === 'signal') {
@@ -648,7 +685,7 @@ export class TerminalFile extends OpenFile {
   override write(task: TaskContext, buf: IoBuf, _at: number, nonBlocking: boolean): Maybe<number> {
     const t = task as Task;
     const tty = this.terminal;
-    if (tty.hungUp) return fail(EIO);
+    if (this.hungUp) return fail(EIO);
     if (tty.termios.lflag & T.TOSTOP && !tty.mayUse(t, SIGTTOU)) return -RESTART_IF_ALLOWED;
     const total = buf.left;
     let rest: Uint8Array | null = null;
@@ -671,7 +708,7 @@ export class TerminalFile extends OpenFile {
   private *waitWrite(t: Task, buf: IoBuf, rest: Uint8Array, total: number): Blocking<number> {
     const tty = this.terminal;
     for (;;) {
-      if (tty.hungUp) return total - buf.left - rest.length || fail(EIO);
+      if (this.hungUp) return total - buf.left - rest.length || fail(EIO);
       const n = tty.write(rest);
       rest = rest.subarray(n);
       if (rest.length === 0) {
@@ -691,7 +728,7 @@ export class TerminalFile extends OpenFile {
 
   override poll(): number {
     const tty = this.terminal;
-    if (tty.hungUp) return POLLIN | POLLOUT | POLLERR | POLLHUP | POLLRDNORM | POLLWRNORM;
+    if (this.hungUp) return POLLIN | POLLOUT | POLLERR | POLLHUP | POLLRDNORM | POLLWRNORM;
     let mask = 0;
     if (tty.readable()) mask |= POLLIN | POLLRDNORM;
     if (!tty.stopped && tty.port.room() > 0) mask |= POLLOUT | POLLWRNORM;
@@ -702,12 +739,14 @@ export class TerminalFile extends OpenFile {
   }
 
   override ioctl(task: TaskContext, request: number, arg: number): Maybe<number> {
-    if (this.terminal.hungUp) return fail(EIO);
+    if (this.hungUp) return fail(EIO);
     return terminalIoctl(task as Task, this.terminal, request, arg, this);
   }
 
   protected override release(): void {
     const tty = this.terminal;
+    if (!this.hungUp) tty.live--;
+    if (this.lasting) tty.lasting--;
     if (--tty.opens === 0) {
       tty.exclusive = false;
       tty.port.closed?.();
@@ -774,6 +813,7 @@ export function terminalIoctl(t: Task, tty: Terminal, request: number, arg: numb
     case TCFLSH:
       if (!change()) return -RESTART_IF_ALLOWED;
       if (arg < 0 || arg > 2) fail(EINVAL);
+      tty.port.flush?.(arg !== 1, arg !== 0);
       if (arg !== 1) tty.flushInput();
       tty.port.notice?.(arg === 0 ? TIOCPKT_FLUSHREAD : arg === 1 ? TIOCPKT_FLUSHWRITE : 3);
       return 0;

@@ -1,6 +1,6 @@
 /** The files directly in /proc, see proc(5). */
 import { configFile } from './config.ts';
-import { CAP_SYS_ADMIN, CAP_SYSLOG } from '../../kernel/cred.ts';
+import { CAP_SYSLOG } from '../../kernel/cred.ts';
 import { EPERM, fail } from '../../kernel/errno.ts';
 import type { IoBuf } from '../../kernel/iobuf.ts';
 import type { Kernel } from '../../kernel/kernel.ts';
@@ -8,9 +8,10 @@ import { RELEASE, takeRecords, VERSION } from '../../kernel/sys/system.ts';
 import type { Task } from '../../kernel/task.ts';
 import { POLLIN, POLLRDNORM } from '../../kernel/wait.ts';
 import type { Maybe, WaitQueue } from '../../kernel/wait.ts';
+import { awaitPressure, PRESSURE, pressureReady } from '../pressure.ts';
 import { devMajor, devMinor, isReg, OpenFile } from '../vfs.ts';
 import type { Path } from '../vfs.ts';
-import { TextInode, VirtualInode } from '../virtual.ts';
+import { readyToRead, TextInode, VirtualInode } from '../virtual.ts';
 import type { TextSpec, VirtualDir } from '../virtual.ts';
 import { escapeName, kiloLine, ticks } from './format.ts';
 import { frameFiles } from './frames.ts';
@@ -139,7 +140,6 @@ function sysrq(kernel: Kernel, text: string): void {
 }
 
 const two = (n: number): string => (n / 1e9).toFixed(2);
-const PRESSURE = 'some avg10=0.00 avg60=0.00 avg300=0.00 total=0\nfull avg10=0.00 avg60=0.00 avg300=0.00 total=0\n';
 
 export function fillRoot(fs: ProcFs, root: VirtualDir): void {
   const { kernel } = fs;
@@ -186,7 +186,8 @@ export function fillRoot(fs: ProcFs, root: VirtualDir): void {
       `${String(devMajor(d.dev)).padStart(4)} ${String(devMinor(d.dev)).padStart(8)} ${String(d.size / 1024).padStart(10)} ${d.name}\n`).join(''));
   file('softirqs', () => '                    CPU0       \n');
   file('stat', () => stat(kernel));
-  file('swaps', (t) => swaps(kernel, t), 0o444, { spliceable: false });
+  const { changes } = kernel.phys.swap;
+  file('swaps', (t) => swaps(kernel, t), 0o444, { watch: { queue: changes.queue, version: () => changes.version }, ready: readyToRead, spliceable: false });
   root.add('sysrq-trigger', new TextInode(fs, 0o200, { write: (_t, v) => sysrq(kernel, v) }));
   file('uptime', (t) => `${two(kernel.now() + t.ns.time.boottime)} ${two(kernel.idleTime)}\n`);
   file('version', () => `Linux version ${RELEASE} (linux-typescript) ${VERSION}\n`);
@@ -200,7 +201,7 @@ export function fillRoot(fs: ProcFs, root: VirtualDir): void {
 
   const pressure = root.dir('pressure');
   for (const kind of ['cpu', 'io', 'memory']) {
-    file(kind, () => PRESSURE, 0o666, { write: (t) => (t.capable(CAP_SYS_ADMIN) ? undefined : fail(EPERM)), spliceable: false }, pressure);
+    file(kind, () => PRESSURE, 0o666, { write: (t, text, _at, f) => awaitPressure(t, text, f), ready: pressureReady, spliceable: false }, pressure);
   }
   const tty = root.dir('tty');
   file('drivers', () =>

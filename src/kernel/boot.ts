@@ -206,7 +206,7 @@ export function startInit(kernel: Kernel, root: SuperBlock | ((t: Task) => Super
     } catch (e) {
       if (!(e instanceof Errno)) throw e;
     }
-    const file = new TerminalFile(node, path, O_RDWR, console);
+    const file = new TerminalFile(node, path, O_RDWR, console, true);
     t.files.install(file, false);
     t.files.install(file.hold(), false);
     t.files.install(file.hold(), false);

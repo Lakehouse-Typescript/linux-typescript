@@ -4,6 +4,7 @@ import { EACCES, EINVAL, EPERM, fail } from '../../kernel/errno.ts';
 import type { Settings } from '../../kernel/settings.ts';
 import { releaseFor, VERSION } from '../../kernel/sys/system.ts';
 import type { Task } from '../../kernel/task.ts';
+import { POLLIN, POLLRDNORM } from '../../kernel/wait.ts';
 import type { Maybe } from '../../kernel/wait.ts';
 import { fromBytes } from '../../lib/bytes.ts';
 import type { ByteString } from '../../lib/bytes.ts';
@@ -12,7 +13,7 @@ import { netSysctls } from '../../net/sysctl.ts';
 import type { NetSysctl } from '../../net/sysctl.ts';
 import { dirType } from '../vfs.ts';
 import type { DirEmit, Inode } from '../vfs.ts';
-import { beforeZero, parseNumber, takeNumbers, TextInode, VirtualDir } from '../virtual.ts';
+import { ALWAYS_READY, beforeZero, parseNumber, takeNumbers, TextInode, VirtualDir } from '../virtual.ts';
 import type { TextSpec } from '../virtual.ts';
 import type { ProcFs } from './index.ts';
 
@@ -30,13 +31,13 @@ function strict(spec: Sysctl, settings: Settings): Sysctl {
   if (!read || !write) return spec;
   return {
     ...spec,
-    write: (t, text, at) => {
+    write: (t, text, at, file) => {
       if (text === '') return;
-      if (at === 0 || settings.sysctlWritesStrict < 1) return write(t, text, at);
+      if (at === 0 || settings.sysctlWritesStrict < 1) return write(t, text, at, file);
       const made = read(t);
       const old = (typeof made === 'string' ? made : fromBytes(made)).replace(/\n$/, '');
       if ((!spec.words && NUMBERS.test(old)) || at > old.length) return;
-      return write(t, old.slice(0, at) + text, 0);
+      return write(t, old.slice(0, at) + text, 0, file);
     },
   };
 }
@@ -125,14 +126,17 @@ function table(fs: ProcFs): Record<string, Sysctl> {
   const setting = (name: NumberField<Settings>, min = 0, max = 0x7fffffff): Sysctl => number(() => s[name], (v) => void (s[name] = v), min, max);
   const flag = (name: 'protectedSymlinks' | 'protectedHardlinks'): Sysctl => number(() => (s[name] ? 1 : 0), (v) => void (s[name] = v !== 0), 0, 1);
   /** For the few that only a privileged process may tighten or loosen. */
-  const guarded = (inner: Sysctl): Sysctl => ({ ...inner, write: (t, text) => (admin(t), inner.write!(t, text, 0)) });
+  const guarded = (inner: Sysctl): Sysctl => ({ ...inner, write: (t, text, at, file) => (admin(t), inner.write!(t, text, at, file)) });
   const uts = (name: 'hostname' | 'domainname'): Sysctl => ({
     words: true,
     read: (t) => `${t.ns.uts[name]}\n`,
     write: (t, text) => {
       if (!t.capable(CAP_SYS_ADMIN, t.ns.uts.userns)) fail(EPERM);
       t.ns.uts[name] = line(text).slice(0, 64);
+      kernel.renamed[name].happened();
     },
+    watch: { queue: kernel.renamed[name].queue, version: () => kernel.renamed[name].version },
+    ready: (_file, changed) => (changed ? POLLIN | POLLRDNORM : ALWAYS_READY),
   });
   const ipc = (name: 'shmMni' | 'shmRmidForced' | 'msgMax' | 'msgMnb' | 'msgMni' | 'mqQueuesMax' | 'mqMsgMax' | 'mqMsgSizeMax' | 'mqMsgDefault' | 'mqMsgSizeDefault', min = 0, max = 0x7fffffff): Sysctl =>
     number((t) => t.ns.ipc[name], (v, t) => void (t.ns.ipc[name] = v), min, max);
