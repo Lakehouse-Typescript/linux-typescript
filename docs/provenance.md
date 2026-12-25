@@ -59,7 +59,7 @@ This table names the document behind each part.
 | Asynchronous I/O contexts | io_setup(2), io_submit(2), io_getevents(2), io_cancel(2), io_destroy(2) |
 | Keys and keyrings | keyrings(7), add_key(2), request_key(2), keyctl(2), session-keyring(7), user-keyring(7), user-session-keyring(7), persistent-keyring(7); permissions, errors and /proc/keys compared with a real 6.18 system |
 | Guard pages, reports about address ranges | madvise(2), the kernel document on proc (PROCMAP_QUERY), programs run on a real 6.18 system |
-| Core dumps | core(5), elf(5), the note types that gdb and readelf show for cores of a real system |
+| Core dumps | core(5), elf(5), `Documentation/admin-guide/sysctl/kernel.rst`, the note types that gdb and readelf show for cores of a real system |
 | Control groups | cgroups(7), cgroup_namespaces(7), the kernel document "Control Group v2", files of a real 6.18 system |
 | Which cached pages go under memory.min and memory.low | the kernel document "Control Group v2": a parent's protection is shared by what the children use of theirs, and the overage decides how much each gives |
 | The sys filesystem | sysfs(5), the kernel's ABI documents, files of a real 6.18 system |

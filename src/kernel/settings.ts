@@ -18,6 +18,7 @@ export class Settings {
   fileMax = 0x7fffffffffffffffn;
   nrOpen = 1048576;
   corePattern = 'core';
+  corePipeLimit = 0;
   coreUsesPid = 0;
   suidDumpable = 0;
   panic = 0;

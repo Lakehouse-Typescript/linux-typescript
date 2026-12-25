@@ -138,6 +138,14 @@ export class Program {
   }
 }
 
+/** A program that does something for the kernel. */
+export interface Helper {
+  readonly queue: WaitQueue;
+  /** Why it could not be started. */
+  errno: number;
+  over: boolean;
+}
+
 /** What makes an init system switch the machine off. To many, SIGTERM means something else. */
 function powerOffSignal(p: Process): number {
   const program = p.leader.space?.exe?.path?.dentry.name;
@@ -155,6 +163,7 @@ export class Outside {
   /** Workers have no memory of their own, this one is empty. */
   private space: AddressSpace | null = null;
   private readonly running = new Map<Process, Program>();
+  private readonly helpers = new Map<Process, Helper>();
   /** Process 1 only waits, so programs can be its children. */
   quietInit = false;
 
@@ -165,6 +174,13 @@ export class Outside {
     this.workers.last = FIRST_WORKER;
     this.group = new Cgroup(kernel.cgroups, null, '');
     kernel.processes.onProcessExit.push((p) => {
+      const helper = this.helpers.get(p);
+      if (helper) {
+        this.helpers.delete(p);
+        helper.over = true;
+        helper.queue.wakeAll();
+        kernel.defer(() => kernel.processes.reap(p));
+      }
       const program = this.running.get(p);
       if (!program) return;
       this.running.delete(p);
@@ -231,6 +247,34 @@ export class Outside {
     t.routine = this.launch(t, spec, program);
     this.kernel.processes.launch(t);
     return program;
+  }
+
+  /** Start a program for the kernel, as root and where process 1 lives. It gets these files, under their numbers. */
+  help(argv: ByteString[], files: [number, OpenFile][]): Helper {
+    const { processes } = this.kernel;
+    const t = this.begin(false, 'helper');
+    const helper: Helper = { queue: new WaitQueue(), errno: 0, over: false };
+    this.helpers.set(t.process, helper);
+    for (const [fd, file] of files) t.files.install(file, false, fd);
+    t.routine = (function* () {
+      try {
+        t.fs.setCwd(t.fs.root);
+        yield* new Exec().run(t, { path: argv[0]!, argv, envp: [] });
+      } catch (e) {
+        if (!(e instanceof Errno)) throw e;
+        helper.errno = e.errno;
+        t.process.exiting = true;
+        t.process.exitStatus = exitedStatus(127);
+        yield* processes.exitThread(t, t.process.exitStatus);
+      }
+    })();
+    processes.launch(t);
+    return helper;
+  }
+  /** Is this such a program, or did one start it? */
+  isHelper(p: Process): boolean {
+    for (let at: Process | null = p; at; at = at.parent) if (this.helpers.has(at)) return true;
+    return false;
   }
 
   /** Ask all programs to end, and make them do so after `grace` nanoseconds. Without a signal, each gets what it understands. */

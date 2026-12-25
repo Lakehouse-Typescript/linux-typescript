@@ -187,6 +187,8 @@ export class Process {
   /** Bytes, for /proc/PID/io. */
   readonly io = { readChars: 0, writeChars: 0, readCalls: 0, writeCalls: 0, readBytes: 0, writeBytes: 0, cancelledWriteBytes: 0 };
   coreDumping = false;
+  /** Set while a thread writes the core dump. The others stand still. */
+  dump: { by: Task; queue: WaitQueue } | null = null;
   /** ac_flag of the threads that are gone, see acct(5). */
   accountFlags = 0;
 

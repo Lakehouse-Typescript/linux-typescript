@@ -34,6 +34,7 @@ import {
 import type { SigInfo } from './signals.ts';
 import { addUsage, FsContext, Process, SCHED_DEADLINE, SCHED_FIFO, SCHED_OTHER, SCHED_RR, SignalHandlers, Task } from './task.ts';
 import { POLLIN } from './wait.ts';
+import { WaitQueue } from './wait.ts';
 import type { Blocking } from './wait.ts';
 
 export const CLONE_VM = 0x100;
@@ -81,6 +82,8 @@ export class Processes {
   /** Threads per host uid. */
   private readonly perUser = new Map<number, number>();
   threads = 0;
+  /** How many core dumps are on their way to a program. */
+  pipedDumps = 0;
   /** Processes started since boot, for /proc/stat. */
   forks = 0;
   /** Work that other subsystems do when a thread ends: semaphore undo, keyrings, ... */
@@ -578,6 +581,7 @@ export class Processes {
   *dumpCore(t: Task, info: SigInfo): Blocking<boolean> {
     if (!this.writeCore || !t.space || t.process.coreDumping) return false;
     t.process.coreDumping = true;
+    t.process.dump = { by: t, queue: new WaitQueue() };
     return yield* this.writeCore(t, info);
   }
 

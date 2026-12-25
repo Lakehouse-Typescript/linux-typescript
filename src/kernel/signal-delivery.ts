@@ -237,7 +237,7 @@ export class Signals {
   work(t: Task): Maybe<void> {
     t.attention = false;
     const p = t.process;
-    if (!t.interrupted && !t.burdened && !p.stopped && p.stopReported && !p.exiting && !t.killedByExec && !t.tracing?.wantsStop) {
+    if (!t.interrupted && !t.burdened && !p.stopped && p.stopReported && !p.exiting && !p.dump && !t.killedByExec && !t.tracing?.wantsStop) {
       return this.finishCall(t);
     }
     return this.slowWork(t);
@@ -248,6 +248,11 @@ export class Signals {
     for (;;) {
       if (t.killedByExec && !p.exiting) return yield* this.kernel.processes.exitThread(t, 0);
       if (p.exiting) return yield* this.kernel.processes.exitThread(t, p.exitStatus);
+      if (p.dump && p.dump.by !== t) {
+        p.dump.queue.wakeAll();
+        yield* t.park('stopped', p.continueQueue, () => p.exiting);
+        continue;
+      }
       if (t.burdened) {
         t.burdened = false;
         yield* t.cgroup.settle(t);
@@ -306,6 +311,14 @@ export class Signals {
     p.stopSignal = signo;
     p.continueNews = false;
     for (const t of p.tasks) this.poke(t, false);
+  }
+
+  /** Wait until the other threads stand still, for a core dump. */
+  *quiet(t: Task): Blocking<void> {
+    const p = t.process;
+    const moving = (): Task[] => [...p.tasks].filter((o) => o !== t && !o.exited && o.state !== 'stopped' && o.state !== 'traced');
+    for (const o of moving()) this.poke(o, false);
+    while (moving().length > 0 && !t.dying) yield* t.sleep(p.dump!.queue, { killable: true });
   }
 
   /** Stop this thread until the process continues. The last one to stop tells the parent. */

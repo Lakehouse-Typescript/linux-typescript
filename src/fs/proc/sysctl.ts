@@ -151,7 +151,7 @@ function table(fs: ProcFs): Record<string, Sysctl> {
     'kernel/cad_pid': { ...kept(1), mode: 0o600 },
     'kernel/core_modes': fixed('file\npipe'),
     'kernel/core_pattern': { words: true, read: () => `${s.corePattern}\n`, write: (_t, v) => void (s.corePattern = line(v).slice(0, 127)) },
-    'kernel/core_pipe_limit': kept(0),
+    'kernel/core_pipe_limit': setting('corePipeLimit', 0, 0x7fffffff),
     'kernel/core_uses_pid': setting('coreUsesPid', 0, 1),
     'kernel/ctrl-alt-del': kept(0),
     'kernel/dmesg_restrict': guarded(setting('dmesgRestrict', 0, 1)),

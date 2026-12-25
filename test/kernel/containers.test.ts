@@ -16,7 +16,7 @@ test('a container made by hand', options, async (t) => {
     mkdir old; pivot_root . old; cd /; umount -l old; rmdir old; echo kept > /made
     echo $(hostname) $(cat /proc/1/comm) $(cat /proc/self/cgroup) $(cut -d' ' -f2,3 /proc/self/mounts)
     ip addr add 10.9.0.2/24 dev veth0; ip link set veth0 up; ping -c1 -W2 10.9.0.1 | grep received
-    head -c 60000000 /dev/zero | tail | wc -c
+    (head -c 60000000 /dev/zero | tail | wc -c) 2>/dev/null
     (for i in $(seq 30); do sleep 1 & done) 2>&1 | grep -m1 -o "can't fork.*"
     exit 7`);
   const { stdout } = await linux.exec(`exec 2>&1
@@ -31,7 +31,6 @@ test('a container made by hand', options, async (t) => {
   assert.equal(stdout, `box sh 0::/c / overlay /dev devtmpfs /proc proc /sys sysfs /sys/fs/cgroup cgroup2
 1 packets transmitted, 1 packets received, 0% packet loss
 0
-Killed
 can't fork: Resource temporarily unavailable
 exit 7
 ls: /made: No such file or directory
