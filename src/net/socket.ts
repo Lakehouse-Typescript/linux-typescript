@@ -7,7 +7,7 @@ import type { IoBuf } from '../kernel/iobuf.ts';
 import { isBlocking, WaitQueue } from '../kernel/wait.ts';
 import type { Blocking, Maybe } from '../kernel/wait.ts';
 import {
-  MSG_DONTWAIT, MSG_ERRQUEUE, MSG_NOSIGNAL, MSG_PEEK, MSG_TRUNC, SO_EE_ORIGIN_NONE, SOL_SOCKET,
+  AF_NETLINK, AF_UNIX, MSG_DONTWAIT, MSG_ERRQUEUE, MSG_NOSIGNAL, MSG_PEEK, MSG_TRUNC, SO_EE_ORIGIN_NONE, SOL_SOCKET,
 } from './constants.ts';
 import type { ControlMessage } from './cmsg.ts';
 import { SocketFilter } from './filter.ts';
@@ -244,7 +244,11 @@ export abstract class Socket extends OpenFile {
   }
   /** SIOCINQ and friends. */
   protected socketIoctl(task: TaskContext, request: number, arg: number): number {
-    if (request === SIOCGSTAMP || request === SIOCGSTAMPNS) return this.readStamp(task, arg, request === SIOCGSTAMPNS);
+    if (request === SIOCGSTAMP || request === SIOCGSTAMPNS) {
+      // Nobody writes down when messages between programs came.
+      if (this.family === AF_UNIX || this.family === AF_NETLINK) fail(ENOTTY);
+      return this.readStamp(task, arg, request === SIOCGSTAMPNS);
+    }
     return networkIoctl(task, this, request, arg) ?? fail(ENOTTY);
   }
   /** When the last message came in. Remembered from the first question on. */

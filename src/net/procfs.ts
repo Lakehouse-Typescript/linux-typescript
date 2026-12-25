@@ -251,7 +251,7 @@ function arpFile(ns: NetNamespace): string {
   let out = 'IP address       HW type     Flags       HW address            Mask     Device\n';
   for (const n of ns.ip4.neighbours.all()) {
     const state = n.current();
-    if (state & NUD_NOARP) continue;
+    if (state & NUD_NOARP || state === 0) continue;
     const flags = (state & NUD_VALID ? 2 : 0) | (state & NUD_PERMANENT ? 4 : 0);
     const ip = n.ip as Ip4;
     const text = `${ip >>> 24}.${(ip >>> 16) & 255}.${(ip >>> 8) & 255}.${ip & 255}`;
@@ -260,7 +260,7 @@ function arpFile(ns: NetNamespace): string {
   for (const p of ns.ip4.neighbours.proxies) {
     const ip = p.ip as Ip4;
     const text = `${ip >>> 24}.${(ip >>> 16) & 255}.${(ip >>> 8) & 255}.${ip & 255}`;
-    out += `${left(text, 16)} 0x${left(low(p.dev.type, 1), 10)}0x${left('c', 10)}${left('00:00:00:00:00:00', 21)} *        ${p.dev.name}\n`;
+    out += `${left(text, 16)} 0x${left(low(p.dev?.type ?? 0, 1), 10)}0x${left('c', 10)}${left('00:00:00:00:00:00', 21)} *        ${p.dev?.name ?? '*'}\n`;
   }
   return out;
 }

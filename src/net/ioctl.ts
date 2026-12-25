@@ -2,7 +2,7 @@
 import type { TaskContext } from '../kernel/context.ts';
 import { CAP_NET_ADMIN } from '../kernel/cred.ts';
 import {
-  EADDRNOTAVAIL, EBUSY, EEXIST, EINVAL, ENODEV, ENOENT, ENOPKG, ENXIO, EOPNOTSUPP, EPERM, ESRCH, fail,
+  EADDRNOTAVAIL, EAFNOSUPPORT, EBUSY, EEXIST, EINVAL, ENODEV, ENOENT, ENOMEM, ENOPKG, ENXIO, EOPNOTSUPP, EPERM, EPFNOSUPPORT, ERANGE, ESRCH, fail,
 } from '../kernel/errno.ts';
 import type { Task } from '../kernel/task.ts';
 import { openNamespace } from '../fs/nsfs.ts';
@@ -13,7 +13,7 @@ import { isAny, network, readIp4, readIp6, writeIp } from './addr.ts';
 import type { Ip, Ip4 } from './addr.ts';
 import { makeAddress } from './addresses.ts';
 import { Bridge } from './bridge.ts';
-import { AF_INET, AF_INET6, AF_UNSPEC, ARPHRD_ETHER, IFF_NOARP, IFF_UP } from './constants.ts';
+import { AF_INET, AF_INET6, AF_PACKET, AF_UNSPEC, ARPHRD_LOOPBACK, IFF_UP } from './constants.ts';
 import type { Address, NetDevice } from './device.ts';
 import { Veth, Vlan } from './device.ts';
 import {
@@ -22,6 +22,7 @@ import {
 import type { Hop, Route } from './fib.ts';
 import type { NetNamespace } from './namespace.ts';
 import { NUD_NOARP, NUD_PERMANENT, NUD_STALE, NUD_VALID } from './neighbour.ts';
+import { query } from './routing.ts';
 import type { Socket } from './socket.ts';
 import { asRefusal } from './netlink/socket.ts';
 import { setFlags, setHardwareAddress, setMaster } from './netlink/route/link-edit.ts';
@@ -53,6 +54,7 @@ const SIOCSIFNAME = 0x8923;
 const SIOCSIFHWADDR = 0x8924;
 const SIOCGIFHWADDR = 0x8927;
 const SIOCGIFSLAVE = 0x8929;
+const SIOCSIFSLAVE = 0x8930;
 const SIOCADDMULTI = 0x8931;
 const SIOCDELMULTI = 0x8932;
 const SIOCGIFINDEX = 0x8933;
@@ -63,17 +65,29 @@ const SIOCSIFBR = 0x8941;
 const SIOCGIFTXQLEN = 0x8942;
 const SIOCSIFTXQLEN = 0x8943;
 const SIOCETHTOOL = 0x8946;
+const SIOCGMIIPHY = 0x8947;
+const SIOCGMIIREG = 0x8948;
+const SIOCSMIIREG = 0x8949;
+const SIOCWANDEV = 0x894a;
 const SIOCGSKNS = 0x894c;
 const SIOCDARP = 0x8953;
 const SIOCGARP = 0x8954;
 const SIOCSARP = 0x8955;
 const SIOCGIFMAP = 0x8970;
+const SIOCSIFMAP = 0x8971;
 const SIOCGIFVLAN = 0x8982;
 const SIOCSIFVLAN = 0x8983;
+/** Requests to a bond, 0x8993 and 0x8994 only ask. */
+const SIOCBONDENSLAVE = 0x8990;
+const SIOCBONDSLAVEINFOQUERY = 0x8993;
+const SIOCBONDINFOQUERY = 0x8994;
+const SIOCBONDCHANGEACTIVE = 0x8995;
 const SIOCBRADDBR = 0x89a0;
 const SIOCBRDELBR = 0x89a1;
 const SIOCBRADDIF = 0x89a2;
 const SIOCBRDELIF = 0x89a3;
+const SIOCSHWTSTAMP = 0x89b0;
+const SIOCGHWTSTAMP = 0x89b1;
 
 /** struct ifreq: a name and a union. */
 const IFNAMSIZ = 16;
@@ -87,7 +101,11 @@ function admin(task: TaskContext, ns: NetNamespace): void {
 export function deviceIoctl(task: TaskContext, s: Socket, request: number, arg: number): number | null {
   if ((request & 0xff00) !== 0x8900) return null;
   try {
-    return general(task, s.ns, request, arg) ?? (s.family === AF_INET ? inet(task, s.ns, request, arg) : s.family === AF_INET6 ? inet6(task, s.ns, request, arg) : null);
+    const known = general(task, s.ns, request, arg);
+    if (known !== null) return known;
+    if (request === SIOCSIFPFLAGS || request === SIOCGIFPFLAGS) return s.family === AF_INET || s.family === AF_INET6 ? fail(EINVAL) : null;
+    if (s.family === AF_INET || s.family === AF_PACKET) return inet(task, s.ns, request, arg);
+    return s.family === AF_INET6 ? inet6(task, s.ns, request, arg) : null;
   } catch (e) {
     return -asRefusal(e).errno;
   }
@@ -114,22 +132,24 @@ const plain = (name: ByteString): ByteString => (name.includes(':') ? name.slice
 
 function general(task: TaskContext, ns: NetNamespace, request: number, arg: number): number | null {
   const { mem } = task;
-  if (request === SIOCSIFPFLAGS || request === SIOCGIFPFLAGS) return fail(EINVAL);
-  if (request >= SIOCDEVPRIVATE && request < SIOCDEVPRIVATE + 16) return fail(EOPNOTSUPP);
   if (request === SIOCGSKNS) return namespaceFile(task, ns);
   if (request === SIOCGIFCONF) return interfaces(task, ns, arg);
   if (request === SIOCGIFNAME) {
     putName(task, arg, (ns.devices.get(mem.readI32(arg + IFNAMSIZ)) ?? fail(ENODEV)).name);
     return 0;
   }
-  if (request === SIOCGIFBR || request === SIOCSIFBR) return fail(EOPNOTSUPP);
+  if (request === SIOCGIFBR || request === SIOCSIFBR) return oldBridges(task, ns, arg);
   if (request === SIOCBRADDBR || request === SIOCBRDELBR) return bridges(task, ns, request, arg);
   if (request === SIOCGIFVLAN || request === SIOCSIFVLAN) return vlans(task, ns, arg);
-  if (!DEVICE_REQUESTS.has(request)) return null;
+  const special = request >= SIOCDEVPRIVATE && request < SIOCDEVPRIVATE + 16;
+  if (!special && !DEVICE_REQUESTS.has(request)) return null;
   const name = readName(task, arg);
+  // Who may not change anything does not hear either whether the device exists.
+  if (!special && !READING.has(request)) admin(task, ns);
+  const command = request === SIOCETHTOOL ? mem.readU32(mem.readU64(arg + IFNAMSIZ)) : 0;
   const dev = ns.byName(plain(name)) ?? fail(ENODEV);
   const at = arg + IFNAMSIZ;
-  if (!READING.has(request)) admin(task, ns);
+  if (special) return fail(EOPNOTSUPP);
   switch (request) {
     case SIOCGIFFLAGS: mem.writeU16(at, dev.shownFlags & 0xffff); break;
     case SIOCSIFFLAGS: {
@@ -167,7 +187,7 @@ function general(task: TaskContext, ns: NetNamespace, request: number, arg: numb
       dev.broadcast = mem.read(at + 2, dev.address.length).slice();
       dev.ns.deviceEdited(dev, 'address');
       break;
-    case SIOCGIFSLAVE: return fail(EINVAL);
+    case SIOCGIFSLAVE: case SIOCSIFSLAVE: return fail(EINVAL);
     case SIOCGIFINDEX: mem.writeU32(at, dev.index); break;
     case SIOCGIFTXQLEN: mem.writeU32(at, dev.queueLength); break;
     case SIOCSIFTXQLEN: {
@@ -202,14 +222,26 @@ function general(task: TaskContext, ns: NetNamespace, request: number, arg: numb
       setMaster(port, request === SIOCBRADDIF ? dev.index : 0);
       break;
     }
-    case SIOCETHTOOL: return ethtool(task, dev, mem.readU64(at));
+    case SIOCETHTOOL: return ethtool(task, dev, command, mem.readU64(at));
+    case SIOCSHWTSTAMP: {
+      const config = mem.readU64(at);
+      const [flags, sending, receiving] = [mem.readU32(config), mem.readU32(config + 4), mem.readU32(config + 8)];
+      if (flags > 1) fail(EINVAL);
+      if (sending > 3 || receiving > 15) fail(ERANGE);
+      return fail(EOPNOTSUPP);
+    }
+    // For hardware that no device here has.
+    case SIOCGHWTSTAMP: case SIOCGMIIPHY: case SIOCGMIIREG: case SIOCSMIIREG: case SIOCWANDEV: case SIOCSIFMAP: return fail(EOPNOTSUPP);
+    default: if (request >= SIOCBONDENSLAVE && request <= SIOCBONDCHANGEACTIVE) return fail(EOPNOTSUPP);
   }
   return 0;
 }
-const READING = new Set([SIOCGIFFLAGS, SIOCGIFMETRIC, SIOCGIFMTU, SIOCGIFHWADDR, SIOCGIFSLAVE, SIOCGIFINDEX, SIOCGIFTXQLEN, SIOCGIFMAP, SIOCETHTOOL]);
+const READING = new Set([SIOCGIFFLAGS, SIOCGIFMETRIC, SIOCGIFMTU, SIOCGIFHWADDR, SIOCGIFSLAVE, SIOCGIFINDEX, SIOCGIFTXQLEN, SIOCGIFMAP, SIOCETHTOOL,
+  SIOCWANDEV, SIOCBONDSLAVEINFOQUERY, SIOCBONDINFOQUERY, SIOCGHWTSTAMP]);
 const DEVICE_REQUESTS = new Set([
   ...READING, SIOCSIFFLAGS, SIOCSIFMETRIC, SIOCSIFMTU, SIOCSIFNAME, SIOCSIFHWADDR, SIOCSIFHWBROADCAST, SIOCSIFTXQLEN, SIOCADDMULTI, SIOCDELMULTI,
-  SIOCBRADDIF, SIOCBRDELIF,
+  SIOCBRADDIF, SIOCBRDELIF, SIOCSIFSLAVE, SIOCGMIIPHY, SIOCGMIIREG, SIOCSMIIREG, SIOCSIFMAP, SIOCSHWTSTAMP,
+  SIOCBONDENSLAVE, SIOCBONDENSLAVE + 1, SIOCBONDENSLAVE + 2, SIOCBONDCHANGEACTIVE,
 ]);
 
 /** SIOCGIFCONF: every device that has an IPv4 address, one entry per address. */
@@ -238,8 +270,28 @@ function interfaces(task: TaskContext, ns: NetNamespace, arg: number): number {
 
 function bridges(task: TaskContext, ns: NetNamespace, request: number, arg: number): number {
   admin(task, ns);
-  const name = readName(task, arg);
-  if (request === SIOCBRADDBR) {
+  return editBridge(ns, request === SIOCBRADDBR, readName(task, arg));
+}
+/** The way before that: three words, a command and what it needs. */
+function oldBridges(task: TaskContext, ns: NetNamespace, arg: number): number {
+  const { mem } = task;
+  const [command, where, room] = [mem.readU64(arg), mem.readU64(arg + 8), mem.readI32(arg + 16)];
+  switch (command) {
+    case 0: return 1;
+    case 1: {
+      if (room < 0 || room >= 2048 || mem.readU64(arg + 16) > 0xffffffff) fail(ENOMEM);
+      const found = [...ns.devices.values()].filter((d) => d instanceof Bridge).slice(0, room);
+      found.forEach((d, i) => mem.writeU32(where + 4 * i, d.index));
+      return found.length;
+    }
+    case 2: case 3:
+      admin(task, ns);
+      return editBridge(ns, command === 2, readName(task, where));
+    default: return fail(EOPNOTSUPP);
+  }
+}
+function editBridge(ns: NetNamespace, add: boolean, name: ByteString): number {
+  if (add) {
     if (ns.byName(name)) fail(EEXIST);
     ns.addDevice(new Bridge(ns, name));
     return 0;
@@ -301,10 +353,10 @@ const ETHTOOL = {
 const ETH_SS_STATS = 1;
 const PEER_INDEX = 'peer_ifindex';
 
-function ethtool(task: TaskContext, dev: NetDevice, at: number): number {
+function ethtool(task: TaskContext, dev: NetDevice, command: number, at: number): number {
   const { mem } = task;
   const peer = dev instanceof Veth ? dev.peer : null;
-  switch (mem.readU32(at)) {
+  switch (command) {
     case ETHTOOL.GDRVINFO: {
       const w = new Uint8Array(192);
       w.set(toBytes(dev.kind || dev.name));
@@ -341,7 +393,9 @@ function ethtool(task: TaskContext, dev: NetDevice, at: number): number {
       mem.writeU32(at + 4, 1);
       mem.writeU64(at + 8, peer.index);
       return 0;
-    default: return fail(EOPNOTSUPP);
+    default:
+      admin(task, dev.ns);
+      return fail(EOPNOTSUPP);
   }
 }
 
@@ -364,8 +418,12 @@ function inet(task: TaskContext, ns: NetNamespace, request: number, arg: number)
   if (!INET_REQUESTS.has(request)) return null;
   const { mem } = task;
   const name = readName(task, arg);
-  const dev = ns.byName(plain(name)) ?? fail(ENODEV);
   const at = arg + IFNAMSIZ;
+  if (!INET_READING.has(request)) {
+    admin(task, ns);
+    if (mem.readU16(at) !== AF_INET) fail(EINVAL);
+  }
+  const dev = ns.byName(plain(name)) ?? fail(ENODEV);
   let a = dev.addresses4.find((x) => x.label === name);
   if (INET_READING.has(request)) {
     if (!a) return fail(EADDRNOTAVAIL);
@@ -376,10 +434,7 @@ function inet(task: TaskContext, ns: NetNamespace, request: number, arg: number)
     mem.write(at, b);
     return 0;
   }
-  admin(task, ns);
-  const given = mem.read(at, 16);
-  if (request !== SIOCSIFNETMASK && given[0] !== AF_INET) fail(EINVAL);
-  const ip = readIp4(given, 4);
+  const ip = readIp4(mem.read(at, 16), 4);
   if (request === SIOCSIFADDR) {
     if (a) ns.addresses.remove(dev, a);
     if (ip === 0) return 0;
@@ -405,7 +460,6 @@ function inet(task: TaskContext, ns: NetNamespace, request: number, arg: number)
   return 0;
 }
 
-const RTF_UP = 1;
 const RTF_GATEWAY = 2;
 const RTF_HOST = 4;
 const RTF_MSS = 0x40;
@@ -422,11 +476,12 @@ function editRoute(task: TaskContext, ns: NetNamespace, add: boolean, arg: numbe
   const flags = dv.getUint16(56, true);
   const metric = dv.getInt16(80, true);
   const name = dv.getBigUint64(88, true);
-  if (b[8] !== AF_INET) fail(EINVAL);
+  const familyAt = (at: number): number => dv.getUint16(at, true);
+  if (familyAt(8) !== AF_INET) fail(EAFNOSUPPORT);
   const dst = readIp4(b, 12);
-  const gateway = flags & RTF_GATEWAY && (b[24] !== AF_INET || readIp4(b, 28) === 0) ? fail(EINVAL) : readIp4(b, 28);
+  const gateway = familyAt(24) === AF_INET ? readIp4(b, 28) : 0;
   const mask = flags & RTF_HOST ? 0xffffffff : readIp4(b, 44);
-  if (!(flags & RTF_HOST) && b[40] !== AF_INET && b[40] !== 0 && mask !== 0) fail(EINVAL);
+  if (!(flags & RTF_HOST) && familyAt(40) !== AF_INET && (familyAt(40) !== 0 || mask !== 0)) fail(EAFNOSUPPORT);
   const prefix = prefixOf(mask);
   if (network(dst, prefix) !== dst) fail(EINVAL);
   const metrics = new Map<number, number>();
@@ -440,6 +495,7 @@ function editRoute(task: TaskContext, ns: NetNamespace, add: boolean, arg: numbe
     dev = ns.byName(plain(label)) ?? fail(ENODEV);
     if (label.includes(':')) prefsrc = (dev.addresses4.find((a) => a.label === label) ?? fail(ENODEV)).ip;
   }
+  if (add && flags & RTF_GATEWAY && gateway === 0) fail(EINVAL);
   const reject = (flags & RTF_REJECT) !== 0;
   const hops: Hop[] | null = reject || (!(flags & RTF_GATEWAY) && !dev) ? null : [{ dev, gateway: flags & RTF_GATEWAY ? gateway : null, weight: 1, flags: 0 }];
   let type = reject ? RTN_UNREACHABLE : RTN_UNICAST;
@@ -451,8 +507,7 @@ function editRoute(task: TaskContext, ns: NetNamespace, add: boolean, arg: numbe
   });
   const fib = ns.routes.fib(AF_INET);
   if (add) {
-    // The flag is documented as "route usable". Everything that is added is.
-    if (!(flags & RTF_UP) && !reject && !hops) fail(EINVAL);
+    if (!reject && !hops) fail(ENODEV);
     prepare(ns, r, hops);
     fib.add(r, { create: true, exclusive: true, replace: false, append: false });
     ns.routes.changed();
@@ -475,6 +530,7 @@ const ATF_COM = 2;
 const ATF_PERM = 4;
 const ATF_PUBL = 8;
 const ATF_NETMASK = 0x20;
+const ATF_DONTPUB = 0x40;
 
 /** struct arpreq: protocol address, hardware address, flags, netmask, device. See arp(7). */
 function arp(task: TaskContext, ns: NetNamespace, request: number, arg: number): number {
@@ -482,59 +538,72 @@ function arp(task: TaskContext, ns: NetNamespace, request: number, arg: number):
   if (request !== SIOCGARP) admin(task, ns);
   const b = mem.read(arg, 68).slice();
   const dv = new DataView(b.buffer);
-  if (b[0] !== AF_INET) fail(EINVAL);
+  if (dv.getUint16(0, true) !== AF_INET) fail(EPFNOSUPPORT);
   const ip = readIp4(b, 4);
+  const mac = b.slice(18, 32);
+  let type = dv.getUint16(16, true);
   const flags = dv.getInt32(32, true);
-  if (!(flags & ATF_PUBL) && flags & (ATF_NETMASK | 0x40)) fail(EINVAL);
+  if (!(flags & ATF_PUBL) && flags & (ATF_NETMASK | ATF_DONTPUB)) fail(EINVAL);
+  const mask = flags & ATF_NETMASK ? readIp4(b, 40) : 0xffffffff;
+  if (mask !== 0 && mask !== 0xffffffff) fail(EINVAL);
   const end = b.indexOf(0, 52);
-  const name = fromBytes(b, 52, end < 0 ? 68 : end);
-  let dev = name === '' ? null : (ns.byName(name) ?? fail(ENODEV));
+  const name = fromBytes(b, 52, end < 0 ? 67 : end);
+  const dev = name === '' ? null : (ns.byName(name) ?? fail(ENODEV));
+  if (dev) {
+    type ||= dev.type;
+    if (type !== dev.type) fail(EINVAL);
+  }
   const table = ns.ip4.neighbours;
   if (request === SIOCGARP) {
-    if (!dev) fail(ENODEV);
-    const n = table.find(dev!, ip);
+    const n = table.find(dev ?? fail(ENODEV), ip);
     const state = n?.current() ?? 0;
     if (!n || state & NUD_NOARP) return fail(ENXIO);
     const out = new StructWriter(36);
-    out.u16(AF_INET).u16(0).raw(b.subarray(4, 16)).u16(dev!.type).raw(n.mac ?? new Uint8Array(6)).at(32).u32((state & NUD_VALID ? ATF_COM : 0) | (state & NUD_PERMANENT ? ATF_PERM : 0));
+    out.u16(AF_INET).u16(0).raw(b.subarray(4, 16)).u16(n.dev.type).raw(n.mac ?? new Uint8Array(6)).at(32).u32((state & NUD_VALID ? ATF_COM : 0) | (state & NUD_PERMANENT ? ATF_PERM : 0));
     mem.write(arg, out.bytes);
     mem.writeU32(arg + 40, 0xffffffff);
     const label = new Uint8Array(16);
-    label.set(toBytes(dev!.name));
+    label.set(toBytes(n.dev.name));
     mem.write(arg + 52, label);
     return 0;
   }
+  const set = request === SIOCSARP;
   if (flags & ATF_PUBL) {
-    const mask = readIp4(b, 40);
-    if (mask !== 0 && mask !== 0xffffffff) fail(EINVAL);
-    dev ??= routeDevice(ns, ip);
-    const at = table.proxies.findIndex((p) => p.dev === dev && p.ip === ip);
-    if (request === SIOCDARP) {
-      if (at < 0) fail(ENXIO);
+    let where = dev;
+    // Whoever gives one of our own hardware addresses means the device that has it.
+    if (set && !dev && flags & ATF_COM) where = [...ns.devices.values()].find((d) => d.type === type && sameStart(d.address, mac)) ?? fail(ENODEV);
+    if (mask === 0) {
+      // For everything that is reachable through another device.
+      (where?.conf4 ?? ns.sysctl.all4).proxy_arp = set ? 1 : 0;
+      return 0;
+    }
+    const at = table.proxies.findIndex((p) => p.dev === where && p.ip === ip);
+    if (!set) {
+      if (at < 0) fail(ENOENT);
       table.proxies.splice(at, 1);
-    } else if (at < 0) table.proxies.push({ dev, ip, flags: 0 });
+    } else if (at < 0) table.proxies.unshift({ dev: where, ip, flags: 0 });
     return 0;
   }
-  dev ??= routeDevice(ns, ip);
-  if (request === SIOCDARP) {
-    const n = table.find(dev, ip);
-    if (!n || !(n.current() & ~NUD_NOARP)) return fail(ENXIO);
-    table.remove(n);
-    return 0;
+  const by = dev ?? routeDevice(ns, ip);
+  if (!set) {
+    const n = table.find(by, ip);
+    const known = n && n.current() & ~NUD_NOARP;
+    if (n && !(n.current() & NUD_NOARP)) table.remove(n);
+    return known ? 0 : fail(ENXIO);
   }
-  if (!(flags & ATF_COM)) fail(EINVAL);
-  if (dv.getUint16(16, true) !== dev.type) fail(EINVAL);
-  if (dev.flags & IFF_NOARP && dev.type !== ARPHRD_ETHER) fail(EINVAL);
-  const n = table.get(dev, ip);
-  n.learn(b.slice(18, 18 + dev.address.length), flags & ATF_PERM ? NUD_PERMANENT : NUD_STALE);
+  if (type !== by.type) fail(EINVAL);
+  // All of the loopback device is one neighbour.
+  const n = table.get(by, by.type === ARPHRD_LOOPBACK ? 0 : ip);
+  if (!(flags & (ATF_COM | ATF_PERM))) fail(EINVAL);
+  n.learn(mac.slice(0, by.address.length), flags & ATF_PERM ? NUD_PERMANENT : NUD_STALE);
   ns.neighbourChanged(n, false);
   return 0;
 }
-/** The device behind which an address is. */
-function routeDevice(ns: NetNamespace, ip: Ip): NetDevice {
-  const r = ns.routes.lookup({ dst: ip, src: null, oif: 0, iif: 0, tos: 0, mark: 0, uid: 0, protocol: 0, sport: 0, dport: 0, minScope: RT_SCOPE_LINK });
-  if (typeof r === 'number') return fail(-r);
-  return r.hops[0]?.dev ?? fail(EINVAL);
+const sameStart = (a: Uint8Array, b: Uint8Array): boolean => a.every((x, i) => x === b[i]);
+/** The device behind which an address is. Our own are behind the loopback device. */
+function routeDevice(ns: NetNamespace, ip: Ip4): NetDevice {
+  const path = ns.routes.output(query(ip));
+  return typeof path === 'number' ? fail(-path) : path.dev;
 }
 
 // ---- IPv6: struct in6_ifreq and struct in6_rtmsg

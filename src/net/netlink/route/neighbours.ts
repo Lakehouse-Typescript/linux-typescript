@@ -8,7 +8,7 @@ import type { FdbEntry } from '../../bridge.ts';
 import { AF_BRIDGE, AF_INET, AF_INET6, AF_UNSPEC } from '../../constants.ts';
 import type { NetDevice } from '../../device.ts';
 import { NUD_FAILED, NUD_NOARP, NUD_NONE, NUD_PERMANENT, NUD_REACHABLE, NUD_VALID } from '../../neighbour.ts';
-import type { Neighbour } from '../../neighbour.ts';
+import type { Neighbour, Proxy } from '../../neighbour.ts';
 import { refuse, Writer } from '../attributes.ts';
 import type { Answer, Reply } from '../socket.ts';
 import { NLM_F_CREATE, NLM_F_EXCL, NLM_F_REPLACE } from '../socket.ts';
@@ -37,9 +37,9 @@ export function neighbourMessage(n: Neighbour, gone = false): Reply {
   if (n.origin !== 0) w.u8(NDA.PROTOCOL, n.origin);
   return { type: gone ? RTM_DELNEIGH : RTM_NEWNEIGH, body: w.finish() };
 }
-function proxyMessage(p: { dev: NetDevice; ip: Ip; flags: number }): Reply {
+function proxyMessage(p: Proxy): Reply {
   const w = new Writer();
-  header(w, typeof p.ip === 'number' ? AF_INET : AF_INET6, p.dev.index, NUD_NONE, p.flags | NTF_PROXY, 1);
+  header(w, typeof p.ip === 'number' ? AF_INET : AF_INET6, p.dev?.index ?? 0, NUD_NONE, p.flags | NTF_PROXY, 1);
   w.ip(NDA.DST, p.ip);
   return { type: RTM_NEWNEIGH, body: w.finish() };
 }
@@ -65,7 +65,7 @@ export const newNeighbour: Handler = {
     const index = head.getInt32(4, true);
     const dev = index === 0 ? refuse(EINVAL, 'Device not specified') : q.device(index);
     if (flags & NTF_PROXY) {
-      if (!all.proxies.some((p) => p.dev === dev && p.ip === ip)) all.proxies.push({ dev, ip, flags: flags & ~NTF_PROXY });
+      if (!all.proxies.some((p) => p.dev === dev && p.ip === ip)) all.proxies.unshift({ dev, ip, flags: flags & ~NTF_PROXY });
       return;
     }
     const mac = a.get(NDA.LLADDR)?.bytes;
@@ -126,7 +126,7 @@ export const getNeighbour: Handler = {
     const proxies = (q.head.getUint8(10) & NTF_PROXY) !== 0;
     const index = q.attributes.get(NDA.IFINDEX)?.u32 ?? 0;
     const master = q.attributes.get(NDA.MASTER)?.u32 ?? 0;
-    const wanted = (d: NetDevice): boolean => (index === 0 || d.index === index) && (master === 0 || d.master?.index === master);
+    const wanted = (d: NetDevice | null): boolean => (index === 0 || d?.index === index) && (master === 0 || d?.master?.index === master);
     for (const f of [AF_INET, AF_INET6]) {
       if (q.family !== AF_UNSPEC && q.family !== f) continue;
       const all = q.ns.neighbours(f);

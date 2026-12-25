@@ -183,6 +183,12 @@ export class Neighbour {
 }
 
 /** The neighbours of one family in one namespace. */
+export interface Proxy {
+  dev: NetDevice | null;
+  ip: Ip;
+  flags: number;
+}
+
 export class NeighbourTable {
   readonly ns: NetNamespace;
   readonly family: number;
@@ -193,8 +199,8 @@ export class NeighbourTable {
   /** Tells the sender of a packet that nobody answered. */
   readonly unreachable: (p: Packet) => void;
   private readonly byDevice = new Map<NetDevice, Map<Ip, Neighbour>>();
-  /** Addresses that we answer for on behalf of others (`ip neigh add proxy`). */
-  readonly proxies: { dev: NetDevice; ip: Ip; flags: number }[] = [];
+  /** Addresses that we answer for on behalf of others (`ip neigh add proxy`), on one device or on all. */
+  readonly proxies: Proxy[] = [];
 
   constructor(ns: NetNamespace, family: number, solicit: (n: Neighbour) => void, unreachable: (p: Packet) => void) {
     this.ns = ns;

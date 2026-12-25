@@ -1,0 +1,234 @@
+# who knows what
+  packet, nothing, 0: 12
+  packet, nothing, 1: 40 41
+  packet, nothing, EAFNOSUPPORT: b c
+  packet, nothing, EFAULT: 46
+  packet, nothing, EINVAL: 16 18 1a 1c
+  packet, nothing, ENODEV: 10 13 15 17 19 1b 1d 1e 21 24 27 29 30 31 32 33 37 42 43 47 48 49 4a 70 71 90 91 92 93 94 95 b0 b1
+  packet, nothing, ENOENT: 6 7
+  packet, nothing, EPFNOSUPPORT: 53 54 55
+  packet, lo, 0: 12 13 15 16 17 18 19 1a 1b 1d 21 27 33 42 43 70
+  packet, lo, EAFNOSUPPORT: b c
+  packet, lo, EFAULT: 46 b0
+  packet, lo, EINVAL: 1c 24 29 30 31 32 37
+  packet, lo, ENODEV: 10
+  packet, lo, ENOENT: 6 7
+  packet, lo, ENOTSUP: 1e 40 41 47 48 49 4a 71 90 91 92 93 94 95 b1
+  packet, lo, EPFNOSUPPORT: 53 54 55
+  packet, an entry, 0: 12
+  packet, an entry, EAFNOSUPPORT: b c
+  packet, an entry, EFAULT: 46
+  packet, an entry, EINVAL: 16 18 1a 1c 53 54 55
+  packet, an entry, ENODEV: 10 13 15 17 19 1b 1d 1e 21 24 27 29 30 31 32 33 37 42 43 47 48 49 4a 70 71 90 91 92 93 94 95 b0 b1
+  packet, an entry, ENOENT: 6 7
+  packet, an entry, ENOTSUP: 40 41
+  packet, an entry without a device, 0: 12
+  packet, an entry without a device, EAFNOSUPPORT: b c
+  packet, an entry without a device, EFAULT: 40 41 46
+  packet, an entry without a device, EINVAL: 16 18 1a 1c 55
+  packet, an entry without a device, ENODEV: 10 13 15 17 19 1b 1d 1e 21 24 27 29 30 31 32 33 37 42 43 47 48 49 4a 54 70 71 90 91 92 93 94 95 b0 b1
+  packet, an entry without a device, ENOENT: 6 7
+  packet, an entry without a device, ENXIO: 53
+  udp, nothing, 0: 12
+  udp, nothing, 1: 40 41
+  udp, nothing, EAFNOSUPPORT: b c
+  udp, nothing, EFAULT: 46
+  udp, nothing, EINVAL: 16 18 1a 1c 34 35
+  udp, nothing, ENODEV: 10 13 15 17 19 1b 1d 1e 21 24 27 29 30 31 32 33 37 42 43 47 48 49 4a 70 71 90 91 92 93 94 95 b0 b1
+  udp, nothing, ENOENT: 6 7
+  udp, nothing, EPFNOSUPPORT: 53 54 55
+  udp, lo, 0: 12 13 15 16 17 18 19 1a 1b 1d 21 27 33 42 43 70
+  udp, lo, EAFNOSUPPORT: b c
+  udp, lo, EFAULT: 46 b0
+  udp, lo, EINVAL: 1c 24 29 30 31 32 34 35 37
+  udp, lo, ENODEV: 10
+  udp, lo, ENOENT: 6 7
+  udp, lo, ENOTSUP: 1e 40 41 47 48 49 4a 71 90 91 92 93 94 95 b1
+  udp, lo, EPFNOSUPPORT: 53 54 55
+  udp, an entry, 0: 12
+  udp, an entry, EAFNOSUPPORT: b c
+  udp, an entry, EFAULT: 46
+  udp, an entry, EINVAL: 16 18 1a 1c 34 35 53 54 55
+  udp, an entry, ENODEV: 10 13 15 17 19 1b 1d 1e 21 24 27 29 30 31 32 33 37 42 43 47 48 49 4a 70 71 90 91 92 93 94 95 b0 b1
+  udp, an entry, ENOENT: 6 7
+  udp, an entry, ENOTSUP: 40 41
+  udp, an entry without a device, 0: 12
+  udp, an entry without a device, EAFNOSUPPORT: b c
+  udp, an entry without a device, EFAULT: 40 41 46
+  udp, an entry without a device, EINVAL: 16 18 1a 1c 34 35 55
+  udp, an entry without a device, ENODEV: 10 13 15 17 19 1b 1d 1e 21 24 27 29 30 31 32 33 37 42 43 47 48 49 4a 54 70 71 90 91 92 93 94 95 b0 b1
+  udp, an entry without a device, ENOENT: 6 7
+  udp, an entry without a device, ENXIO: 53
+  unix, nothing, 0: 12
+  unix, nothing, 1: 40 41
+  unix, nothing, EFAULT: 46
+  unix, nothing, ENODEV: 10 13 1d 1e 21 24 27 29 30 31 32 33 37 42 43 47 48 49 4a 70 71 90 91 92 93 94 95 b0 b1
+  unix, nothing, ENOTSUP: 5
+  unix, lo, 0: 12 13 1d 21 27 33 42 43 70
+  unix, lo, EFAULT: 46 b0
+  unix, lo, EINVAL: 24 29 30 31 32 37
+  unix, lo, ENODEV: 10
+  unix, lo, ENOTSUP: 5 1e 40 41 47 48 49 4a 71 90 91 92 93 94 95 b1
+  unix, an entry, 0: 12
+  unix, an entry, EFAULT: 46
+  unix, an entry, ENODEV: 10 13 1d 1e 21 24 27 29 30 31 32 33 37 42 43 47 48 49 4a 70 71 90 91 92 93 94 95 b0 b1
+  unix, an entry, ENOTSUP: 5 40 41
+  unix, an entry without a device, 0: 12
+  unix, an entry without a device, EFAULT: 40 41 46
+  unix, an entry without a device, ENODEV: 10 13 1d 1e 21 24 27 29 30 31 32 33 37 42 43 47 48 49 4a 70 71 90 91 92 93 94 95 b0 b1
+  unix, an entry without a device, ENOTSUP: 5
+  netlink, nothing, 0: 12
+  netlink, nothing, 1: 40 41
+  netlink, nothing, EFAULT: 46
+  netlink, nothing, ENODEV: 10 13 1d 1e 21 24 27 29 30 31 32 33 37 42 43 47 48 49 4a 70 71 90 91 92 93 94 95 b0 b1
+  netlink, lo, 0: 12 13 1d 21 27 33 42 43 70
+  netlink, lo, EFAULT: 46 b0
+  netlink, lo, EINVAL: 24 29 30 31 32 37
+  netlink, lo, ENODEV: 10
+  netlink, lo, ENOTSUP: 1e 40 41 47 48 49 4a 71 90 91 92 93 94 95 b1
+  netlink, an entry, 0: 12
+  netlink, an entry, EFAULT: 46
+  netlink, an entry, ENODEV: 10 13 1d 1e 21 24 27 29 30 31 32 33 37 42 43 47 48 49 4a 70 71 90 91 92 93 94 95 b0 b1
+  netlink, an entry, ENOTSUP: 40 41
+  netlink, an entry without a device, 0: 12
+  netlink, an entry without a device, EFAULT: 40 41 46
+  netlink, an entry without a device, ENODEV: 10 13 1d 1e 21 24 27 29 30 31 32 33 37 42 43 47 48 49 4a 70 71 90 91 92 93 94 95 b0 b1
+  tcp: 8905=0 8906=ENOENT 8907=ENOENT 8934=EINVAL 8935=EINVAL 8915=ENODEV 890b=EAFNOSUPPORT 8954=EPFNOSUPPORT 89e1=ENOTTY 89ef=ENOTTY
+  raw: 8905=ENOTTY 8906=ENOENT 8907=ENOENT 8934=EINVAL 8935=EINVAL 8915=ENODEV 890b=EAFNOSUPPORT 8954=EPFNOSUPPORT 89e1=ENOTTY 89ef=ENOTTY
+  unix stream: 8905=0 8906=ENOTTY 8907=ENOTTY 8934=ENOTTY 8935=ENOTTY 8915=ENOTTY 890b=ENOTTY 8954=ENOTTY 89e1=ENOTTY 89ef=ENOTTY
+# addresses
+  made 0
+  up v0 0
+  up v1 0
+  up lo 0
+  address 0
+  mask 0
+  mask without a family EINVAL
+  other end 0
+  broadcast 0
+  8915 0 10.0.0.1
+  8917 0 10.0.0.2
+  8919 0 10.0.0.255
+  891b 0 255.255.255.0
+# ARP entries
+  plain: set 0, get 0 10.0.0.3 020000000003 flags 6 on v0, delete 0, again ENXIO | ['10.0.0.3 0x1 0x6 02:00:00:00:00:03 * v0']
+  without a device: set 0, get ENODEV , delete 0, again ENXIO | ['10.0.0.4 0x1 0x6 02:00:00:00:00:03 * v0']
+  far away: set ENETUNREACH, get ENODEV , delete ENETUNREACH, again ENETUNREACH | []
+  our own: set EINVAL, get ENODEV , delete ENXIO, again ENXIO | []
+  loopback: set EINVAL, get ENODEV , delete ENXIO, again ENXIO | []
+  other family: set EPFNOSUPPORT, get EPFNOSUPPORT , delete EPFNOSUPPORT, again EPFNOSUPPORT | []
+  type 0: set 0, get 0 10.0.0.5 020000000003 flags 6 on v0, delete 0, again ENXIO | ['10.0.0.5 0x1 0x6 02:00:00:00:00:03 * v0']
+  type 772: set EINVAL, get EINVAL , delete EINVAL, again EINVAL | []
+  no such device: set ENODEV, get ENODEV , delete ENODEV, again ENODEV | []
+  no flags: set EINVAL, get 0 10.0.0.6 000000000000 flags 0 on v0, delete ENXIO, again ENXIO | []
+  complete: set 0, get 0 10.0.0.6 020000000003 flags 2 on v0, delete 0, again ENXIO | ['10.0.0.6 0x1 0x2 02:00:00:00:00:03 * v0']
+  permanent: set 0, get 0 10.0.0.7 020000000003 flags 6 on v0, delete 0, again ENXIO | ['10.0.0.7 0x1 0x6 02:00:00:00:00:03 * v0']
+  mask, not published: set EINVAL, get EINVAL , delete EINVAL, again EINVAL | []
+  do not publish: set EINVAL, get EINVAL , delete EINVAL, again EINVAL | []
+  magic: set 0, get 0 10.0.0.8 020000000003 flags 2 on v0, delete 0, again ENXIO | ['10.0.0.8 0x1 0x2 02:00:00:00:00:03 * v0']
+  trailers: set 0, get 0 10.0.0.8 020000000003 flags 2 on v0, delete 0, again ENXIO | ['10.0.0.8 0x1 0x2 02:00:00:00:00:03 * v0']
+  group: set 0, get 0 224.0.0.1 020000000003 flags 6 on v0, delete 0, again ENXIO | ['224.0.0.1 0x1 0x6 02:00:00:00:00:03 * v0']
+  everybody: set 0, get 0 255.255.255.255 020000000003 flags 6 on v0, delete 0, again ENXIO | ['255.255.255.255 0x1 0x6 02:00:00:00:00:03 * v0']
+  nobody: set 0, get 0 0.0.0.0 020000000003 flags 6 on v0, delete 0, again ENXIO | ['0.0.0.0 0x1 0x6 02:00:00:00:00:03 * v0']
+  published: set 0 | ['10.0.0.20 0x1 0xc 00:00:00:00:00:00 * v0'] | []
+    again: set 0 get ENXIO | ['10.0.0.20 0x1 0xc 00:00:00:00:00:00 * v0'] | []
+    gone: delete 0 delete ENOENT | [] | []
+  published everywhere: set 0 | ['10.0.0.20 0x0 0xc 00:00:00:00:00:00 * *'] | []
+    again: set 0 get ENODEV | ['10.0.0.20 0x0 0xc 00:00:00:00:00:00 * *'] | []
+    gone: delete 0 delete ENOENT | [] | []
+  published for an address of ours: set 0 | ['10.0.0.20 0x1 0xc 00:00:00:00:00:00 * v0'] | []
+    again: set 0 get ENODEV | ['10.0.0.20 0x1 0xc 00:00:00:00:00:00 * v0'] | []
+    gone: delete ENOENT delete ENOENT | ['10.0.0.20 0x1 0xc 00:00:00:00:00:00 * v0'] | []
+  published, type 0: set 0 | ['10.0.0.20 0x0 0xc 00:00:00:00:00:00 * *', '10.0.0.20 0x1 0xc 00:00:00:00:00:00 * v0'] | []
+    again: set 0 get ENODEV | ['10.0.0.20 0x0 0xc 00:00:00:00:00:00 * *', '10.0.0.20 0x1 0xc 00:00:00:00:00:00 * v0'] | []
+    gone: delete 0 delete ENOENT | ['10.0.0.20 0x1 0xc 00:00:00:00:00:00 * v0'] | []
+  published for an address of ours, type 0: set ENODEV | ['10.0.0.20 0x1 0xc 00:00:00:00:00:00 * v0'] | []
+    again: set ENODEV get ENODEV | ['10.0.0.20 0x1 0xc 00:00:00:00:00:00 * v0'] | []
+    gone: delete ENOENT delete ENOENT | ['10.0.0.20 0x1 0xc 00:00:00:00:00:00 * v0'] | []
+  published for loopback: set 0 | ['10.0.0.20 0x1 0xc 00:00:00:00:00:00 * v0', '10.0.0.20 0x304 0xc 00:00:00:00:00:00 * lo'] | []
+    again: set 0 get ENODEV | ['10.0.0.20 0x1 0xc 00:00:00:00:00:00 * v0', '10.0.0.20 0x304 0xc 00:00:00:00:00:00 * lo'] | []
+    gone: delete ENOENT delete ENOENT | ['10.0.0.20 0x1 0xc 00:00:00:00:00:00 * v0', '10.0.0.20 0x304 0xc 00:00:00:00:00:00 * lo'] | []
+  one address: set 0 | ['10.0.0.20 0x0 0xc 00:00:00:00:00:00 * *', '10.0.0.20 0x1 0xc 00:00:00:00:00:00 * v0', '10.0.0.20 0x304 0xc 00:00:00:00:00:00 * lo'] | []
+    again: set 0 get ENODEV | ['10.0.0.20 0x0 0xc 00:00:00:00:00:00 * *', '10.0.0.20 0x1 0xc 00:00:00:00:00:00 * v0', '10.0.0.20 0x304 0xc 00:00:00:00:00:00 * lo'] | []
+    gone: delete 0 delete ENOENT | ['10.0.0.20 0x1 0xc 00:00:00:00:00:00 * v0', '10.0.0.20 0x304 0xc 00:00:00:00:00:00 * lo'] | []
+  one address, with a family: set 0 | ['10.0.0.20 0x1 0xc 00:00:00:00:00:00 * v0', '10.0.0.20 0x304 0xc 00:00:00:00:00:00 * lo'] | []
+    again: set 0 get ENXIO | ['10.0.0.20 0x1 0xc 00:00:00:00:00:00 * v0', '10.0.0.20 0x304 0xc 00:00:00:00:00:00 * lo'] | []
+    gone: delete 0 delete ENOENT | ['10.0.0.20 0x304 0xc 00:00:00:00:00:00 * lo'] | []
+  a network: set EINVAL | ['10.0.0.20 0x304 0xc 00:00:00:00:00:00 * lo'] | []
+    again: set EINVAL get EINVAL | ['10.0.0.20 0x304 0xc 00:00:00:00:00:00 * lo'] | []
+    gone: delete EINVAL delete EINVAL | ['10.0.0.20 0x304 0xc 00:00:00:00:00:00 * lo'] | []
+  all addresses: set 0 | ['10.0.0.20 0x304 0xc 00:00:00:00:00:00 * lo'] | ['all']
+    again: set 0 get ENODEV | ['10.0.0.20 0x304 0xc 00:00:00:00:00:00 * lo'] | ['all']
+    gone: delete 0 delete 0 | ['10.0.0.20 0x304 0xc 00:00:00:00:00:00 * lo'] | []
+  all addresses on v0: set 0 | ['10.0.0.20 0x304 0xc 00:00:00:00:00:00 * lo'] | ['v0']
+    again: set 0 get ENXIO | ['10.0.0.20 0x304 0xc 00:00:00:00:00:00 * lo'] | ['v0']
+    gone: delete 0 delete 0 | ['10.0.0.20 0x304 0xc 00:00:00:00:00:00 * lo'] | []
+  all addresses for ours: set 0 | ['10.0.0.20 0x304 0xc 00:00:00:00:00:00 * lo'] | ['v0']
+    again: set 0 get ENODEV | ['10.0.0.20 0x304 0xc 00:00:00:00:00:00 * lo'] | ['v0']
+    gone: delete 0 delete 0 | ['10.0.0.20 0x304 0xc 00:00:00:00:00:00 * lo'] | ['v0']
+  an address, but mask 0: set 0 | ['10.0.0.20 0x304 0xc 00:00:00:00:00:00 * lo'] | ['all', 'v0']
+    again: set 0 get ENODEV | ['10.0.0.20 0x304 0xc 00:00:00:00:00:00 * lo'] | ['all', 'v0']
+    gone: delete 0 delete 0 | ['10.0.0.20 0x304 0xc 00:00:00:00:00:00 * lo'] | ['v0']
+  far away: set 0 | ['10.0.0.20 0x304 0xc 00:00:00:00:00:00 * lo', '8.8.8.8 0x1 0xc 00:00:00:00:00:00 * v0'] | ['v0']
+    again: set 0 get ENXIO | ['10.0.0.20 0x304 0xc 00:00:00:00:00:00 * lo', '8.8.8.8 0x1 0xc 00:00:00:00:00:00 * v0'] | ['v0']
+    gone: delete 0 delete ENOENT | ['10.0.0.20 0x304 0xc 00:00:00:00:00:00 * lo'] | ['v0']
+  nobody: set 0 | ['0.0.0.0 0x1 0xc 00:00:00:00:00:00 * v0', '10.0.0.20 0x304 0xc 00:00:00:00:00:00 * lo'] | ['v0']
+    again: set 0 get ENXIO | ['0.0.0.0 0x1 0xc 00:00:00:00:00:00 * v0', '10.0.0.20 0x304 0xc 00:00:00:00:00:00 * lo'] | ['v0']
+    gone: delete 0 delete ENOENT | ['10.0.0.20 0x304 0xc 00:00:00:00:00:00 * lo'] | ['v0']
+  nobody anywhere: set 0 | ['0.0.0.0 0x0 0xc 00:00:00:00:00:00 * *', '10.0.0.20 0x304 0xc 00:00:00:00:00:00 * lo'] | ['v0']
+    again: set 0 get ENODEV | ['0.0.0.0 0x0 0xc 00:00:00:00:00:00 * *', '10.0.0.20 0x304 0xc 00:00:00:00:00:00 * lo'] | ['v0']
+    gone: delete 0 delete ENOENT | ['10.0.0.20 0x304 0xc 00:00:00:00:00:00 * lo'] | ['v0']
+  a mask without the flag: set 0 | ['10.0.0.20 0x1 0xc 00:00:00:00:00:00 * v0', '10.0.0.20 0x304 0xc 00:00:00:00:00:00 * lo'] | ['v0']
+    again: set 0 get ENXIO | ['10.0.0.20 0x1 0xc 00:00:00:00:00:00 * v0', '10.0.0.20 0x304 0xc 00:00:00:00:00:00 * lo'] | ['v0']
+    gone: delete 0 delete ENOENT | ['10.0.0.20 0x304 0xc 00:00:00:00:00:00 * lo'] | ['v0']
+  another address: set 0 set 0 | ['10.0.0.20 0x304 0xc 00:00:00:00:00:00 * lo', '10.0.0.30 0x1 0x2 02:00:00:00:00:04 * v0'] | ['v0']
+  and back: set 0 delete 0 | ['10.0.0.20 0x304 0xc 00:00:00:00:00:00 * lo'] | ['v0']
+  on loopback: set 0 get ENXIO delete ENXIO | ['0.0.0.0 0x304 0x6 02:00:00:00:00:03 * lo', '10.0.0.20 0x304 0xc 00:00:00:00:00:00 * lo'] | ['v0']
+  type 0 by the route: set EINVAL delete ENXIO | ['0.0.0.0 0x304 0x6 02:00:00:00:00:03 * lo', '10.0.0.20 0x304 0xc 00:00:00:00:00:00 * lo'] | ['v0']
+  a device that is down: set 0 | ['0.0.0.0 0x304 0x6 02:00:00:00:00:03 * lo', '10.0.0.20 0x304 0xc 00:00:00:00:00:00 * lo', '10.0.0.3 0x1 0x6 02:00:00:00:00:03 * v1'] | ['v0']
+  with a label: 8916=0 8955=ENODEV 8930=EINVAL 8921=0 8933=0 8915=EADDRNOTAVAIL 8915=0
+# routes
+  plain: 890b=0 890b=EEXIST 890c=0 890c=ESRCH 890b=ENOTTY
+  no family: 890b=EAFNOSUPPORT 890b=EAFNOSUPPORT 890c=EAFNOSUPPORT 890c=EAFNOSUPPORT 890b=ENOTTY
+  router without a family: 890b=EINVAL 890b=EINVAL 890c=ESRCH 890c=ESRCH 890b=ENOTTY
+  mask without a family: 890b=EAFNOSUPPORT 890b=EAFNOSUPPORT 890c=EAFNOSUPPORT 890c=EAFNOSUPPORT 890b=ENOTTY
+  mask of another family: 890b=EAFNOSUPPORT 890b=EAFNOSUPPORT 890c=EAFNOSUPPORT 890c=EAFNOSUPPORT 890b=ENOTTY
+  mask with a hole: 890b=EINVAL 890b=EINVAL 890c=EINVAL 890c=EINVAL 890b=ENOTTY
+  more than the mask: 890b=EINVAL 890b=EINVAL 890c=EINVAL 890c=EINVAL 890b=ENOTTY
+  without a device: 890b=ENODEV 890b=ENODEV 890c=ESRCH 890c=ESRCH 890b=ENOTTY
+  no such device: 890b=ENODEV 890b=ENODEV 890c=ENODEV 890c=ENODEV 890b=ENOTTY
+  router: 890b=0 890b=EEXIST 890c=0 890c=ESRCH 890b=ENOTTY
+  router far away: 890b=ENETUNREACH 890b=ENETUNREACH 890c=ESRCH 890c=ESRCH 890b=ENOTTY
+  not up: 890b=0 890b=EEXIST 890c=0 890c=ESRCH 890b=ENOTTY
+  refuse: 890b=0 890b=EEXIST 890c=0 890c=ESRCH 890b=ENOTTY
+# bridges
+  version 1 1 no such call ENOTSUP ENOTSUP
+  add 0 again EEXIST EEXIST
+  list 1 True 0
+  add another way 0
+  list of [(0, 0), (1, 1), (8, 2), (1024, 2), (2047, 2), (2048, 'ENOMEM'), (2049, 'ENOMEM'), (4096, 'ENOMEM'), (5000, 'ENOMEM'), (-1, 'ENOMEM'), (4294967296, 'ENOMEM'), (4294967301, 'ENOMEM')] EFAULT
+  names [(b'v0', 'EEXIST'), (b'', 'EINVAL'), (b'a/b', 'EINVAL'), (b'abcdefghijklmnopqrstu', 0), (b'x%d', 0)] [('a/b', 'EINVAL'), ('', 'EINVAL'), ('y%d', 0)]
+  now ['abcdefghijklmno', 'br7', 'br8', 'x0', 'y0']
+  remove 0 again ENXIO no bridge EPERM another way 0
+  abcdefghijklmno up 0 remove EBUSY down 0 remove 0
+  x0 up 0 remove EBUSY down 0 remove 0
+  y0 up 0 remove EBUSY down 0 remove 0
+# drivers
+  lo: 8930=EINVAL 8937=EINVAL 8946=ENOTSUP 8947=ENOTSUP 8948=ENOTSUP 8949=ENOTSUP 894a=ENOTSUP 8970=0 8971=ENOTSUP 8990=ENOTSUP 8994=ENOTSUP 89b0=ENOTSUP 89b1=ENOTSUP 89f0=ENOTSUP 89ff=ENOTSUP
+  lo with a bad pointer: 8930=EINVAL 8937=EINVAL 8946=EFAULT 8947=ENOTSUP 8948=ENOTSUP 8949=ENOTSUP 894a=ENOTSUP 8970=0 8971=ENOTSUP 8990=ENOTSUP 8994=ENOTSUP 89b0=EFAULT 89b1=ENOTSUP 89f0=ENOTSUP 89ff=ENOTSUP
+  v0: 8930=EINVAL 8937=EINVAL 8946=ENOTSUP 8947=ENOTSUP 8948=ENOTSUP 8949=ENOTSUP 894a=ENOTSUP 8970=0 8971=ENOTSUP 8990=ENOTSUP 8994=ENOTSUP 89b0=ENOTSUP 89b1=ENOTSUP 89f0=ENOTSUP 89ff=ENOTSUP
+  v0 with a bad pointer: 8930=EINVAL 8937=EINVAL 8946=EFAULT 8947=ENOTSUP 8948=ENOTSUP 8949=ENOTSUP 894a=ENOTSUP 8970=0 8971=ENOTSUP 8990=ENOTSUP 8994=ENOTSUP 89b0=EFAULT 89b1=ENOTSUP 89f0=ENOTSUP 89ff=ENOTSUP
+  nope: 8930=ENODEV 8937=ENODEV 8946=ENODEV 8947=ENODEV 8948=ENODEV 8949=ENODEV 894a=ENODEV 8970=ENODEV 8971=ENODEV 8990=ENODEV 8994=ENODEV 89b0=ENODEV 89b1=ENODEV 89f0=ENODEV 89ff=ENODEV
+  nope with a bad pointer: 8930=ENODEV 8937=ENODEV 8946=EFAULT 8947=ENODEV 8948=ENODEV 8949=ENODEV 894a=ENODEV 8970=ENODEV 8971=ENODEV 8990=ENODEV 8994=ENODEV 89b0=ENODEV 89b1=ENODEV 89f0=ENODEV 89ff=ENODEV
+  stamps out ['ERANGE', 'ENOTSUP', 'ENOTSUP', 'ENOTSUP', 'ENOTSUP', 'ERANGE', 'ERANGE'] in ['ERANGE', 'ENOTSUP', 'ENOTSUP', 'ENOTSUP', 'ENOTSUP', 'ENOTSUP', 'ENOTSUP', 'ENOTSUP', 'ENOTSUP', 'ENOTSUP', 'ENOTSUP', 'ENOTSUP', 'ENOTSUP', 'ENOTSUP', 'ENOTSUP', 'ENOTSUP', 'ENOTSUP', 'ERANGE', 'ERANGE'] flags ['ENOTSUP', 'ENOTSUP', 'EINVAL', 'EINVAL', 'EINVAL'] EINVAL ERANGE
+  no argument: 8910=EFAULT 8912=EFAULT 8913=EFAULT 8915=EFAULT 8940=EFAULT 8946=EFAULT 8954=EFAULT 890b=EFAULT 89a0=EFAULT 89f0=EFAULT
+# without privileges
+  plain: 8955=EPERM 8954=ENXIO 8953=EPERM
+  other family: 8955=EPERM 8954=EPFNOSUPPORT 8953=EPERM
+  no such device: 8955=EPERM 8954=ENODEV 8953=EPERM
+  lo, family 0: 8914=EPERM 8916=EPERM 8918=EPERM 891a=EPERM 891c=EPERM 891e=EPERM 8922=EPERM 8923=EPERM 8924=EPERM 8929=EINVAL 8930=EPERM 8931=EPERM 8937=EPERM 8943=EPERM 8946=EFAULT 8947=EPERM 8948=EPERM 8949=EPERM 894a=ENOTSUP 894b=ENOTTY 894c=EPERM 8971=EPERM 8990=EPERM 8991=EPERM 8992=EPERM 8993=ENOTSUP 8994=ENOTSUP 8995=EPERM 89a0=EPERM 89a1=EPERM 89a2=EPERM 89b0=EPERM 89b1=ENOTSUP 89f0=ENOTSUP
+  lo, family 2: 8914=EPERM 8916=EPERM 8918=EPERM 891a=EPERM 891c=EPERM 891e=EPERM 8922=EPERM 8923=EPERM 8924=EPERM 8929=EINVAL 8930=EPERM 8931=EPERM 8937=EPERM 8943=EPERM 8946=EFAULT 8947=EPERM 8948=EPERM 8949=EPERM 894a=ENOTSUP 894b=ENOTTY 894c=EPERM 8971=EPERM 8990=EPERM 8991=EPERM 8992=EPERM 8993=ENOTSUP 8994=ENOTSUP 8995=EPERM 89a0=EPERM 89a1=EPERM 89a2=EPERM 89b0=EPERM 89b1=ENOTSUP 89f0=ENOTSUP
+  nope, family 0: 8914=EPERM 8916=EPERM 8918=EPERM 891a=EPERM 891c=EPERM 891e=EPERM 8922=EPERM 8923=EPERM 8924=EPERM 8929=ENODEV 8930=EPERM 8931=EPERM 8937=EPERM 8943=EPERM 8946=EFAULT 8947=EPERM 8948=EPERM 8949=EPERM 894a=ENODEV 894b=ENOTTY 894c=EPERM 8971=EPERM 8990=EPERM 8991=EPERM 8992=EPERM 8993=ENODEV 8994=ENODEV 8995=EPERM 89a0=EPERM 89a1=EPERM 89a2=EPERM 89b0=EPERM 89b1=ENODEV 89f0=ENODEV
+  nope, family 2: 8914=EPERM 8916=EPERM 8918=EPERM 891a=EPERM 891c=EPERM 891e=EPERM 8922=EPERM 8923=EPERM 8924=EPERM 8929=ENODEV 8930=EPERM 8931=EPERM 8937=EPERM 8943=EPERM 8946=EFAULT 8947=EPERM 8948=EPERM 8949=EPERM 894a=ENODEV 894b=ENOTTY 894c=EPERM 8971=EPERM 8990=EPERM 8991=EPERM 8992=EPERM 8993=ENODEV 8994=ENODEV 8995=EPERM 89a0=EPERM 89a1=EPERM 89a2=EPERM 89b0=EPERM 89b1=ENODEV 89f0=ENODEV
+  bridges [1, 0, 'EPERM', 'EPERM', 'ENOTSUP', 1, 0, 'EPERM', 'EPERM', 'ENOTSUP']
+  route EPERM

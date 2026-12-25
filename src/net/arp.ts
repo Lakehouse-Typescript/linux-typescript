@@ -113,7 +113,7 @@ export class Arp {
 
   private proxies(target: Ip4, dev: NetDevice): boolean {
     const { routes, sysctl } = this.ns;
-    if (this.ns.ip4.neighbours.proxies.some((x) => x.ip === target && x.dev === dev)) return true;
+    if (this.ns.ip4.neighbours.proxies.some((x) => x.ip === target && (x.dev === dev || !x.dev))) return true;
     if (!(dev.conf4.proxy_arp | sysctl.all4.proxy_arp) || !dev.conf4.forwarding) return false;
     const path = routes.output(query(target, { iif: dev.index }));
     return typeof path !== 'number' && path.type === RTN_UNICAST && path.dev !== dev;
