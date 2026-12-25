@@ -6,10 +6,10 @@ import {
 } from './addr.ts';
 import type { Ip, Ip4, Ip6 } from './addr.ts';
 import { AF_INET, AF_INET6 } from './constants.ts';
-import { IFA_F_DEPRECATED, IFA_F_OPTIMISTIC, IFA_F_SECONDARY, IFA_F_TENTATIVE } from './device.ts';
+import { IFA_F_DEPRECATED, IFA_F_OPTIMISTIC, IFA_F_SECONDARY, IFA_F_TEMPORARY, IFA_F_TENTATIVE } from './device.ts';
 import type { NetDevice } from './device.ts';
 import {
-  Fib, RT_SCOPE_HOST, RT_SCOPE_LINK, RT_SCOPE_UNIVERSE, RT_TABLE_LOCAL, RT_TABLE_MAIN, RTAX_ADVMSS, RTAX_HOPLIMIT, RTAX_LOCK, RTAX_MTU, RTN_ANYCAST, RTN_BROADCAST, RTN_LOCAL,
+  Fib, SWEEP, RT_SCOPE_HOST, RT_SCOPE_LINK, RT_SCOPE_UNIVERSE, RT_TABLE_LOCAL, RT_TABLE_MAIN, RTAX_ADVMSS, RTAX_HOPLIMIT, RTAX_LOCK, RTAX_MTU, RTN_ANYCAST, RTN_BROADCAST, RTN_LOCAL,
   RTN_MULTICAST, RTN_UNICAST, RTNH_F_DEAD, RTNH_F_LINKDOWN, RTPROT_KERNEL,
 } from './fib.ts';
 import type { Hop, Route, RouteQuery } from './fib.ts';
@@ -17,6 +17,7 @@ import { AddressLabels } from './labels.ts';
 import { Lessons, PATH_MTU_MIN6 } from './learned.ts';
 import type { NetNamespace } from './namespace.ts';
 import type { Packet } from './packet.ts';
+import { LazyTimer } from './timer.ts';
 
 /** A resolved way to a destination. Good until the generation counter moves. */
 export interface Path {
@@ -41,8 +42,12 @@ export interface Path {
   mac?: Uint8Array | null;
 }
 
+// Of IPV6_ADDR_PREFERENCES, RFC 5014.
+export const PREFER_TEMPORARY = 0x1;
+export const PREFER_PUBLIC = 0x2;
+
 export function query(dst: Ip, fields: Partial<RouteQuery> = {}): RouteQuery {
-  return { dst, src: null, oif: 0, iif: 0, tos: 0, mark: 0, uid: 0, protocol: 0, sport: 0, dport: 0, minScope: 0, ...fields };
+  return { dst, src: null, oif: 0, iif: 0, tos: 0, mark: 0, uid: 0, protocol: 0, sport: 0, dport: 0, preferences: 0, minScope: 0, ...fields };
 }
 
 /** The widest scope that a route may have when only hosts on the link will do, see SO_DONTROUTE. For IPv6 the option does nothing. */
@@ -55,6 +60,7 @@ export class Routes {
   generation = 1;
   readonly lessons: Lessons;
   readonly labels = new AddressLabels();
+  private readonly sweeper: LazyTimer;
   private localCache = new Map<Ip, Route | null>();
   private readonly devName = (index: number): string => this.ns.devices.get(index)?.name ?? '';
 
@@ -64,6 +70,24 @@ export class Routes {
     const now = (): number => ns.kernel.now();
     this.fib4 = new Fib(AF_INET, now);
     this.fib6 = new Fib(AF_INET6, now);
+    this.fib6.among = (list) => ns.ip6.routers.choose(list);
+    this.sweeper = new LazyTimer(ns.kernel, () => this.sweep());
+  }
+  stop(): void {
+    this.lessons.stop();
+    this.sweeper.stop();
+  }
+
+  /** A route that has an end is not used after it, and some time later it goes. */
+  watch(r: Route): void {
+    if (r.expires !== 0 && !this.sweeper.active) this.sweeper.set(this.ns.kernel.now() + SWEEP);
+  }
+  private sweep(): void {
+    const now = this.ns.kernel.now();
+    const gone = this.fib6.purge((r) => r.expires !== 0 && r.expires <= now);
+    if (gone.length > 0) this.changed();
+    for (const r of gone) this.ns.announcer?.route(r, true);
+    for (const r of this.fib6.all()) this.watch(r);
   }
 
   /** Something changed that may make a Path wrong. */
@@ -181,17 +205,17 @@ export class Routes {
     if (r.type === RTN_LOCAL) {
       // All of a network can be ours, without a single one of its addresses.
       const known = (r.protocol === RTPROT_KERNEL && r.prefix === 128) || [...this.ns.devices.values()].some((d) => d.address6(dst));
-      return this.toSelf(dst, src ?? (known ? dst : (r.prefsrc ?? this.source6(r.hops[0]!.dev!, dst) ?? dst)), r);
+      return this.toSelf(dst, src ?? (known ? dst : (r.prefsrc ?? this.source6(r.hops[0]!.dev!, dst, q.preferences) ?? dst)), r);
     }
     if (r.type === RTN_ANYCAST) {
       const { dev } = r.hops[0]!;
-      const own = src ?? this.source6(dev!, dst);
+      const own = src ?? this.source6(dev!, dst, q.preferences);
       return own === null ? -EADDRNOTAVAIL : { ...this.toSelf(dst, own, r), type: RTN_ANYCAST };
     }
     const hop = this.pickHop(r, q);
     if (!hop?.dev) return -ENETUNREACH;
     const multicast = isMulticast6(dst);
-    const source = src ?? (r.prefsrc as Ip6 | null) ?? this.source6(hop.dev, dst);
+    const source = src ?? (r.prefsrc as Ip6 | null) ?? this.source6(hop.dev, dst, q.preferences);
     if (source === null) return -EADDRNOTAVAIL;
     const path = this.direct(dst, source, hop.dev, multicast ? RTN_MULTICAST : RTN_UNICAST, r);
     if (hop.gateway !== null && !multicast) path.hop = path.gateway = hop.gateway;
@@ -206,7 +230,11 @@ export class Routes {
       path.mtu = Math.min(path.mtu, lesson.mtu);
       path.mayFragment ||= lesson.locked;
     }
-    if (lesson.gateway !== null) path.hop = path.gateway = lesson.gateway;
+    if (lesson.gateway !== null) {
+      path.hop = lesson.gateway;
+      // Or it is on this link itself.
+      path.gateway = lesson.gateway === path.dst ? null : lesson.gateway;
+    }
     return path;
   }
 
@@ -273,8 +301,8 @@ export class Routes {
     return null;
   }
 
-  /** The rules of RFC 6724 section 5 that apply without mobility. */
-  source6(out: NetDevice, dst: Ip6): Ip6 | null {
+  /** The rules of RFC 6724 section 5 that apply without mobility. `preferences` are those of RFC 5014. */
+  source6(out: NetDevice, dst: Ip6, preferences = 0): Ip6 | null {
     const want = scope6(dst);
     let best: Ip6 | null = null;
     let bestScore: number[] = [];
@@ -293,6 +321,7 @@ export class Routes {
           a.flags & IFA_F_DEPRECATED || (optimistic && !(dev.conf6.use_optimistic || all.use_optimistic)) ? 0 : 1,
           dev === out ? 1 : 0,
           label !== undefined && this.labels.about(src, dev.index)?.label === label ? 1 : 0,
+          ((a.flags & IFA_F_TEMPORARY) !== 0) === this.wantsTemporary(dev, preferences) ? 1 : 0,
           // Those of one network are equally near.
           Math.min(commonPrefix(src, dst), a.prefix),
         ];
@@ -303,6 +332,9 @@ export class Routes {
       }
     }
     return best;
+  }
+  private wantsTemporary(dev: NetDevice, preferences: number): boolean {
+    return (preferences & PREFER_TEMPORARY) !== 0 || ((preferences & PREFER_PUBLIC) === 0 && dev.conf6.use_tempaddr >= 2);
   }
 }
 

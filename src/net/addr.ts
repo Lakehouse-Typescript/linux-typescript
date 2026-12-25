@@ -175,6 +175,8 @@ export function interfaceId(mac: Uint8Array): ByteString {
   return String.fromCharCode(mac[0]! ^ 2, mac[1]!, mac[2]!, 0xff, 0xfe, mac[3]!, mac[4]!, mac[5]!);
 }
 export const linkLocalFor = (mac: Uint8Array): Ip6 => `\xfe\x80\0\0\0\0\0\0${interfaceId(mac)}`;
+/** Every router of a link listens to it. */
+export const ALL_ROUTERS: Ip6 = `\xff\x02${'\0'.repeat(13)}\x02`;
 /** The group in which the owner of an address listens for neighbour solicitations, RFC 4291 2.7.1. */
 export const solicitedNode = (ip: Ip6): Ip6 => `\xff\x02\0\0\0\0\0\0\0\0\0\x01\xff${ip.slice(13)}`;
 

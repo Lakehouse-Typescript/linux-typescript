@@ -44,7 +44,14 @@ describe('real-time programs', { skip: !(await online()) && 'Docker Hub cannot b
   });
 });
 
-describe('locks that lend priority', { skip: !(await online()) && 'Docker Hub cannot be reached' }, () => {
+/** A struct timespec, that many seconds from now. */
+const timeIn = (seconds: number): Uint8Array => {
+  const at = Date.now() + seconds * 1000;
+  return new Uint8Array(new BigInt64Array([BigInt(Math.floor(at / 1000)), BigInt((at % 1000) * 1e6)]).buffer);
+};
+
+// A test that fails can leave a lock behind, for which the next one would wait for ever.
+describe('locks that lend priority', { timeout: 120_000, skip: !(await online()) && 'Docker Hub cannot be reached' }, () => {
   /** Memory that all puppets share, with one lock after the other. */
   const AT = 0x4000_0000;
   let linux: Linux;
@@ -62,7 +69,7 @@ describe('locks that lend priority', { skip: !(await online()) && 'Docker Hub ca
   after(() => linux?.shutdown());
 
   const lock = (who: number, n: number, seconds = 0): Promise<number> =>
-    puppets[who]!.program.call(FUTEX, [AT + 4 * n, LOCK_PI, 0, seconds ? Uint8Array.from([...new Uint8Array(new BigInt64Array([BigInt(Math.floor(Date.now() / 1000) + seconds), 0n]).buffer)]) : 0, 0, 0]);
+    puppets[who]!.program.call(FUTEX, [AT + 4 * n, LOCK_PI, 0, seconds ? timeIn(seconds) : 0, 0, 0]);
   const unlock = (who: number, n: number): Promise<number> => puppets[who]!.program.call(FUTEX, [AT + 4 * n, UNLOCK_PI, 0, 0, 0, 0]);
   const real = async (who: number, priority: number): Promise<void> => {
     const { program, pid } = puppets[who]!;
@@ -82,7 +89,7 @@ describe('locks that lend priority', { skip: !(await online()) && 'Docker Hub ca
     await lock(1, 1);
     const first = lock(1, 0);
     assert.deepEqual(await priorities(), [-21, -21, -31]);
-    const second = lock(2, 1, 1);
+    const second = lock(2, 1, 3);
     assert.deepEqual(await priorities(), [-31, -31, -31]);
     assert.equal(await second, -ETIMEDOUT);
     assert.deepEqual(await priorities(), [-21, -21, -31]);

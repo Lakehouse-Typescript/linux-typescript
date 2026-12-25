@@ -292,6 +292,7 @@ export abstract class InetSocket extends Socket {
       query(dst, {
         src, oif: choice.oif, tos: choice.tos, mark: choice.mark, uid: this.creator.uid, protocol: this.protocol,
         sport: choice.sport ?? this.localPort, dport: port, minScope: nearest(dst, choice.direct),
+        preferences: this.addressPreferences,
       }),
       typeof dst === 'number' ? (choice.options ?? this.ipOptions) : null,
     );

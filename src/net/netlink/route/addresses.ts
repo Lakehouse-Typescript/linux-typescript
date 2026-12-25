@@ -27,7 +27,7 @@ export function addressMessage(dev: NetDevice, a: Address, gone = false, type = 
   const w = new Writer();
   const now = dev.ns.kernel.now();
   const v4 = typeof a.ip === 'number';
-  const left = (until: number): number => (until === Infinity ? FOREVER : Math.max(0, Math.round((until - now) / 1e9)));
+  const left = (until: number): number => (until === Infinity ? FOREVER : Math.max(0, Math.ceil((until - now) / 1e9)));
   const times = (): void => void w.nest(IFA.CACHEINFO, () => w.w(left(a.preferredUntil)).w(left(a.validUntil)).w(ticks(a.created)).w(ticks(a.updated)));
   w.b(v4 ? AF_INET : AF_INET6).b(a.prefix).b(a.flags & 0xff).b(a.scope).w(dev.index);
   if (v4) {

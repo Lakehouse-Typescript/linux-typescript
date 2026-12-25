@@ -32,6 +32,10 @@ export const RT_SCOPE_NOWHERE = 255;
 export const RTPROT_KERNEL = 2;
 export const RTPROT_BOOT = 3;
 export const RTPROT_STATIC = 4;
+export const RTPROT_RA = 9;
+
+/** How often IPv6 routes that ended are cleared away, nanoseconds. */
+export const SWEEP = 30e9;
 
 export const RTNH_F_DEAD = 1;
 export const RTNH_F_ONLINK = 4;
@@ -76,6 +80,8 @@ export interface Route {
   /** IPv6: router preference and expiry. */
   pref: number;
   expires: number;
+  /** It depends on what routers say, and not on what somebody wrote down. */
+  learned?: boolean;
   hops: Hop[];
 }
 
@@ -90,6 +96,8 @@ export interface RouteQuery {
   protocol: number;
   sport: number;
   dport: number;
+  /** Which of our addresses the sender would like, see IPV6_ADDR_PREFERENCES. */
+  preferences: number;
   /** Only routes of at least this scope, for checking next hops. */
   minScope: number;
 }
@@ -201,6 +209,8 @@ export class Fib {
   /** Nobody touched the rules, so the three standard tables can be tried directly. */
   plain = true;
   private readonly now: () => number;
+  /** Chooses among IPv6 routes that lead through different routers to the same place at the same price. */
+  among: ((routes: Route[]) => Route) | null = null;
 
   constructor(family: number, now: () => number) {
     this.family = family;
@@ -286,12 +296,20 @@ export class Fib {
     return rule.flags & FIB_RULE_INVERT ? !ok : ok;
   }
 
+  private search(id: number, dst: Ip, accept: (r: Route) => boolean): Route | null {
+    const t = this.tables.get(id);
+    const r = t?.find(dst, accept) ?? null;
+    if (r === null || this.among === null || !shared(r)) return r;
+    const rivals = this.equal6(r);
+    return rivals.length < 2 ? r : this.among(rivals.filter((o) => o.hops.length === 1 && shared(o) && (o === r || accept(o))));
+  }
+
   /** Find a route. Returns a negative error number when there is none. */
   lookup(q: RouteQuery, devName: (index: number) => string): Route | number {
     const accept = (r: Route): boolean => this.usable(r, q);
     if (this.plain) {
       for (const rule of this.rules) {
-        const r = this.tables.get(rule.table)?.find(q.dst, accept);
+        const r = this.search(rule.table, q.dst, accept);
         if (!r || r.type === RTN_THROW) continue;
         return refusal(r) || r;
       }
@@ -309,7 +327,7 @@ export class Fib {
       if (rule.action === FR_ACT_UNREACHABLE) return -ENETUNREACH;
       if (rule.action === FR_ACT_PROHIBIT) return -EACCES;
       if (rule.action !== FR_ACT_TO_TBL) continue;
-      const r = this.tables.get(rule.table)?.find(q.dst, accept);
+      const r = this.search(rule.table, q.dst, accept);
       if (!r || r.type === RTN_THROW) continue;
       if (rule.suppressPrefix >= 0 && r.prefix <= rule.suppressPrefix) continue;
       if (rule.suppressGroup >= 0 && r.hops[0]?.dev?.group === rule.suppressGroup) continue;
@@ -386,7 +404,8 @@ export class Fib {
     if (equal.some(same)) fail(EEXIST);
     const first = equal.length === 0 && r.hops.length < 2 && !how.listed;
     const news = how.append ? (first ? 'append first' : 'append') : first ? 'add' : 'beside';
-    const group = shared(r) ? equal.find(shared) : undefined;
+    // What a router says can end at any time, so it stays apart.
+    const group = shared(r) ? equal.find((o) => shared(o) && !o.learned) : undefined;
     if (!group) {
       t.insert(r);
       return { told: r, how: news };

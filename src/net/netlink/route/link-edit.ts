@@ -15,7 +15,7 @@ import type { Answer } from '../socket.ts';
 import { NLM_F_CREATE, NLM_F_ECHO, NLM_F_EXCL, NLM_F_REPLACE } from '../socket.ts';
 import { changePort, kinds } from './kinds.ts';
 import type { Creation } from './kinds.ts';
-import { BRIDGE_VLAN_PVID, BRIDGE_VLAN_UNTAGGED, findDevice, IFLA, INFO_DATA, INFO_KIND, INFO_SLAVE_DATA, linkMessage } from './links.ts';
+import { BRIDGE_VLAN_PVID, BRIDGE_VLAN_UNTAGGED, findDevice, IFLA, IFLA_INET6_RA_MTU, INFO_DATA, INFO_KIND, INFO_SLAVE_DATA, linkMessage } from './links.ts';
 import { namespaceById } from './message.ts';
 import type { Handler, Query } from './message.ts';
 
@@ -117,7 +117,6 @@ export function setMaster(dev: NetDevice, index: number): void {
 
 const IFLA_INET6_TOKEN = 7;
 const IFLA_INET6_ADDR_GEN_MODE = 8;
-const IFLA_INET6_RA_MTU = 9;
 
 function setInet6(dev: NetDevice, settings: Attribute): void {
   const a = settings.nested;
@@ -132,18 +131,21 @@ function setInet6(dev: NetDevice, settings: Attribute): void {
   if (!token && !mode) refuse(EINVAL);
   const conf = dev.conf6;
   if (mode && (mode.u8 > 3 || (mode.u8 === 2 && conf.stable_secret === null))) refuse(EINVAL);
-  const { addresses, announcer } = dev.ns;
+  const { announcer } = dev.ns;
   if (token) {
     if (dev.flags & IFF_LOOPBACK) refuse(EINVAL, 'ipv6: Device is loopback');
     if (dev.flags & IFF_NOARP) refuse(EINVAL, 'ipv6: Device does not do neighbour discovery');
-    if (!addresses.believesRouters(dev)) refuse(EINVAL, 'ipv6: Router advertisement is disabled on device');
+    if (!dev.ns.ip6.routers.believes(dev)) refuse(EINVAL, 'ipv6: Router advertisement is disabled on device');
     if (conf.router_solicitations === 0) refuse(EINVAL, 'Router solicitation is disabled on device');
     dev.token6 = token.ip as Ip6;
   }
   // Unlike the setting in /proc, this waits for the next time that the device is switched on.
   if (mode) conf.addr_gen_mode = mode.u8;
   announcer?.settled(dev);
-  if (token) announcer?.inet6(dev);
+  if (!token) return;
+  dev.ns.ip6.routers.autoconf.renumber(dev);
+  dev.ns.ip6.routers.ask(dev);
+  announcer?.inet6(dev);
 }
 
 function setFamilySettings(dev: NetDevice, a: Attributes): void {

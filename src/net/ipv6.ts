@@ -1,6 +1,6 @@
 /** IPv6: RFC 8200, with the parts of RFC 4443 and RFC 4861 in icmp6.ts and discovery.ts. */
 import { EACCES, EINVAL, EMSGSIZE, EPERM } from '../kernel/errno.ts';
-import { ALL_NODES, ALL_NODES_HOST, ANY6, isLinkLocal6, isMapped, isMulticast6, LOOPBACK6, needsScope, readIp6, solicitedNode, writeIp } from './addr.ts';
+import { ALL_NODES, ALL_NODES_HOST, ALL_ROUTERS, ANY6, isLinkLocal6, isMapped, isMulticast6, LOOPBACK6, needsScope, readIp6, solicitedNode, writeIp } from './addr.ts';
 import type { Ip6 } from './addr.ts';
 import { get16, put16, put32 } from './checksum.ts';
 import {
@@ -23,14 +23,13 @@ import { finishAnySum, skipExtensions, splitSegments } from './offload.ts';
 import { Packet } from './packet.ts';
 import { query } from './routing.ts';
 import type { Path } from './routing.ts';
+import { Routers } from './routers.ts';
 
 // Options of extension headers, see the IANA registry of IPv6 parameters.
 const ROUTER_ALERT = 5;
 const JUMBO = 0xc2;
 const HOME_ADDRESS = 0xc9;
 
-const ALL_ROUTERS: Ip6 = `\xff\x02${'\0'.repeat(13)}\x02`;
-export { ALL_ROUTERS };
 const inGroup = (dev: NetDevice, group: Ip6): boolean => dev.groups.has(group);
 /** What a router belongs to in addition: all routers of the link, of the interface and of the site. */
 const ROUTER_GROUPS: Ip6[] = [ALL_ROUTERS, `\xff\x01${'\0'.repeat(13)}\x02`, `\xff\x05${'\0'.repeat(13)}\x02`];
@@ -39,6 +38,7 @@ export class Ipv6 {
   readonly ns: NetNamespace;
   readonly icmp: Icmp6;
   readonly discovery: Discovery;
+  readonly routers: Routers;
   readonly mld: Mld;
   readonly neighbours: NeighbourTable;
   readonly fragments: Reassembler;
@@ -48,6 +48,7 @@ export class Ipv6 {
     this.ns = ns;
     this.icmp = new Icmp6(ns);
     this.discovery = new Discovery(ns);
+    this.routers = new Routers(ns);
     this.mld = new Mld(ns);
     this.neighbours = new NeighbourTable(ns, AF_INET6, (n) => this.discovery.solicit(n), (p) => this.unreachable(p), (dev, ip, gone) => {
       if (gone) this.mld.leave(dev, solicitedNode(ip as Ip6));
@@ -191,6 +192,7 @@ export class Ipv6 {
       this.icmp.error(p, ICMP6_UNREACHABLE, 2, 0);
       return;
     }
+    if (path.dev === dev) this.routers.redirect(p, path);
     const size = p.segmentSize > 0 ? p.transport - p.net + 20 + p.segmentSize : p.length;
     if (size > path.mtu && !(p.mayFragment && p.fragmentSize <= path.mtu)) {
       mib.ip6.InTooBigErrors++;

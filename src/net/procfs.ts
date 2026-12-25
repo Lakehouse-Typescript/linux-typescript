@@ -240,6 +240,14 @@ function route6File(ns: NetNamespace): string {
   return out;
 }
 
+/** Places in the table, those with routes, routes made and there, and what routers told us. */
+function stats6(ns: NetNamespace): string {
+  const all = [...ns.routes.fib6.all()];
+  const places = new Set(all.map((r) => `${r.table} ${r.dst} ${r.prefix}`)).size;
+  const learned = [...ns.routes.lessons.all()].filter((l) => typeof l.dst === 'string').length;
+  return `${[places + 1, places, all.length, all.length, learned, 0, 0].map((n) => low(n, 4)).join(' ')}\n`;
+}
+
 /** What `cat /proc/net/fib_trie` is mostly used for: finding the local addresses. */
 function fibTrie(ns: NetNamespace): string {
   const types = ['UNSPEC', 'UNICAST', 'LOCAL', 'BROADCAST', 'ANYCAST', 'MULTICAST', 'BLACKHOLE', 'UNREACHABLE', 'PROHIBIT', 'THROW'];
@@ -300,6 +308,12 @@ const ICMP_TYPES: [string, number][] = [
   ['TimestampReps', 14], ['AddrMasks', 17], ['AddrMaskReps', 18],
 ];
 
+const ICMP6_TYPES: [string, number][] = [
+  ['DestUnreachs', 1], ['PktTooBigs', 2], ['TimeExcds', 3], ['ParmProblems', 4], ['Echos', 128], ['EchoReplies', 129], ['GroupMembQueries', 130],
+  ['GroupMembResponses', 131], ['GroupMembReductions', 132], ['RouterSolicits', 133], ['RouterAdvertisements', 134], ['NeighborSolicits', 135],
+  ['NeighborAdvertisements', 136], ['Redirects', 137], ['MLDv2Reports', 143],
+];
+
 function snmpFile(ns: NetNamespace): string {
   const { mib } = ns;
   let out = twoLines('Ip', { Forwarding: ns.sysctl.all4.forwarding ? 1 : 2, DefaultTTL: ns.sysctl.ip_default_ttl, ...mib.ip });
@@ -331,6 +345,8 @@ function snmp6File(ns: NetNamespace): string {
   };
   add('Ip6', mib.ip6);
   add('Icmp6', mib.icmp6);
+  for (const [name, type] of ICMP6_TYPES) add('Icmp6In', { [name]: mib.icmp6In.get(type) ?? 0 });
+  for (const [name, type] of ICMP6_TYPES) add('Icmp6Out', { [name]: mib.icmp6Out.get(type) ?? 0 });
   for (const [t, n] of mib.icmp6In) add('Icmp6', { [`InType${t}`]: n });
   for (const [t, n] of mib.icmp6Out) add('Icmp6', { [`OutType${t}`]: n });
   add('Udp6', mib.udp6);
@@ -427,6 +443,7 @@ export function procNetFiles(ns: NetNamespace, seen = (pid: number): number => p
     mcfilter6: () => groupFilters(ns.ip6.mld, 32, (ip) => plainIp6(ip as Ip6)),
     ip6_flowlabel: () => ns.labels.table(seen, (uid) => userOf(ns, uid)),
     ipv6_route: () => route6File(ns),
+    rt6_stats: () => stats6(ns),
     netlink: () => ns.netlink?.table() ?? 'sk               Eth Pid        Groups   Rmem     Wmem     Dump  Locks    Drops    Inode\n',
     netstat: () => twoLines('TcpExt', ns.mib.tcpExt) + twoLines('IpExt', ns.mib.ipExt),
     packet: () => packetFile(ns),

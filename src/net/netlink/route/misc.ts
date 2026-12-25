@@ -7,14 +7,15 @@ import { AF_BRIDGE, AF_INET, AF_INET6, AF_UNSPEC } from '../../constants.ts';
 import { QUEUED_PACKET } from '../../conf.ts';
 import type { DeviceConf4, DeviceConf6, NeighbourConf } from '../../conf.ts';
 import type { NetDevice } from '../../device.ts';
+import type { Option } from '../../discovery.ts';
 import { RT_SCOPE_SITE } from '../../fib.ts';
 import type { NetconfKey, NetNamespace } from '../../namespace.ts';
 import { refuse, Writer } from '../attributes.ts';
 import type { Answer, Reply } from '../socket.ts';
 import { queueKind, writeStats64 } from './links.ts';
 import {
-  GROUP_NSID, namespaceId, RTM_DELANYCAST, RTM_DELMULTICAST, RTM_DELNETCONF, RTM_NEWANYCAST, RTM_NEWMULTICAST, RTM_NEWNEIGHTBL, RTM_NEWNETCONF, RTM_NEWNSID,
-  RTM_NEWQDISC, RTM_NEWSTATS, ticks,
+  GROUP_NSID, namespaceId, RTM_DELANYCAST, RTM_DELMULTICAST, RTM_DELNETCONF, RTM_NEWANYCAST, RTM_NEWMULTICAST, RTM_NEWNDUSEROPT, RTM_NEWNEIGHTBL, RTM_NEWNETCONF,
+  RTM_NEWNSID, RTM_NEWPREFIX, RTM_NEWQDISC, RTM_NEWSTATS, ticks,
 } from './message.ts';
 import type { Handler, Query } from './message.ts';
 
@@ -78,6 +79,23 @@ const KEYS: Record<NetconfKey, [attribute: number, v4: keyof DeviceConf4, v6: ke
   proxy: [NETCONFA.PROXY_NEIGH, 'proxy_arp', 'proxy_ndp'],
   ignore_routes_with_linkdown: [NETCONFA.IGNORE_ROUTES_WITH_LINKDOWN, 'ignore_routes_with_linkdown', 'ignore_routes_with_linkdown'],
 };
+
+// ---- what routers said
+
+const ICMP6_ROUTER_ADVERTISEMENT = 134;
+const PREFIX_OPTION = 3;
+
+/** An option of a router advertisement, as it came. */
+export function optionMessage(dev: NetDevice, router: Ip6, o: Option): Reply {
+  const size = o.value.length + 2;
+  const w = new Writer().b(AF_INET6).b(0).h(size).w(dev.index).b(ICMP6_ROUTER_ADVERTISEMENT).b(0).h(0).w(0);
+  return { type: RTM_NEWNDUSEROPT, body: w.b(o.type).b(size >> 3).raw(o.value).ip(1, router).finish() };
+}
+export function prefixMessage(dev: NetDevice, net: Ip6, length: number, flags: number, valid: number, preferred: number): Reply {
+  const w = new Writer().b(AF_INET6).b(0).h(0).w(dev.index).b(PREFIX_OPTION).b(length).b(flags).b(0);
+  return { type: RTM_NEWPREFIX, body: w.ip(1, net).nest(2, () => w.w(preferred).w(valid)).finish() };
+}
+
 /** One setting that somebody changed. */
 export function settingMessage(ns: NetNamespace, family: number, index: number, key: NetconfKey): Reply {
   const [attribute, v4, v6] = KEYS[key];

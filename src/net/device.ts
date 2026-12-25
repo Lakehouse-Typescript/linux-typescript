@@ -20,6 +20,8 @@ export const BROADCAST_MAC = new Uint8Array(6).fill(255);
 
 // Address flags, see rtnetlink(7).
 export const IFA_F_SECONDARY = 0x01;
+/** The same bit for IPv6. */
+export const IFA_F_TEMPORARY = 0x01;
 export const IFA_F_NODAD = 0x02;
 export const IFA_F_OPTIMISTIC = 0x04;
 export const IFA_F_DADFAILED = 0x08;
@@ -31,6 +33,12 @@ export const IFA_F_MANAGETEMPADDR = 0x100;
 export const IFA_F_NOPREFIXROUTE = 0x200;
 export const IFA_F_MCAUTOJOIN = 0x400;
 export const IFA_F_STABLE_PRIVACY = 0x800;
+
+// What IFLA_INET6_FLAGS tells about routers.
+export const ASKED_ROUTERS = 0x10;
+export const HEARD_ROUTER = 0x20;
+export const DHCP_MANAGED = 0x40;
+export const DHCP_OTHER = 0x80;
 
 export interface Address {
   ip: Ip;
@@ -129,6 +137,10 @@ export abstract class NetDevice {
   /** Takes part in IPv6, which needs an MTU of 1280 bytes, and has begun to use it. */
   inet6 = false;
   ready6 = false;
+  /** What we know of routers, some of the bits from ASKED_ROUTERS to DHCP_OTHER. */
+  flags6 = 0;
+  /** The MTU that the last router named. */
+  routerMtu = 0;
   /** Second half of the addresses that routers' prefixes lead to, see ip-token(8). */
   token6: Ip6 = ANY6;
   /** Multicast groups and how many joined. */
@@ -166,6 +178,7 @@ export abstract class NetDevice {
     if (this.conf6.stable_secret !== null) this.conf6.addr_gen_mode = 2;
     this.neigh6 = new NeighbourConf(ns.stack.neigh6);
     this.token6 = ANY6;
+    this.flags6 = this.routerMtu = 0;
   }
 
   /** What `ip link add type` calls it, or '' for hardware. */
@@ -186,6 +199,10 @@ export abstract class NetDevice {
   /** Whether a cable is plugged in. */
   get carrier(): boolean {
     return true;
+  }
+  /** Whether that stays so while the device is down. */
+  get keepsCarrier(): boolean {
+    return false;
   }
   get running(): boolean {
     return this.up && this.carrier;

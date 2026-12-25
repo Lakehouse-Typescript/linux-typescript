@@ -242,7 +242,7 @@ export class TcpSocket extends InetSocket {
         this.ns.routes,
         query(to, {
           src: typeof from === typeof to ? from : null, oif: choice.oif, tos: choice.tos, mark: choice.mark, uid: this.creator.uid, protocol: C.IPPROTO_TCP,
-          sport: this.localPort, dport: e.port, minScope: nearest(ip, choice.direct),
+          sport: this.localPort, dport: e.port, minScope: nearest(ip, choice.direct), preferences: this.addressPreferences,
         }),
         typeof ip === 'number' ? this.ipOptions : null,
       );

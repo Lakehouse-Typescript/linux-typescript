@@ -1,5 +1,5 @@
 /** Telling multicast routers which IPv6 groups we want: MLDv2, RFC 3810, and the first version, RFC 2710. */
-import { ALL_NODES, ALL_NODES_HOST, ANY6, isLinkLocal6, isMulticast6, readIp6, writeIp } from './addr.ts';
+import { ALL_NODES, ALL_NODES_HOST, ALL_ROUTERS, ANY6, isLinkLocal6, isMulticast6, readIp6, writeIp } from './addr.ts';
 import type { Ip, Ip6 } from './addr.ts';
 import { checksum, get16, put16 } from './checksum.ts';
 import { IPPROTO_HOPOPTS, IPPROTO_ICMPV6 } from './constants.ts';
@@ -16,7 +16,6 @@ export const MLD_REPORT = 131;
 const MLD_DONE = 132;
 const MLD2_REPORT = 143;
 
-const ALL_ROUTERS: Ip6 = `\xff\x02${'\0'.repeat(13)}\x02`;
 const V2_ROUTERS: Ip6 = `\xff\x02${'\0'.repeat(13)}\x16`;
 
 /** Hop-by-hop header with the router alert option, RFC 2711. */

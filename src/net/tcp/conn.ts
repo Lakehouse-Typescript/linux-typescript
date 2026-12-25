@@ -255,7 +255,7 @@ export class Conn {
       this.ns.routes,
       query(this.remoteIp, {
         src: this.localIp, oif: this.oif, tos: this.ipOut.tos, mark: sock.mark, uid: sock.creator.uid, protocol: IPPROTO_TCP,
-        sport: this.localPort, dport: this.remotePort, minScope: nearest(this.remoteIp, sock.dontRoute),
+        sport: this.localPort, dport: this.remotePort, minScope: nearest(this.remoteIp, sock.dontRoute), preferences: sock.addressPreferences,
       }),
       this.ipOut.options ?? null,
     );

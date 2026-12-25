@@ -24,8 +24,13 @@ export const NUD_VALID = NUD_PERMANENT | NUD_NOARP | NUD_REACHABLE | NUD_PROBE |
 /** States in which nobody doubts it. */
 const CONNECTED = NUD_PERMANENT | NUD_NOARP | NUD_REACHABLE;
 
+/** In `flags`: it said that it is a router. */
+export const NTF_ROUTER = 0x80;
+
 const MS = 1e6;
 const SECOND = 1e9;
+/** What `locktime` counts in. */
+const TICK = 10 * MS;
 
 export class Neighbour {
   readonly table: NeighbourTable;
@@ -68,10 +73,10 @@ export class Neighbour {
     return this.state;
   }
 
-  /** Someone heard from the neighbour, for instance TCP got an acknowledgement of new data. */
+  /** Someone heard from the neighbour, for instance TCP got an acknowledgement of new data. While we wait to ask it, that saves the question. */
   confirm(): void {
     this.confirmed = this.table.ns.kernel.now();
-    if (this.state === NUD_STALE || this.state === NUD_DELAY || this.state === NUD_PROBE) this.enter(NUD_REACHABLE);
+    if (this.state === NUD_PROBE) this.enter(NUD_REACHABLE);
   }
 
   enter(state: number): void {
@@ -113,7 +118,7 @@ export class Neighbour {
   }
   private probesAllowed(state: number): number {
     const { conf } = this;
-    if (state === NUD_INCOMPLETE) return conf.mcast_solicit;
+    if (state === NUD_INCOMPLETE) return conf.ucast_solicit + conf.mcast_solicit;
     return state === NUD_PROBE ? conf.ucast_solicit + conf.mcast_resolicit : 0;
   }
   /** Where the current probe goes: to the address we know, or null for everybody. */
@@ -129,16 +134,27 @@ export class Neighbour {
 
   private giveUp(): void {
     this.enter(NUD_FAILED);
+    // Another router may do.
+    if (this.flags & NTF_ROUTER) this.table.ns.routes.changed();
     const { waiting } = this;
     this.waiting = [];
     for (const p of waiting) this.table.unreachable(p);
   }
 
-  /** A packet tells the address of this neighbour. What somebody wrote down stays. */
-  hear(mac: Uint8Array, state: number, override = true): void {
+  /** Whether one more address would only make the entry flip, because it changed a moment ago. */
+  settled(mac: Uint8Array): boolean {
+    if ((this.current() & NUD_VALID) === 0 || this.mac === null || this.mac.every((b, i) => b === mac[i])) return false;
+    return this.table.ns.kernel.now() <= this.updated + this.conf.locktime * TICK;
+  }
+  /** A packet tells the address of this neighbour, and maybe whether it is a router. What somebody wrote down stays. */
+  hear(mac: Uint8Array, state: number, override = true, router: boolean | null = null): void {
     if (this.state & (NUD_PERMANENT | NUD_NOARP)) return;
+    const { flags } = this;
+    if (router !== null) this.flags = router ? flags | NTF_ROUTER : flags & ~NTF_ROUTER;
+    const news = this.flags !== flags;
     const same = this.mac?.every((b, i) => b === mac[i]) ?? false;
-    if (!same || state !== NUD_STALE || (this.current() & (NUD_REACHABLE | NUD_DELAY | NUD_PROBE)) === 0) this.learn(mac, state, override);
+    if (!same || state !== NUD_STALE || (this.current() & (NUD_REACHABLE | NUD_DELAY | NUD_PROBE)) === 0) this.learn(mac, state, override, news ? 'yes' : 'maybe');
+    else if (news) this.table.ns.neighbourChanged(this, false);
   }
   /** Somebody writes the entry down. Others hear of it when that changes something. */
   assign(mac: Uint8Array | null, state: number, flags: number): void {
@@ -163,19 +179,30 @@ export class Neighbour {
     this.table.ns.routes.changed();
     if (old & NUD_VALID) this.table.ns.neighbourChanged(this, false);
   }
-  learn(mac: Uint8Array, state: number, override = true): void {
+  /** `news`: whether others have to hear of it. Maybe means that they do when it changes something. */
+  learn(mac: Uint8Array, state: number, override = true, news: 'no' | 'maybe' | 'yes' = 'no'): void {
     const known = this.mac !== null && (this.current() & NUD_VALID) !== 0;
     const same = known && this.mac!.every((b, i) => b === mac[i]);
+    const before = this.state;
+    const tell = (): void => {
+      if (news === 'no' || (news === 'maybe' && same && this.state === before)) return;
+      // Reaching the neighbour was told already.
+      if (this.state !== NUD_REACHABLE || this.state === before) this.table.ns.neighbourChanged(this, false);
+    };
     if (known && !same && !override) {
       if (this.state === NUD_REACHABLE) this.enter(NUD_STALE);
+      if (this.state !== before || news === 'yes') tell();
       return;
     }
     this.mac = mac.slice();
+    // Nobody confirmed this one yet.
+    if (!same && !(state & CONNECTED)) this.confirmed = this.table.ns.kernel.now() - this.conf.base_reachable_time_ms * MS * 2;
     if (this.state === state) {
       this.updated = this.table.ns.kernel.now();
       if (state & CONNECTED) this.confirmed = this.updated;
     } else this.enter(state);
     this.table.ns.routes.changed();
+    tell();
     const { waiting } = this;
     this.waiting = [];
     for (const p of waiting) this.output(p);
@@ -196,7 +223,7 @@ export class Neighbour {
       this.emit(p);
       return;
     }
-    if (this.probesAllowed(NUD_INCOMPLETE) === 0) {
+    if (this.conf.mcast_solicit === 0) {
       // Nobody may ask, so the packet is lost without a word.
       this.state = NUD_FAILED;
       this.updated = now;
@@ -207,7 +234,8 @@ export class Neighbour {
     if (state === NUD_INCOMPLETE) return;
     this.state = NUD_INCOMPLETE;
     this.updated = now;
-    this.probes = 0;
+    // As if we had asked it directly before.
+    this.probes = this.conf.ucast_solicit;
     this.probe();
   }
 

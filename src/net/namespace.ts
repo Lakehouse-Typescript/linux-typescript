@@ -10,6 +10,7 @@ import { NetSettings } from './conf.ts';
 import { AF_INET, AF_INET6, ETH_P_802_2, ETH_P_ARP, ETH_P_IP, ETH_P_IPV6, IFF_RUNNING, IFF_UP, PACKET_MULTICAST, PACKET_OTHERHOST } from './constants.ts';
 import { Loopback, OPER_UP, Vlan } from './device.ts';
 import type { Address, NetDevice } from './device.ts';
+import type { Option } from './discovery.ts';
 import type { News, Route, Rule } from './fib.ts';
 import { FlowLabels } from './flowlabel.ts';
 import type { Groups } from './groups.ts';
@@ -52,6 +53,9 @@ export interface Announcer {
   group(dev: NetDevice, group: Ip, gone: boolean): void;
   anycast(dev: NetDevice, ip: Ip6, since: number, gone: boolean): void;
   route(r: Route, gone: boolean, how?: News): void;
+  /** Something in an advertisement of a router that programs may want to know. */
+  routerOption(dev: NetDevice, router: Ip6, o: Option): void;
+  routerPrefix(dev: NetDevice, net: Ip6, length: number, flags: number, valid: number, preferred: number): void;
   neighbour(n: Neighbour, gone: boolean): void;
   /** A bridge found out where an address is, or forgot it. */
   learned(b: Bridge, e: FdbEntry, gone: boolean): void;
@@ -149,7 +153,7 @@ export class NetNamespace {
       if (!dev.virtual && home && home !== this && home.alive) this.moveDevice(dev, home, null, true);
       else this.removeDevice(dev, true);
     }
-    this.routes.lessons.stop();
+    this.routes.stop();
     this.ip4.destroy();
     this.ip6.destroy();
     this.filter?.destroy();
@@ -263,7 +267,7 @@ export class NetNamespace {
       dev.flags |= IFF_UP;
       dev.scheduled = true;
       // Whether it can carry anything is news of its own.
-      dev.starting = dev.operState === OPER_UP;
+      dev.starting = dev.operState === OPER_UP && !dev.keepsCarrier;
       this.announcer?.link(dev, false, IFF_UP | also);
       const { starting } = dev;
       dev.starting = false;

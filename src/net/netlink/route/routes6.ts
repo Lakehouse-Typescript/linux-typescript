@@ -64,6 +64,7 @@ export function addRoute6(ns: NetNamespace, r: Route, how: { create: boolean; ex
   if (how.replace && !how.create && ns.routes.fib6.equal6(r).length === 0) refuse(ENOENT, 'Can not replace route - no match found');
   const news = ns.routes.fib6.add6(r, how);
   ns.routes.changed();
+  ns.routes.watch(r);
   ns.announcer?.route(news.told, false, news.how);
 }
 

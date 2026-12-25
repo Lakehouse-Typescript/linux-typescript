@@ -11,7 +11,7 @@ import type { NetDevice } from './device.ts';
 import type { InetSocket, Membership } from './inet.ts';
 import { newsBit, setsHeader } from './headers6.ts';
 import { programOptions } from './options4.ts';
-import { query } from './routing.ts';
+import { PREFER_PUBLIC, PREFER_TEMPORARY, query } from './routing.ts';
 import { addressFamily, inetAddress, readInet } from './sockaddr.ts';
 import { netAdmin, netRaw } from './sockopt.ts';
 import type { OptionInput, OptionValue } from './sockopt.ts';
@@ -566,6 +566,7 @@ export function setIp6Option(task: TaskContext, s: InetSocket, name: number, val
     case C.IPV6_ADDR_PREFERENCES:
       need(4);
       s.addressPreferences = preferences(v);
+      s.setPath(null);
       break;
     case C.IPV6_ROUTER_ALERT_ISOLATE:
       need(4);
@@ -609,8 +610,6 @@ function stickyOptions(task: TaskContext, s: InetSocket, value: OptionInput): vo
   s.headers6 = s.headersFrom(task, value.bytes());
 }
 
-const PREFER_TEMPORARY = 0x1;
-const PREFER_PUBLIC = 0x2;
 const PREFER_EITHER = 0x100;
 const PREFER_CARE_OF = 0x4;
 const PREFER_HOME = 0x400;

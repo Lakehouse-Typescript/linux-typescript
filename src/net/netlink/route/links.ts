@@ -69,9 +69,11 @@ export function writeStats64(w: Writer, type: number, dev: NetDevice): void {
 /** NUL-free name of what schedules the packets of a device. */
 export const queueKind = (dev: NetDevice): string => (dev.scheduled ? 'noqueue' : 'noop');
 
+export const IFLA_INET6_RA_MTU = 9;
+
 function writeInet6(w: Writer, dev: NetDevice, stats: boolean): void {
   const c = dev.conf6;
-  w.u32(1, dev.ready6 ? 0x80000000 : 0);
+  w.u32(1, (dev.ready6 ? 0x80000000 : 0) + dev.flags6);
   w.nest(5, () => w.w(65535).w(ticks(dev.ns.kernel.now())).w(dev.neigh6.base_reachable_time_ms).w(dev.neigh6.retrans_time_ms));
   w.nest(2, () => {
     for (const key of CONF6) {
@@ -91,6 +93,7 @@ function writeInet6(w: Writer, dev: NetDevice, stats: boolean): void {
     });
   }
   w.ip(7, dev.token6).u8(8, c.addr_gen_mode);
+  if (dev.routerMtu !== 0) w.u32(IFLA_INET6_RA_MTU, dev.routerMtu);
 }
 /** What there is to say about IPv6 at a device. */
 export function inet6Message(dev: NetDevice): Reply {

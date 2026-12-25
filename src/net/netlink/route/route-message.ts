@@ -37,7 +37,8 @@ export function writeCacheInfo(w: Writer, uses: number, expires: number, error: 
   w.nest(RTA.CACHEINFO, () => w.w(uses).w(0).w(expires).w(error).w(0).w(0).w(0).w(0));
 }
 
-export const lifeLeft = (ns: NetNamespace, l: Lesson): number => ticks(l.until - ns.kernel.now());
+/** Nobody hears when an IPv6 router's better way ends. */
+export const lifeLeft = (ns: NetNamespace, l: Lesson): number => (typeof l.dst === 'string' && l.mtu === 0 ? 0 : ticks(l.until - ns.kernel.now()));
 
 /** What a router told us about the way to one destination looks like a route of its own. */
 export function lessonMessage(ns: NetNamespace, l: Lesson, r: Route): Reply {
@@ -46,9 +47,11 @@ export function lessonMessage(ns: NetNamespace, l: Lesson, r: Route): Reply {
   w.b(v4 ? AF_INET : AF_INET6).b(ipBits(l.dst)).b(0).b(0).b(r.table < 256 ? r.table : RT_TABLE_COMPAT).b(0).b(0).b(RTN_UNICAST);
   w.w(RTM_F_CLONED + (l.gateway === null ? 0 : RTCF_REDIRECTED)).u32(RTA.TABLE, r.table).ip(RTA.DST, l.dst).u32(RTA.OIF, l.dev.index);
   const gateway = l.gateway ?? r.hops.find((h) => h.dev === l.dev)?.gateway ?? null;
-  if (gateway !== null) w.ip(RTA.GATEWAY, gateway);
+  if (gateway !== null && gateway !== l.dst) w.ip(RTA.GATEWAY, gateway);
   writeMetrics(w, r, l);
+  if (!v4) w.u32(RTA.PRIORITY, r.priority);
   writeCacheInfo(w, 0, lifeLeft(ns, l), 0);
+  if (!v4) w.u8(RTA.PREF, r.pref);
   return { type: RTM_NEWROUTE, body: w.finish() };
 }
 
@@ -91,4 +94,4 @@ export function routeMessage(ns: NetNamespace, r: Route, gone = false, flags = 0
   return { type: gone ? RTM_DELROUTE : RTM_NEWROUTE, flags, body: w.finish() };
 }
 /** Until an IPv6 route expires. */
-export const timeLeft = (ns: NetNamespace, r: Route): number => (r.expires === 0 ? 0 : Math.round((r.expires - ns.kernel.now()) / 1e7));
+export const timeLeft = (ns: NetNamespace, r: Route): number => (r.expires === 0 ? 0 : Math.min(0x7fffffff, Math.round((r.expires - ns.kernel.now()) / 1e7)));

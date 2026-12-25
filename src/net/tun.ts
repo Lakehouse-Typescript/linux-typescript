@@ -97,6 +97,9 @@ export class TunDevice extends NetDevice {
   override get carrier(): boolean {
     return this.plugged && this.queues.length > 0;
   }
+  override get keepsCarrier(): boolean {
+    return true;
+  }
   override get operState(): number {
     if (!this.running) return OPER_DOWN;
     return this.carrierChanges > 0 ? OPER_UP : OPER_UNKNOWN;

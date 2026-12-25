@@ -1,5 +1,5 @@
 /** ARP, RFC 826. */
-import { isLoopback4, isMulticast4, readIp4, writeIp } from './addr.ts';
+import { inNetwork, isLoopback4, isMulticast4, readIp4, writeIp } from './addr.ts';
 import type { Ip4 } from './addr.ts';
 import { get16, put16 } from './checksum.ts';
 import { ETH_P_ARP, PACKET_HOST } from './constants.ts';
@@ -89,12 +89,19 @@ export class Arp {
         return;
       }
     }
-    const accept = dev.conf4.arp_accept | this.ns.sysctl.all4.arp_accept;
-    const known = accept && src === target ? neighbours.get(dev, src) : neighbours.find(dev, src);
-    if (!known) return;
+    // Somebody announces itself, RFC 5227 3. That is believed at once.
+    const own = src === target && (operation === REQUEST || mac.every((x, i) => x === b[at + 18 + i]));
+    const known = neighbours.find(dev, src) ?? ((own || operation === REPLY) && this.welcome(src, dev) ? neighbours.get(dev, src) : undefined);
+    if (!known || (!own && known.settled(mac))) return;
     // Only an answer to us proves that both directions work.
     const solicited = operation === REPLY && p.kind === PACKET_HOST;
     known.hear(mac, solicited ? NUD_REACHABLE : NUD_STALE);
+  }
+
+  /** Whether to remember hosts that we never asked for, see arp_accept in ip-sysctl. */
+  private welcome(src: Ip4, dev: NetDevice): boolean {
+    const level = Math.max(dev.conf4.arp_accept, this.ns.sysctl.all4.arp_accept);
+    return level === 1 || (level === 2 && dev.addresses4.some((a) => inNetwork(src, a.ip, a.prefix)));
   }
 
   private answersFor(target: Ip4, src: Ip4, dev: NetDevice): boolean {

@@ -121,6 +121,7 @@ export class Anycast {
     if (!on) for (const a of mine) this.addressWent(dev, a);
     dev.conf6.forwarding = v;
     if (on) for (const a of mine) this.addressCame(dev, a);
+    this.ns.ip6.routers.retire(dev);
     this.ns.announcer?.setting(AF_INET6, dev.index, 'forwarding');
   }
   /** The device stops using IPv6. Its routes go with all others. */

@@ -16,7 +16,7 @@ import * as M from './message.ts';
 import type { Handler } from './message.ts';
 import {
   anycastMessage, getAnycast, getMdb, getMulticast, getNeighbourTable, getNetconf, getNsid, getQdisc, getStats, groupMessage, netconfMessage, newNsid, nothing,
-  settingMessage, unsupported,
+  optionMessage, prefixMessage, settingMessage, unsupported,
 } from './misc.ts';
 import { delNeighbour, fdbMessage, getNeighbour, neighbourMessage, newNeighbour } from './neighbours.ts';
 import { routeMessage } from './route-message.ts';
@@ -132,6 +132,12 @@ class RouteAnnouncer implements Announcer {
   route(...[r, gone, how]: Parameters<Announcer['route']>): void {
     const flags = gone ? 0 : HOW[how ?? 'add'];
     this.tell(typeof r.dst === 'number' ? M.GROUP_IPV4_ROUTE : M.GROUP_IPV6_ROUTE, () => routeMessage(this.ns, r, gone, flags));
+  }
+  routerOption(...[dev, router, o]: Parameters<Announcer['routerOption']>): void {
+    this.tell(M.GROUP_ND_USEROPT, () => optionMessage(dev, router, o));
+  }
+  routerPrefix(...[dev, net, length, flags, valid, preferred]: Parameters<Announcer['routerPrefix']>): void {
+    this.tell(M.GROUP_IPV6_PREFIX, () => prefixMessage(dev, net, length, flags, valid, preferred));
   }
   setting(...[family, index, key]: Parameters<Announcer['setting']>): void {
     this.tell(family === AF_INET ? M.GROUP_IPV4_NETCONF : M.GROUP_IPV6_NETCONF, () => settingMessage(this.ns, family, index, key));

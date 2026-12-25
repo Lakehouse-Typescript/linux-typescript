@@ -1,6 +1,7 @@
 /** What routers told us about the way to single destinations: path MTUs, RFC 1191 and RFC 8201, and better gateways, RFC 1122 3.2.2.2. */
 import type { Ip } from './addr.ts';
 import type { NetDevice } from './device.ts';
+import { SWEEP } from './fib.ts';
 import type { Route } from './fib.ts';
 import type { NetNamespace } from './namespace.ts';
 import type { Path } from './routing.ts';
@@ -60,7 +61,10 @@ export class Lessons {
   redirect(path: Path, gateway: Ip): void {
     const l = this.note(path, this.about(path.dst, path.route));
     l.gateway = gateway;
-    this.remember(l, REDIRECT_LIFE);
+    if (typeof path.dst === 'number') return this.remember(l, REDIRECT_LIFE);
+    // It goes when old routes are cleared away, though not the first time.
+    const now = this.ns.kernel.now();
+    this.remember(l, Math.max(l.until, Math.ceil(now / SWEEP + 1) * SWEEP) - now);
   }
   private note(path: Path, before: Lesson | null): Lesson {
     return before ?? { dst: path.dst, route: path.route, dev: path.dev, mtu: 0, locked: false, gateway: null, until: 0 };
@@ -74,6 +78,12 @@ export class Lessons {
     this.ns.routes.changed();
   }
 
+  /** Returns whether there was something to forget. */
+  forget(dst: Ip): boolean {
+    if (!this.known.delete(dst)) return false;
+    this.ns.routes.changed();
+    return true;
+  }
   forgetAll(): void {
     this.known.clear();
     this.ns.routes.changed();

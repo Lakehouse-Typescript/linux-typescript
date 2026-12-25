@@ -5,7 +5,7 @@ import type { Ip } from '../../addr.ts';
 import { AF_INET, AF_INET6 } from '../../constants.ts';
 import type { NetDevice } from '../../device.ts';
 import {
-  makeRoute, routesInOrder, RT_SCOPE_HOST, RT_SCOPE_LINK, RT_SCOPE_NOWHERE, RT_SCOPE_UNIVERSE, RT_TABLE_MAIN, RTN_BROADCAST, RTN_LOCAL, RTN_MULTICAST,
+  makeRoute, routesInOrder, RTPROT_KERNEL, RT_SCOPE_HOST, RT_SCOPE_LINK, RT_SCOPE_NOWHERE, RT_SCOPE_UNIVERSE, RT_TABLE_MAIN, RTN_BROADCAST, RTN_LOCAL, RTN_MULTICAST,
   RTN_UNICAST, RTN_UNSPEC, RTNH_F_DEAD, RTNH_F_LINKDOWN, RTNH_F_ONLINK, sameHops,
 } from '../../fib.ts';
 import type { Hop, Route, RouteQuery } from '../../fib.ts';
@@ -220,7 +220,10 @@ export const delRoute: Handler = {
   run(q): Answer {
     q.admin();
     const { route: want, hops } = read(q);
-    if (q.family === AF_INET6) return deleteRoute6(q.ns, want, hops);
+    if (q.family === AF_INET6) {
+      if (!(q.head.getUint32(8, true) & RTM_F_CLONED)) return deleteRoute6(q.ns, want, hops);
+      return want.prefix === 128 && q.ns.routes.lessons.forget(want.dst) ? undefined : refuse(ESRCH);
+    }
     const fib = q.ns.routes.fib4;
     const table = fib.tables.get(want.table) ?? refuse(ESRCH, 'FIB table does not exist');
     const scope = q.head.getUint8(6);
@@ -269,8 +272,6 @@ export const getRoute: Handler = {
       if (oif !== 0 && !q.ns.devices.has(oif)) refuse(ENODEV);
     }
     const flags = q.complete ? q.head.getUint32(8, true) : 0;
-    // No router announces prefixes to us.
-    if (flags & RTM_F_PREFIX) return;
     const wants = { routes: !strict || !(flags & RTM_F_CLONED), lessons: !strict || (flags & RTM_F_CLONED) !== 0 };
     const lessons = wants.lessons ? [...q.ns.routes.lessons.all()] : [];
     for (const family of [AF_INET, AF_INET6]) {
@@ -286,6 +287,8 @@ export const getRoute: Handler = {
           if (protocol !== 0 && r.protocol !== protocol) continue;
           if (type !== 0 && r.type !== type) continue;
           if (oif !== 0 && !r.hops.some((h) => h.dev?.index === oif)) continue;
+          // Only the networks that routers announced.
+          if (flags & RTM_F_PREFIX && !(r.learned && r.protocol === RTPROT_KERNEL)) continue;
           if (wants.routes) yield routeMessage(q.ns, r);
           for (const l of lessons) if (l.route === r) yield lessonMessage(q.ns, l, r);
         }

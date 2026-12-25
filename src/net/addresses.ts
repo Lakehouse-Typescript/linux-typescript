@@ -4,7 +4,7 @@
  */
 import { EACCES, EADDRNOTAVAIL, EEXIST, EINVAL, fail } from '../kernel/errno.ts';
 import {
-  ANY6, BROADCAST4, formatIp, inNetwork, interfaceId, isLinkLocal6, isMulticast, isMulticast6, isSiteLocal6, LOOPBACK4, LOOPBACK6, network,
+  ANY6, BROADCAST4, formatIp, formatMac, inNetwork, interfaceId, isLinkLocal6, isMulticast, isMulticast6, isSiteLocal6, LOOPBACK4, LOOPBACK6, network,
 } from './addr.ts';
 import type { Ip, Ip4, Ip6 } from './addr.ts';
 import { sha256 } from '../lib/sha256.ts';
@@ -13,7 +13,7 @@ import type { ByteString } from '../lib/bytes.ts';
 import { get16 } from './checksum.ts';
 import { ARPHRD_ETHER, ARPHRD_NONE, IFF_LOOPBACK, IFF_MULTICAST, IFF_NOARP } from './constants.ts';
 import {
-  IFA_F_DADFAILED, IFA_F_DEPRECATED, IFA_F_MCAUTOJOIN, IFA_F_NODAD, IFA_F_NOPREFIXROUTE, IFA_F_OPTIMISTIC, IFA_F_PERMANENT, IFA_F_SECONDARY, IFA_F_STABLE_PRIVACY,
+  IFA_F_DADFAILED, IFA_F_DEPRECATED, IFA_F_MANAGETEMPADDR, IFA_F_MCAUTOJOIN, IFA_F_NODAD, IFA_F_NOPREFIXROUTE, IFA_F_OPTIMISTIC, IFA_F_PERMANENT, IFA_F_SECONDARY, IFA_F_STABLE_PRIVACY,
   IFA_F_TENTATIVE, Loopback,
 } from './device.ts';
 import type { Address, NetDevice } from './device.ts';
@@ -25,9 +25,11 @@ import type { Route } from './fib.ts';
 import { ALL_HOSTS } from './igmp.ts';
 import type { NetNamespace } from './namespace.ts';
 import { broadcastOf } from './routing.ts';
+import { LazyTimer } from './timer.ts';
 
 // Origins of automatic addresses, IFAPROT_*.
 const FROM_LOOPBACK = 1;
+export const FROM_ROUTER = 2;
 const FROM_LINK = 3;
 
 /** fe80::/64. */
@@ -63,8 +65,10 @@ export class Addresses {
   private readonly serving = new WeakSet<Address>();
   /** Addresses that we are asking others about. */
   private readonly checks = new Map<Address, object>();
-  /** How many automatic addresses turned out to belong to someone else. */
-  private readonly attempts = new WeakMap<NetDevice, number>();
+  /** How many before an automatic address turned out to belong to someone else. */
+  private readonly attempts = new WeakMap<Address, number>();
+  /** Those of addresses that get old. */
+  private readonly ends = new WeakMap<Address, LazyTimer>();
   private readonly allHosts = new WeakSet<NetDevice>();
   private readonly allRouters = new WeakSet<NetDevice>();
   /** Devices whose groups are not heard of at the moment. */
@@ -195,8 +199,8 @@ export class Addresses {
     return this.serving.has(a);
   }
 
-  /** `quiet`: nobody hears of the address before it is ready for use. */
-  add6(dev: NetDevice, a: Address, quiet = false): void {
+  /** `quiet`: nobody hears of the address before it is ready for use. `routed`: its network is on this link. */
+  add6(dev: NetDevice, a: Address, { quiet = false, routed = true } = {}): void {
     const ip = a.ip as Ip6;
     const scope = scopeOf(ip);
     if (ip === ANY6 || (isMulticast(ip) && !(a.flags & IFA_F_MCAUTOJOIN))) fail(EADDRNOTAVAIL);
@@ -213,7 +217,7 @@ export class Addresses {
     dev.addresses6.sort((x, y) => x.scope - y.scope);
     if (dev.up && a.origin !== FROM_LOOPBACK) {
       this.groupRoute(dev);
-      this.prefixRoute(dev, a);
+      if (routed) this.prefixRoute(dev, a);
     }
     this.joinSolicited(dev, a);
     const later = quiet || (a.flags & IFA_F_OPTIMISTIC) !== 0;
@@ -221,7 +225,9 @@ export class Addresses {
     if (a.flags & (IFA_F_NODAD | IFA_F_OPTIMISTIC)) this.serve(dev, a);
     if (a.flags & IFA_F_NODAD) this.peerRoute(dev, a);
     this.check(dev, a);
+    if (a.flags & IFA_F_NODAD && dev.running) this.ns.ip6.routers.linkLocalReady(dev, a);
     this.expire(dev, a);
+    if (a.flags & IFA_F_MANAGETEMPADDR) this.ns.ip6.routers.autoconf.follow(dev, a);
   }
   /** RFC 4429: the address is used while we still ask whether anybody else has it. */
   optimistic(dev: NetDevice): boolean {
@@ -257,8 +263,9 @@ export class Addresses {
     const old = this.find(dev, RT_TABLE_MAIN, ip, prefix, priority);
     const expires = a.validUntil === Infinity ? 0 : a.validUntil;
     // What is there forever does not begin to end because of a newcomer.
-    if (old) old.expires &&= expires;
-    else this.add(makeRoute(ip, prefix, RT_TABLE_MAIN, RTN_UNICAST, { priority, expires, hops: [{ ...hopTo(dev), flags: this.linkFlags(dev) }] }));
+    if (!old) return this.add(makeRoute(ip, prefix, RT_TABLE_MAIN, RTN_UNICAST, { priority, expires, hops: [{ ...hopTo(dev), flags: this.linkFlags(dev) }] }));
+    if (expires === 0) old.learned = false;
+    if (old.expires !== 0) old.expires = expires;
   }
   /** The way to those who share a network with an address. */
   private prefixRoute(dev: NetDevice, a: Address): void {
@@ -294,6 +301,8 @@ export class Addresses {
     this.serve(dev, a);
     this.peerRoute(dev, a);
     if (dev.conf6.ndisc_notify || this.ns.sysctl.all6.ndisc_notify) this.ns.ip6.advertise(dev, a.ip as Ip6, null, null, true);
+    this.ns.ip6.routers.linkLocalReady(dev, a);
+    this.ns.ip6.routers.autoconf.ready(dev, a);
   }
 
   /** Do everything else first, and only then make addresses ready that need no check. */
@@ -340,38 +349,52 @@ export class Addresses {
       this.ready(dev, a);
     };
     // Machines that were switched on together do not all ask at once.
-    const wait = Math.max(0, conf.router_solicitation_delay) * 1e9;
-    kernel.addTimer(kernel.now() + (get16(kernel.random(2), 0) / 65536) * wait, step);
+    const wait = Math.max(0, conf.router_solicitation_delay) * (get16(kernel.random(2), 0) / 65536);
+    const pause = (this.attempts.get(a) ?? 0) > 0 ? sysctl.idgen_delay : 0;
+    kernel.addTimer(kernel.now() + (pause + wait) * 1e9, step);
   }
-  duplicateFound(dev: NetDevice, a: Address): void {
-    const { kernel, announcer } = this.ns;
+  /** `mac`: who has the address already. */
+  duplicateFound(dev: NetDevice, a: Address, mac: Uint8Array | null): void {
+    const { kernel, announcer, sysctl, ip6 } = this.ns;
     const conf = dev.conf6;
+    let again = 0;
     this.checks.delete(a);
     a.flags |= IFA_F_DADFAILED;
-    kernel.log(6, `IPv6: ${dev.name}: IPv6 duplicate address ${formatIp(a.ip)} detected!`);
-    if (a.flags & IFA_F_STABLE_PRIVACY && a.origin === FROM_LINK) {
-      const tries = (this.attempts.get(dev) ?? 0) + 1;
-      this.attempts.set(dev, tries);
-      if (tries <= this.ns.sysctl.idgen_retries) {
-        kernel.addTimer(kernel.now() + this.ns.sysctl.idgen_delay * 1e9, () => {
-          if (!dev.addresses6.includes(a)) return;
-          this.remove6(dev, a);
-          if (dev.running && this.enabled6(dev)) this.addLinkLocal(dev);
-        });
-        return;
-      }
+    kernel.log(6, `IPv6: ${dev.name}: IPv6 duplicate address ${formatIp(a.ip)} ${mac ? `used by ${formatMac(mac)} ` : ''}detected!`);
+    if (a.flags & IFA_F_STABLE_PRIVACY) {
+      const tries = (this.attempts.get(a) ?? 0) + 1;
+      if (tries <= sysctl.idgen_retries) {
+        kernel.log(6, `IPv6: ${dev.name}: generating new stable privacy address because of DAD conflict`);
+        again = tries;
+      } else kernel.log(6, `IPv6: ${dev.name}: privacy stable address generation failed because of DAD conflicts!`);
     }
-    if (!(a.flags & IFA_F_PERMANENT)) return this.remove6(dev, a);
-    announcer?.address(dev, a, false);
+    if (ip6.routers.autoconf.taken(dev, a)) return;
+    // What was to stay for ever stays, so that everybody can see what happened.
+    if (a.flags & IFA_F_PERMANENT) announcer?.address(dev, a, false);
+    else this.remove6(dev, a);
+    if (again > 0) this.another(dev, a, again);
     // Two machines with the same hardware address would only disturb each other.
-    if (Math.max(conf.accept_dad, this.ns.sysctl.all6.accept_dad) > 1 && a.ip === LINK + (interfaceId(dev.address) ?? '')) {
+    if (Math.max(conf.accept_dad, sysctl.all6.accept_dad) > 1 && a.ip === LINK + (interfaceId(dev.address) ?? '')) {
       kernel.log(6, `IPv6: ${dev.name}: IPv6 being disabled!`);
       this.switch6([dev], 1);
     }
   }
 
+  /** The next automatic address after one that was taken. */
+  private another(dev: NetDevice, a: Address, attempt: number): void {
+    if (!dev.running || !this.enabled6(dev)) return;
+    const net = (a.ip as Ip6).slice(0, 8);
+    const own = this.interfacePart(dev, net, attempt);
+    if (own === null || dev.address6(net + own)) return;
+    const flags = a.flags & ~(IFA_F_TENTATIVE | IFA_F_DADFAILED | IFA_F_OPTIMISTIC);
+    const next = makeAddress(this.ns, net + own, a.prefix, { flags, validUntil: a.validUntil, preferredUntil: a.preferredUntil });
+    this.attempts.set(next, attempt);
+    this.add6(dev, next, { quiet: true, routed: false });
+  }
+
   remove6(dev: NetDevice, a: Address): void {
     this.ns.filter?.forget(dev);
+    this.ns.ip6.routers.autoconf.end(dev, a);
     dev.addresses6.splice(dev.addresses6.indexOf(a), 1);
     this.ns.announcer?.address(dev, a, true);
     this.retire(dev, a);
@@ -386,6 +409,8 @@ export class Addresses {
     this.checks.delete(a);
     if (this.serving.delete(a)) this.ns.anycast.addressWent(dev, a);
     this.leaveSolicited(dev, a);
+    this.ends.get(a)?.stop();
+    this.ns.ip6.routers.autoconf.ended(a);
   }
   /** Routes that name a lost address as their source go on without it. */
   private forgetSource(ip: Ip): void {
@@ -410,6 +435,7 @@ export class Addresses {
       else if (had) this.dropPrefixRoute(dev, old, true);
     }
     this.expire(dev, old);
+    this.ns.ip6.routers.autoconf.follow(dev, old);
   }
   private redirect(dev: NetDevice, ip: Ip, a: Address, had: boolean): void {
     const metric = a.metric || 256;
@@ -440,6 +466,7 @@ export class Addresses {
       this.retire(dev, a);
     }
     dev.ready6 = false;
+    this.ns.ip6.routers.forget(dev);
     this.dropRoutes6(dev, down);
     this.ns.anycast.forget(dev);
     this.quiet.add(dev);
@@ -511,9 +538,11 @@ export class Addresses {
   /** Addresses with a lifetime are used less and less, and then go away by themselves. */
   expire(dev: NetDevice, a: Address): void {
     const { kernel } = this.ns;
-    const soon = kernel.now() >= a.preferredUntil ? a.validUntil : Math.min(a.preferredUntil, a.validUntil);
-    if (soon === Infinity) return;
-    kernel.addTimer(soon, () => {
+    let timer = this.ends.get(a);
+    const soon = a.flags & IFA_F_DEPRECATED ? a.validUntil : Math.min(a.preferredUntil, a.validUntil);
+    if (soon === Infinity) return timer?.stop();
+    if (timer) return timer.set(soon);
+    timer = new LazyTimer(kernel, () => {
       if (dev.dead || dev.ns !== this.ns || !(dev.addresses4.includes(a) || dev.addresses6.includes(a))) return;
       const now = kernel.now();
       if (a.validUntil <= now) return this.remove(dev, a);
@@ -523,6 +552,8 @@ export class Addresses {
       }
       this.expire(dev, a);
     });
+    this.ends.set(a, timer);
+    timer.set(soon);
   }
 
   /** The device was switched on. */
@@ -543,9 +574,10 @@ export class Addresses {
   }
   private up6(dev: NetDevice): void {
     this.quiet.delete(dev);
+    dev.conf6.mtu = dev.mtu;
     this.together(() => {
       if (dev instanceof Loopback && !dev.address6(LOOPBACK6)) {
-        this.add6(dev, makeAddress(this.ns, LOOPBACK6, 128, { origin: FROM_LOOPBACK }), true);
+        this.add6(dev, makeAddress(this.ns, LOOPBACK6, 128, { origin: FROM_LOOPBACK }), { quiet: true });
       }
       this.revive(dev, true);
       for (const a of dev.addresses6) {
@@ -579,7 +611,6 @@ export class Addresses {
       if (dev.type === ARPHRD_NONE && dev.conf6.addr_gen_mode === FROM_MAC) dev.conf6.addr_gen_mode = RANDOM;
       if (!(dev instanceof Loopback)) {
         this.groupRoute(dev);
-        this.attempts.delete(dev);
         this.addLinkLocal(dev);
       }
       this.ns.announcer?.inet6(dev);
@@ -587,12 +618,14 @@ export class Addresses {
     for (const a of dev.addresses6.slice()) this.check(dev, a);
   }
   /** Every interface gets an address for its link by itself, RFC 4862 5.3. */
-  private addLinkLocal(dev: NetDevice): void {
+  private addLinkLocal(dev: NetDevice, attempt = 0): void {
     if ((dev.type !== ARPHRD_ETHER && dev.type !== ARPHRD_NONE) || dev.master) return;
-    const own = this.interfacePart(dev, LINK, this.attempts.get(dev) ?? 0);
+    const own = this.interfacePart(dev, LINK, attempt);
     if (own === null || dev.address6(LINK + own)) return;
     const flags = IFA_F_PERMANENT | (dev.conf6.addr_gen_mode >= STABLE ? IFA_F_STABLE_PRIVACY : 0);
-    this.add6(dev, makeAddress(this.ns, LINK + own, 64, { origin: FROM_LINK, flags }), true);
+    const a = makeAddress(this.ns, LINK + own, 64, { origin: FROM_LINK, flags });
+    this.attempts.set(a, attempt);
+    this.add6(dev, a, { quiet: true });
   }
   /** The second half of an automatic address, or null if the device makes none. */
   interfacePart(dev: NetDevice, net: ByteString, attempt = 0): ByteString | null {
@@ -604,11 +637,6 @@ export class Addresses {
     // RFC 7217: the same in the same network, and unrelated to those in others.
     const digest = sha256(toBytes(net + fromBytes(dev.address) + String.fromCharCode(attempt) + conf.stable_secret));
     return fromBytes(digest.subarray(0, 8));
-  }
-  /** Routers do not listen to other routers, unless told to. */
-  believesRouters(dev: NetDevice): boolean {
-    const { accept_ra: accept, forwarding } = dev.conf6;
-    return forwarding !== 0 ? accept === 2 : accept !== 0;
   }
 
   /** Another kind of addresses is wanted. Those that are there stay. */
