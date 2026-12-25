@@ -19,8 +19,6 @@ const US = 1e3;
 const MS = 1e6;
 /** How long a thread may run while others wait. */
 export const FAIR_SLICE = 3 * MS;
-/** How far behind a woken thread has to be to push the running one aside. */
-const WAKE_MARGIN = 1 * MS;
 /** Credit for a thread that slept. */
 const SLEEP_CREDIT = 3 * MS;
 export const RR_SLICE = 100 * MS;
@@ -181,7 +179,7 @@ export class Scheduler {
     if (ra === 1000) return a.deadline.due < b.deadline.due;
     if (ra > 0) return false;
     if (b.policy === SCHED_IDLE && a.policy !== SCHED_IDLE) return true;
-    return a.virtualTime + WAKE_MARGIN < b.virtualTime;
+    return a.virtualTime < b.virtualTime;
   }
 
   /** Take the next thread off the queue. */
