@@ -27,6 +27,28 @@ function start(options: CpuOptions, code: number[]): Machine {
 }
 const faultOf = (m: Machine): [number, number, number] => [Number(m.view.getBigInt64(STATE_FAULT_ADDR, true)), m.i32[STATE_FAULT_ACCESS >> 2]!, m.i32[STATE_FAULT_MISALIGNED >> 2]!];
 
+test('a loop that is too long for one region is compiled as a whole', () => {
+  // Two places to come back to, each of which would end its region somewhere else.
+  const adds = (n: number): number[] => Array<number>(n).fill(asm.addi(A1, A1, 1));
+  const helper = 7504 * 4;
+  const code = [...adds(1500), asm.jal(RA, helper - 1500 * 4), ...adds(1500), asm.jal(RA, helper - 3001 * 4), ...adds(4500)];
+  const m = new Machine();
+  m.mapRange(CODE, CODE + helper, R | X);
+  m.code(CODE, [...code, asm.addi(A0, A0, 1), asm.jal(0, -(code.length + 1) * 4), asm.addi(A2, A2, 1), asm.jalr(0, RA, 0)]);
+  m.pc = CODE;
+  const round = 7500 + 2 + 2 * 2 + 2;
+  // It is hot after 8000 rounds, and waits for others 4000 more.
+  assert.equal(m.cpu.run(12_010 * round), EXIT_FUEL);
+  const { compiledRegions } = m.cpu.stats;
+  assert.ok(compiledRegions >= 4);
+  assert.equal(m.cpu.run(30_000 * round), EXIT_FUEL);
+  assert.equal(m.cpu.stats.compiledRegions, compiledRegions);
+  const rounds = m.x(A0);
+  assert.ok(rounds >= 42_009n);
+  assert.ok(m.x(A1) >= rounds * 7500n && m.x(A1) <= (rounds + 1n) * 7500n);
+  assert.ok(m.x(A2) >= rounds * 2n && m.x(A2) <= (rounds + 1n) * 2n);
+});
+
 both('a loop, a store, a load and an ecall', (options) => {
   // Sums 1..100 through memory.
   const m = start(options, [
@@ -241,7 +263,6 @@ both('misaligned atomics are faults of their own kind', (options) => {
     assert.deepEqual(m.faults, []);
     // The next ordinary fault is not marked.
     m.code(CODE, [asm.lb(A2, 0, 0)]);
-    m.cpu.syncInstructionCache();
     assert.equal(m.cpu.run(100), EXIT_FAULT);
     assert.deepEqual(faultOf(m), [0, ACCESS_READ, 0]);
   }
@@ -267,11 +288,16 @@ both('changed code is seen after fence.i, dropCode and syncInstructionCache', (o
   m.pc = CODE + 8;
   assert.equal(m.cpu.run(100), EXIT_ECALL);
   assert.equal(m.x(A2), 3n);
-  m.view.setUint32(m.phys(CODE + 8), asm.addi(A2, 0, 4), true);
-  m.cpu.syncInstructionCache();
-  m.pc = CODE + 8;
-  assert.equal(m.cpu.run(100), EXIT_ECALL);
-  assert.equal(m.x(A2), 4n);
+  // Twice, since stores to a page have to be noticed again after each time.
+  for (const value of [4, 5]) {
+    const page = m.u8.slice(frame * 4096, frame * 4096 + 4096);
+    new DataView(page.buffer).setUint32(8, asm.addi(A2, 0, value), true);
+    m.store(frame, page);
+    m.cpu.syncInstructionCache();
+    m.pc = CODE + 8;
+    assert.equal(m.cpu.run(100), EXIT_ECALL);
+    assert.equal(m.x(A2), BigInt(value));
+  }
 });
 
 both('the same frame at two addresses, and two address spaces', (options) => {

@@ -57,6 +57,8 @@ export interface Region {
   readonly usesFloat: boolean;
   /** Whether there is any way back. */
   readonly hasLoop: boolean;
+  /** Addresses where the code goes on, but the region was large enough. */
+  readonly cuts: number[];
 }
 
 /** A CSR access that may switch between fast and precise floating point. It ends a block. */
@@ -104,13 +106,21 @@ export class RegionFinder {
     this.everything = everything;
   }
 
+  /** Whether the program ran the code at an address before. */
+  wasReached(va: number): boolean {
+    const phys = this.walk(va);
+    const code = phys ? this.pages.known.get(phys >>> 12) : undefined;
+    return !!code?.slots && this.mem.u16[(code.slots + (va % PAGE_SIZE) * 4) >> 1] !== 0;
+  }
+
   /**
    * Code that `pc` leads to. `others` are more hot addresses. Those that lead
    * back into the same code belong to it, like the cases of a switch
    * statement. `known` says which addresses are entries of compiled code, and
    * names the other entries of that code, which become part of this region.
+   * `isEntry` says the same without any consequences.
    */
-  find(pc: number, others: readonly number[], known: (phys: number, va: number) => readonly number[] | undefined, precise: boolean): Region | undefined {
+  find(pc: number, others: readonly number[], known: (phys: number, va: number) => readonly number[] | undefined, isEntry: (phys: number) => boolean, precise: boolean): Region | undefined {
     const { u16 } = this.mem;
     const pages = new Map<number, CodeFrame | null>();
     const pageOf = (va: number): CodeFrame | undefined => {
@@ -140,6 +150,18 @@ export class RegionFinder {
     const leaders = new Set<number>();
     const landings = new Set<number>();
     const returns = new Set<number>();
+    const cuts = new Set<number>();
+    /**
+     * Whether to end where other compiled code begins. Without it the same code is compiled
+     * again for everything that leads there, which costs large programs most of their time.
+     */
+    let stops = true;
+    const isFull = (at: number): boolean => {
+      if (insns.size >= MAX_INSNS) return true;
+      // Always so in the second half, so that long code falls into the same pieces from wherever it is entered.
+      const code = (stops ? at !== pc : insns.size > MAX_INSNS / 2) && pageOf(at);
+      return !!code && isEntry(code.frame * PAGE_SIZE + (at % PAGE_SIZE));
+    };
     /** Follows the code from an address. Tells whether it met any of `old`. */
     const explore = (root: number, old?: ReadonlyMap<number, Insn>): boolean => {
       let met = false;
@@ -153,13 +175,16 @@ export class RegionFinder {
       leaders.add(root);
       for (let start = queue.pop(); start !== undefined; start = queue.pop()) {
         let at = start;
-        while (insns.size < MAX_INSNS) {
+        for (;;) {
           if (insns.has(at)) {
             met ||= !!old?.has(at);
             break;
           }
-          const insn = fetch(at);
-          if (!insn) break;
+          const insn = isFull(at) ? undefined : fetch(at);
+          if (!insn) {
+            if (insns.size >= MAX_INSNS || pages.size >= REGION_MAX_PAGES) cuts.add(at);
+            break;
+          }
           insns.set(at, insn);
           const { name, kind } = OP_INFO[insn.op]!;
           const next = at + insn.length;
@@ -184,14 +209,20 @@ export class RegionFinder {
     // Larger regions keep more registers around, which every call pays for.
     // So this is only done where a jump can profit from it.
     const isMerged = [...insns.values()].some(isTableJump);
+    if (isMerged) {
+      // The cases of a switch statement were entered one by one. They belong together.
+      stops = false;
+      for (const set of [insns, leaders, landings, returns, cuts]) set.clear();
+      explore(pc);
+    }
     for (const other of isMerged ? others : []) {
       if (insns.has(other) || insns.size > MAX_INSNS / 2) continue;
       // Tried on a copy, since it may lead somewhere else.
-      const before = { insns, leaders: [...leaders], landings: [...landings], returns: [...returns] };
+      const before = { insns, leaders: [...leaders], landings: [...landings], returns: [...returns], cuts: [...cuts] };
       insns = new Map(insns);
       if (explore(other, before.insns)) continue;
       insns = before.insns;
-      for (const [set, old] of [[leaders, before.leaders], [landings, before.landings], [returns, before.returns]] as const) {
+      for (const [set, old] of [[leaders, before.leaders], [landings, before.landings], [returns, before.returns], [cuts, before.cuts]] as const) {
         set.clear();
         for (const at of old) set.add(at);
       }
@@ -258,7 +289,7 @@ export class RegionFinder {
       }
     });
     const entries = [...landings].map((at) => blockAt.get(at - base)).filter((b) => b !== undefined);
-    const region: Region = { blocks, blockAt, table, entries, base, usesFloat, hasLoop, pages: used.map(([page, code]) => ({ delta: page - first, code })) };
+    const region: Region = { blocks, blockAt, table, entries, base, usesFloat, hasLoop, cuts: [...cuts].filter((at) => !insns.has(at)), pages: used.map(([page, code]) => ({ delta: page - first, code })) };
     analyse(region, precise);
     return region;
   }

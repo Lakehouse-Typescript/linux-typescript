@@ -57,15 +57,15 @@ export const STORED_FRAMES = 0x80000;
  * i32 key (physical address | 1 for precise code), i32 descriptor,
  * i32 word as in the jump cache, i32 page of the entry within the region.
  */
-export const REGION_MAP = 0x80000;
-export const REGION_MAP_ENTRIES = 16384;
+export const REGION_MAP = 0x160000;
+export const REGION_MAP_ENTRIES = 65536;
 export const REGION_MAP_PROBES = 8;
 
 /** What a region was compiled from: i32 count, then count times (i32 page number relative to the region, i32 physical page). */
-export const REGION_PAGES = 0xc0000;
+export const REGION_PAGES = 0x80000;
 export const REGION_PAGES_BYTES = 64;
 export const REGION_MAX_PAGES = 7;
-export const MAX_REGIONS = 4096;
+export const MAX_REGIONS = 8192;
 
 /**
  * How often jump targets were interpreted (i32 each), by the low bits of their
@@ -87,7 +87,7 @@ export const SPACE_PROBES = 8;
  * number it was made from at DECODED_FRAME. The pool goes up to the end of
  * what is reserved for the CPU.
  */
-export const DECODED_POOL = 0x160000;
+export const DECODED_POOL = 0x260000;
 export const DECODED_FRAME = 2049 * 8;
 export const DECODED_STRIDE = 2048 * 8 + 64;
 

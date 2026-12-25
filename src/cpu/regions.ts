@@ -15,7 +15,7 @@ import { ModuleBuilder } from './wasm.ts';
 /** How many hot addresses to gather before compiling them in one module. */
 const BATCH = 8;
 /** Compiled code that is kept, in bytes of WebAssembly. The oldest goes first. */
-const MAX_BYTES = 48 << 20;
+const MAX_BYTES = 64 << 20;
 /** After this many times, a region is left as it is when more code turns up that leads into it. */
 const MAX_GROWTH = 5;
 /**
@@ -24,6 +24,8 @@ const MAX_GROWTH = 5;
  * that are over before that.
  */
 const HOT = 8000;
+/** How many regions may be added to a batch because code is too long for one. */
+const MAX_MORE = 8;
 /** Hot addresses that may wait. */
 const MAX_PENDING = 64;
 /** No counter gets this far. */
@@ -167,11 +169,15 @@ export class Regions {
     const precise = mode === 1;
     const m = new ModuleBuilder();
     const lib = importCore(m);
+    const list = [...batch];
     const wanted = new Set(batch.map((pc) => this.keyOf(pc, mode)));
     const done = new Set<number>();
+    // The rest of the batch does not count: what one region covers needs no region of its own.
+    const isEntry = (phys: number): boolean => this.entries.has(phys + mode) || done.has(phys + mode);
     const made: { region: Region; index: number; growth: number }[] = [];
     const funcs = [];
-    for (const pc of batch) {
+    // Grows while it is walked.
+    for (const pc of list) {
       const key = this.keyOf(pc, mode);
       if (key < 0 || done.has(key)) continue;
       let growth = 0;
@@ -188,8 +194,16 @@ export class Regions {
         return region.offsets.map((offset) => base + offset);
       };
       const others = batch.filter((other) => other !== pc && !done.has(this.keyOf(other, mode)));
-      const region = this.finder.find(pc, others, known, precise);
+      const region = this.finder.find(pc, others, known, isEntry, precise);
       if (!region) continue;
+      // Long code gets hot as a whole. Its other parts would only find out one after the other.
+      for (const cut of region.cuts) {
+        const at = this.keyOf(cut, mode);
+        if (list.length >= batch.length + MAX_MORE) break;
+        if (at < 0 || wanted.has(at) || isEntry(at - mode) || !this.finder.wasReached(cut)) continue;
+        wanted.add(at);
+        list.push(cut);
+      }
       if (this.freeDescriptors.length <= made.length) this.evict(MAX_REGIONS >> 3);
       const func = compileRegion(m, lib, region, { precise, fusedMadd: this.fusedMadd });
       made.push({ region, index: this.takeIndex(), growth });
