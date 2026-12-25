@@ -69,6 +69,8 @@ export interface InitOptions {
   /** Mount /proc, /sys, /dev and friends before the program starts, unless it wants to do that itself. */
   mounts?: boolean;
   hostname?: string;
+  /** The program runs, or this is why it does not. */
+  started?: (errno: number) => void;
 }
 
 /** The kernel without any program. */
@@ -233,8 +235,10 @@ function* run(t: Task, argv: string[], options: InitOptions): Blocking<void> {
   try {
     t.fs.setCwd(walk(t, cwd));
     yield* new Exec().run(t, { path: argv[0]!, argv, envp: env });
+    options.started?.(0);
   } catch (e) {
     if (!(e instanceof Errno)) throw e;
+    options.started?.(e.errno);
     t.kernel.log(3, `Failed to execute ${argv[0]} (error ${e.errno})`);
     t.process.exiting = true;
     t.process.exitStatus = exitedStatus(e.errno === 2 ? 127 : 126);

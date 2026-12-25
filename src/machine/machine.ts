@@ -182,10 +182,12 @@ export class Machine implements Backend {
     const { disk, hostname } = options;
     kernel.devices.addDisk(disk);
     const env = { TERM: 'linux', HOME: '/root', ...options.env };
+    let tell = (_errno: number): void => {};
+    const started = new Promise<number>((resolve) => (tell = resolve));
     const problem = await new Promise<unknown>((resolve) => {
       kernel.post(() => {
         try {
-          const start: InitOptions = { hostname };
+          const start: InitOptions = { hostname, started: tell };
           const t = startInit(
             kernel,
             (first) => {
@@ -214,9 +216,16 @@ export class Machine implements Backend {
       this.over('panic', 255, 'it could not start');
       throw problem instanceof Errno ? kernelError(problem.errno, 'cannot start from this disk') : problem;
     }
-    await this.run('names', (t) => this.writeNames(t));
-    // Such a machine has something to do by itself.
-    if (this.init) this.use(1);
+    // Without its first program the machine is off by now.
+    const names = this.end ? null : this.run('names', (t) => this.writeNames(t));
+    if (this.init) {
+      names?.catch(() => {});
+      // Such a machine has something to do by itself.
+      this.use(1);
+      const errno = await started;
+      if (errno !== 0) throw kernelError(errno, this.init[0]!);
+    }
+    await names;
   }
   private connect(t: Task): void {
     const { net } = t.ns;

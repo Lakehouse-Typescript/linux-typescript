@@ -128,5 +128,6 @@ test('a program that wants to be the first', async ({ boot }) => {
   const end = await other.ended;
   assert.equal(end.reason, 'init');
   assert.equal(end.exitCode, 4);
+  await assert.rejects(boot({ image: 'alpine', init: ['/sbin/nosuch'] }), { code: 'ENOENT', message: '/sbin/nosuch: no such file or directory' });
 });
 
