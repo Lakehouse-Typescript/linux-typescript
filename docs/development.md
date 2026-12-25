@@ -20,4 +20,18 @@ node src/cli.ts run alpine
 | `node tools/riscv-tests.ts` | the official instruction tests, from a checkout with binaries |
 | `node tools/ltp.ts` | the Linux Test Project, from a build for riscv64 |
 
+## Compared with Linux
+
+Behaviour is measured against a real system: the same programs run there and here, and their output is compared.
+
+| | |
+| --- | --- |
+| Linux Test Project, system calls | 1362 of 1366 programs that pass on Linux 6.18 pass here |
+| Open POSIX test suite | the same results as Linux in 1631 of 1636 programs |
+| pjdfstest | the same results on ext4, tmpfs and overlay, 8,799 checks |
+| riscv-tests | all of the official instruction tests for RV64GC |
+| stress-ng | about 350 stressors |
+| Disks | clean under `e2fsck`, and Linux mounts and boots them |
+| `test/net/recorded` | the output of network programs on Linux, which the tests compare with |
+
 [Working rules](rules.md) · [Where the code comes from](provenance.md)

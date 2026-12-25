@@ -88,7 +88,7 @@ This table names the document behind each part.
 | io_uring | io_uring(7), io_uring_setup(2), io_uring_enter(2), io_uring_register(2) and the manual pages of the library liburing, numbers and layouts from github.com/tokio-rs/io-uring (MIT), about 900 results of small programs on a real 6.18 system; checked with the tests of liburing |
 | FUSE | fuse(4), `Documentation/filesystems/fuse/fuse.rst`, `fuse-io.rst` and `fuse-passthrough.rst`, numbers and layouts from the library part of github.com/cberner/fuser (MIT), 16 small programs that record what a real 6.18 system asks its server; tried with sshfs, fuse-overlayfs, squashfuse and bindfs |
 | Pipes that refer to pages: vmsplice, splice, tee, sendfile | splice(2), vmsplice(2), tee(2), pipe(7), six small programs on a real 6.18 system, one of them with 4800 random steps |
-| mseal and droppable mappings | `Documentation/userspace-api/mseal.rst`, programs run on a real 6.18 system |
+| mseal, droppable mappings, secret memory | `Documentation/userspace-api/mseal.rst`, memfd_secret(2), programs run on real systems with 6.17 and 6.18 |
 | Events of processes, statistics of tasks | `Documentation/driver-api/connector.rst`, `Documentation/accounting/taskstats.rst` and `taskstats-struct.rst`, layouts of the Go packages vishvananda/netlink (Apache-2.0) and golang.org/x/sys (BSD), messages of a real 6.18 system |
 | System calls that a program handles itself | `Documentation/admin-guide/syscall-user-dispatch.rst`, programs run on a real 6.18 system |
 | Hardware clock | rtc(4), `Documentation/admin-guide/rtc.rst`, `Documentation/ABI/testing/sysfs-class-rtc`, programs run on a real riscv64 system with 6.17 |

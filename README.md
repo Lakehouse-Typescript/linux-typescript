@@ -10,7 +10,7 @@ Linux riscv64
 
 * **Real programs.** Alpine, Debian, Python, PostgreSQL, nginx, Node.js, Java: the riscv64 builds from Docker Hub run as they are.
 * **Whole systems.** Ubuntu boots with systemd, and Docker and Podman run containers in it. [How to](docs/systems.md)
-* **A real kernel.** Processes, signals, virtual memory, ext4 with a journal, TCP/IP, terminals, namespaces, control groups. 96.5% of the system call tests of the Linux Test Project that pass on Linux 6.18 also pass here.
+* **A real kernel.** Processes, signals, virtual memory, ext4 with a journal, TCP/IP, terminals, namespaces, control groups. 99.7% of the system call tests of the Linux Test Project that pass on Linux 6.18 also pass here. [Compared with Linux](docs/development.md#compared-with-linux)
 * **Fast.** Programs are compiled to WebAssembly while they run. A shell in Alpine is up in half a second, in Node and on a web page.
 * **Self-contained.** No native code, no root rights, no runtime dependencies.
 
