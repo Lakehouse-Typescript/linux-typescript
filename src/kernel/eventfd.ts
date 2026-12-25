@@ -21,7 +21,7 @@ export class EventFile extends AnonFile {
   private readonly queue = new WaitQueue();
 
   constructor(kernel: Kernel, initial: number, semaphore: boolean, flags: number) {
-    super(kernel.filesystems.anonFs, kernel.filesystems.anonInode, '[eventfd]', flags);
+    super(kernel.filesystems.anonInode, '[eventfd]', flags);
     this.count = BigInt(initial);
     this.semaphore = semaphore;
   }
@@ -68,8 +68,8 @@ export class EventFile extends AnonFile {
   }
   override poll(): number {
     let mask = 0;
-    if (this.count > 0n) mask |= POLLIN | POLLRDNORM;
-    if (this.count < MAX) mask |= POLLOUT | POLLWRNORM;
+    if (this.count > 0n) mask |= POLLIN;
+    if (this.count < MAX) mask |= POLLOUT;
     if (this.count > MAX) mask |= POLLERR;
     return mask;
   }
@@ -85,7 +85,7 @@ export class EventFile extends AnonFile {
 export class SignalFile extends AnonFile {
   private mask: SigSet;
   constructor(kernel: Kernel, mask: SigSet, flags: number) {
-    super(kernel.filesystems.anonFs, kernel.filesystems.anonInode, '[signalfd]', flags);
+    super(kernel.filesystems.anonInode, '[signalfd]', flags);
     this.mask = mask & ~UNBLOCKABLE;
   }
   setMask(mask: SigSet): void {
@@ -181,7 +181,7 @@ export class TimerFile extends AnonFile {
   };
 
   constructor(kernel: Kernel, clockId: number, clock: NamedClock, flags: number) {
-    super(kernel.filesystems.anonFs, kernel.filesystems.anonInode, '[timerfd]', flags);
+    super(kernel.filesystems.anonInode, '[timerfd]', flags);
     this.kernel = kernel;
     this.clockId = clockId;
     this.named = this.clock = clock;

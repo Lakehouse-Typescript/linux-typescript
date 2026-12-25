@@ -1,6 +1,6 @@
 /** Files whose content is made when somebody reads them: the base of /proc, /sys and the cgroup tree. */
 import type { TaskContext } from '../kernel/context.ts';
-import { EACCES, EINVAL, EIO, ENXIO, fail } from '../kernel/errno.ts';
+import { EACCES, EINVAL, EIO, ENODATA, ENXIO, EOPNOTSUPP, EPERM, fail } from '../kernel/errno.ts';
 import type { IoBuf } from '../kernel/iobuf.ts';
 import type { Kernel } from '../kernel/kernel.ts';
 import type { Task } from '../kernel/task.ts';
@@ -9,7 +9,7 @@ import type { Maybe, WaitQueue } from '../kernel/wait.ts';
 import { fromBytes, toBytes } from '../lib/bytes.ts';
 import type { ByteString } from '../lib/bytes.ts';
 import { dirType, Inode, O_ACCMODE, O_RDONLY, O_WRONLY, OpenFile, S_IFDIR, S_IFLNK, S_IFREG, SEEK_CUR, SEEK_DATA, SEEK_END, SEEK_HOLE, SEEK_SET, SuperBlock } from './vfs.ts';
-import type { DirEmit, FileSystemType, Path, StatFs } from './vfs.ts';
+import type { AttrChange, DirEmit, FileSystemType, Path, StatFs } from './vfs.ts';
 
 export abstract class VirtualFs extends SuperBlock {
   readonly kernel: Kernel;
@@ -17,6 +17,8 @@ export abstract class VirtualFs extends SuperBlock {
   override directoryEnd = 0;
   /** Whether epoll(7) takes its files, and whether those count as changed until somebody reads them. */
   readonly polling: 'never' | 'ready' | 'unread' = 'never';
+  /** Files can have attributes of the usual classes, though nobody sets any. */
+  readonly takesXattrs: boolean = false;
   private readonly magic: number;
   private lastIno = 0;
   /** Time stamp of files that never change. */
@@ -46,8 +48,14 @@ export abstract class VirtualFs extends SuperBlock {
   }
 }
 
+/** What chmod(2) and chown(2) cannot change. */
+export const FIXED_MODE = 1;
+export const FIXED_OWNER = 2;
+
 export abstract class VirtualInode extends Inode {
   declare readonly sb: VirtualFs;
+  /** FIXED_* */
+  fixed = 0;
   constructor(sb: VirtualFs, mode: number, ino = sb.nextIno()) {
     super(sb, ino, mode);
     this.atime = this.mtime = this.ctime = this.btime = sb.made;
@@ -56,35 +64,47 @@ export abstract class VirtualInode extends Inode {
   alive(): boolean {
     return true;
   }
+  override getXattr(name: ByteString): Uint8Array {
+    return fail(this.sb.takesXattrs && !name.startsWith('system.') ? ENODATA : EOPNOTSUPP);
+  }
+  override setAttributes(change: AttrChange): void {
+    if (this.fixed & FIXED_MODE && change.mode !== undefined) fail(EPERM);
+    if (this.fixed & FIXED_OWNER && (change.uid !== undefined || change.gid !== undefined)) fail(EPERM);
+    super.setAttributes(change);
+  }
 }
 
 export class VirtualDir extends VirtualInode {
-  protected readonly fixed = new Map<ByteString, Inode>();
+  protected readonly names = new Map<ByteString, Inode>();
   constructor(sb: VirtualFs, mode = 0o555, ino?: number) {
     super(sb, S_IFDIR | mode, ino);
     this.nlink = 2;
   }
   add<T extends Inode>(name: ByteString, inode: T): T {
-    this.fixed.set(name, inode);
+    this.names.set(name, inode);
     if ((inode.mode & S_IFDIR) === S_IFDIR) this.nlink++;
     return inode;
   }
   remove(name: ByteString): void {
-    const old = this.fixed.get(name);
+    const old = this.names.get(name);
     if (!old) return;
-    this.fixed.delete(name);
+    this.names.delete(name);
     if ((old.mode & S_IFDIR) === S_IFDIR) this.nlink--;
   }
   /** The directory `name` below this one, made if needed. */
   dir(name: ByteString): VirtualDir {
-    return (this.fixed.get(name) as VirtualDir | undefined) ?? this.add(name, new VirtualDir(this.sb));
+    const have = this.names.get(name) as VirtualDir | undefined;
+    if (have) return have;
+    const made = this.add(name, new VirtualDir(this.sb));
+    made.fixed = this.fixed;
+    return made;
   }
   override lookup(name: ByteString): Inode | null {
-    return this.fixed.get(name) ?? null;
+    return this.names.get(name) ?? null;
   }
   override iterate(cookie: number, emit: DirEmit): void {
     let at = 2;
-    for (const [name, inode] of this.fixed) {
+    for (const [name, inode] of this.names) {
       if (at >= cookie && !emit(name, inode.ino, dirType(inode.mode), at + 1)) return;
       at++;
     }

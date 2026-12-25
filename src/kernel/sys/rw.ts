@@ -26,6 +26,7 @@ import { after, isBlocking, settle } from '../wait.ts';
 import type { Blocking, Maybe } from '../wait.ts';
 import { checkFlags, MAX_RW, placeOf, readVecs } from './common.ts';
 import type { Table } from './common.ts';
+import { AnonInode } from '../../fs/anon.ts';
 import { FS_APPEND_FL, FS_IMMUTABLE_FL } from '../../fs/vfs.ts';
 import { ownerOfFile } from '../../fs/mount.ts';
 
@@ -50,8 +51,8 @@ function account(t: Task, n: number, write: boolean): void {
 
 /** `at` null means the position of the file, which then moves. Nobody hears about it. */
 function readAt(t: Task, f: OpenFile, buf: IoBuf, at: number | null, nonBlocking: boolean): Maybe<number> {
-  if (!f.readable) fail(EBADF);
   if (at !== null && !f.seekable) fail(ESPIPE);
+  if (!f.readable) fail(EBADF);
   if (at !== null || !f.seekable) return f.read(t, buf, at ?? f.pos, nonBlocking);
   const from = f.pos;
   return after(f.read(t, buf, from, nonBlocking), (n) => {
@@ -546,7 +547,8 @@ function fallocate(t: Task, fd: number, mode: number, offset: number, length: nu
   const type = inode.mode & S_IFMT;
   if (type === S_IFIFO) fail(ESPIPE);
   if (isDir(inode.mode)) fail(EISDIR);
-  if (!isReg(inode.mode) || !inode.pages) fail(ENODEV);
+  if (!isReg(inode.mode)) fail(ENODEV);
+  if (!inode.pages) fail(EOPNOTSUPP);
   const end = offset + length;
   if (end > inode.sb.maxFileSize) fail(EFBIG);
   if (!(mode & FALLOC_FL_KEEP_SIZE) && end > inode.size && end > t.limit(RLIMIT_FSIZE)) {
@@ -587,6 +589,7 @@ export const rwCalls: Table = {
   pread64: (t, fd, addr, n, at) => {
     const from = position(at);
     const f = t.files.get(fd | 0);
+    if (!f.seekable) fail(ESPIPE);
     if (!f.readable) fail(EBADF);
     const buf = span(t, addr, n);
     return guarded(t, f, true, from, buf.left, () => readFile(t, f, buf, from));
@@ -668,8 +671,8 @@ export const rwCalls: Table = {
   readahead: (t, fd, offset, count) => {
     const f = t.files.get(fd | 0);
     if (!f.readable) fail(EBADF);
-    if (!isReg(f.inode.mode) || !f.inode.pages) fail(EINVAL);
-    readAhead(t, f, offset, count);
+    if (!isReg(f.inode.mode) || f.inode instanceof AnonInode) fail(EINVAL);
+    if (f.inode.pages) readAhead(t, f, offset, count);
     return 0;
   },
   cachestat: (t, fd, range, out, flags) => {

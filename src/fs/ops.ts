@@ -331,9 +331,12 @@ export class FileOps {
 
   private openAllowed(t: Task, place: Place, flags: number, created: boolean): Maybe<OpenFile> {
     const opened = (file: OpenFile): OpenFile => {
-      if (flags & O_DIRECT && !file.direct) {
+      try {
+        if (flags & O_DIRECT && !file.direct) fail(EINVAL);
+        if (flags & O_TRUNC) file.inode.checkSize();
+      } catch (e) {
         file.drop();
-        fail(EINVAL);
+        throw e;
       }
       if (file.quiet || this.notifier.total === 0) return file;
       this.notifier.event(place.dentry, IN_OPEN, place.mount);
@@ -917,7 +920,8 @@ export class FileOps {
       if (!write) return;
       if (!this.mayManage(t, inode, owner)) fail(EPERM);
       if (isLink(inode.mode)) fail(EOPNOTSUPP);
-    } else if (!inode.sb.remote) {
+    } else if (!inode.sb.remote && (write || !inode.ownXattrs.includes(name))) {
+      if (!name.startsWith('system.') && !permitted(t, inode, mask, owner)) fail(EACCES);
       fail(EOPNOTSUPP);
     }
   }

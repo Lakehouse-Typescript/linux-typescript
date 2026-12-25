@@ -352,6 +352,9 @@ export class PipeFile extends OpenFile {
     }
     return mask;
   }
+  override announces(): boolean {
+    return true;
+  }
   override pollQueues(): readonly WaitQueue[] {
     const { dataQueue, roomQueue } = this.pipe;
     const mode = this.flags & O_ACCMODE;

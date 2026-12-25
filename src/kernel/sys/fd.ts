@@ -1,4 +1,5 @@
 /** Descriptors and waiting for them: fcntl(2), ioctl(2), poll(2), select(2), epoll(7) and the files that only exist as descriptors. */
+import { AnonInode } from '../../fs/anon.ts';
 import { InotifyFile, IN_ALL_EVENTS, IN_DONT_FOLLOW, IN_MASK_CREATE, IN_ONLYDIR } from '../../fs/inotify.ts';
 import { FileLocks, F_RDLCK, F_UNLCK, F_WRLCK, LOCK_EX, LOCK_NB, LOCK_SH, LOCK_UN } from '../../fs/locks.ts';
 import type { RangeLock } from '../../fs/locks.ts';
@@ -13,7 +14,6 @@ import {
 } from '../../fs/vfs.ts';
 import type { ForeignLock, OpenFile } from '../../fs/vfs.ts';
 import { MAY_READ, permittedAt } from '../../fs/walk.ts';
-import type { Place } from '../../fs/walk.ts';
 import { toBytes } from '../../lib/bytes.ts';
 import { StructReader, StructWriter } from '../../lib/struct.ts';
 import { PROT_WRITE, Vma } from '../../mm/vma.ts';
@@ -34,7 +34,7 @@ import { CLOCK_BOOTTIME, CLOCK_BOOTTIME_ALARM, CLOCK_MONOTONIC, CLOCK_REALTIME, 
 import { POLLERR, POLLHUP, POLLIN, POLLNVAL, POLLOUT, POLLPRI, POLLRDBAND, POLLRDNORM, POLLWRBAND, POLLWRNORM } from '../wait.ts';
 import type { Blocking, Maybe, Waiter, WaitQueue } from '../wait.ts';
 import { changeAttributes, hasAttributes, readAttributes, wideBytes } from './attributes.ts';
-import { optionalDeadline, pathArg, readMask, readTime, timeBytes, useMask } from './common.ts';
+import { filePlace, optionalDeadline, pathArg, readMask, readTime, timeBytes, useMask } from './common.ts';
 import type { Table } from './common.ts';
 import { walk } from '../../fs/walk.ts';
 import { ownerOfFile } from '../../fs/mount.ts';
@@ -162,7 +162,7 @@ function readLock(t: Task, f: OpenFile, addr: number, ofd: boolean): { lock: Ran
   }
   if (start < 0) fail(EINVAL);
   if (end === 2 ** 63) end = FileLocks.END;
-  return { type, lock: { owner: ofd ? f : t.files, write: type === F_WRLCK, start, end, pid: ofd ? -1 : t.pid, ofd } };
+  return { type, lock: { owner: ofd ? f : t.files, file: f, write: type === F_WRLCK, start, end, pid: ofd ? -1 : t.pid, ofd } };
 }
 
 /** Like the kernel's own: an interrupted wait starts again if the handler allows it. */
@@ -214,7 +214,7 @@ function setStatus(t: Task, f: OpenFile, fd: number, flags: number): number {
   if (flags & O_NOATIME && !(f.flags & O_NOATIME) && t.cred.fsuid !== ownerOfFile(f).uid && !t.capableOver(CAP_FOWNER, ownerOfFile(f))) fail(EPERM);
   if (flags & O_DIRECT && !f.direct && !(f instanceof PipeFile)) fail(EINVAL);
   if ((flags ^ f.flags) & O_ASYNC) {
-    if (f.pollQueues(t).length > 0) setAsync(t, f, fd, (flags & O_ASYNC) !== 0);
+    if (f.announces()) setAsync(t, f, fd, (flags & O_ASYNC) !== 0);
     else flags &= ~O_ASYNC;
   }
   f.flags = (f.flags & ~SETTABLE) | (flags & SETTABLE);
@@ -388,7 +388,7 @@ function ioctl(t: Task, fd: number, request: number, arg: number): Maybe<number>
     case 0x5452: { // FIOASYNC
       const on = mem.readU32(arg) !== 0;
       if (on === ((f.flags & O_ASYNC) !== 0)) return 0;
-      if (f.pollQueues(t).length === 0) return fail(ENOTTY);
+      if (!f.announces()) return fail(ENOTTY);
       setAsync(t, f, fd, on);
       return 0;
     }
@@ -406,7 +406,7 @@ function ioctl(t: Task, fd: number, request: number, arg: number): Maybe<number>
       mem.writeU64(arg, inode.blocks * 512);
       return 0;
     case FIONREAD:
-      if (!isReg(inode.mode)) break;
+      if (!isReg(inode.mode) || inode instanceof AnonInode) break;
       mem.writeU32(arg, Math.max(0, inode.size - f.pos));
       return 0;
     case 2: // FIGETBSZ
@@ -414,7 +414,7 @@ function ioctl(t: Task, fd: number, request: number, arg: number): Maybe<number>
       mem.writeU32(arg, inode.blockSize);
       return 0;
     case 1: // FIBMAP
-      if (!isReg(inode.mode)) break;
+      if (!isReg(inode.mode) || inode instanceof AnonInode) break;
       if (!t.capable(CAP_SYS_RAWIO)) fail(EPERM);
       if (!inode.sb.remote) fail(EINVAL);
       mem.writeU32(arg, 0);
@@ -425,9 +425,7 @@ function ioctl(t: Task, fd: number, request: number, arg: number): Maybe<number>
       return 0;
     case FS_IOC_SETFLAGS: {
       if (!hasAttributes(inode)) break;
-      const flags = mem.readU32(arg);
-      if (!f.path) fail(ENOTTY);
-      t.kernel.files.setFlags(t, f.path as never, flags);
+      t.kernel.files.setFlags(t, filePlace(t, f), mem.readU32(arg));
       return 0;
     }
     case FS_IOC_FSGETXATTR:
@@ -435,10 +433,10 @@ function ioctl(t: Task, fd: number, request: number, arg: number): Maybe<number>
       mem.write(arg, wideBytes(readAttributes(inode)));
       return 0;
     case FS_IOC_FSSETXATTR: {
-      if (!hasAttributes(inode) || !f.path) break;
+      if (!hasAttributes(inode)) break;
       const r = new StructReader(mem.read(arg, 28));
       const wanted = { flags: r.u32(), extentSize: r.u32(), extents: r.u32(), project: r.u32(), copyExtentSize: r.u32() };
-      changeAttributes(t, f.path as Place, wanted);
+      changeAttributes(t, filePlace(t, f), wanted);
       return 0;
     }
     case 0x80087601: // FS_IOC_GETVERSION
@@ -459,14 +457,14 @@ function ioctl(t: Task, fd: number, request: number, arg: number): Maybe<number>
     case 0x80111500: { // FS_IOC_GETFSUUID
       const { uuid, remote } = inode.sb;
       if (remote) fail(ENOTTY);
-      if (!uuid) break;
+      if (!uuid) return fail(ENOTTY);
       mem.write(arg, new StructWriter(17).u8(16).raw(uuid).bytes);
       return 0;
     }
     case 0x80811501: { // FS_IOC_GETFSSYSFSPATH
       const { sysfsPath, remote } = inode.sb;
       if (remote) fail(ENOTTY);
-      if (sysfsPath === null) break;
+      if (sysfsPath === null) return fail(ENOTTY);
       mem.write(arg, new StructWriter(129).u8(sysfsPath.length).raw(toBytes(sysfsPath)).bytes);
       return 0;
     }

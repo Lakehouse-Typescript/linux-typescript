@@ -2,12 +2,13 @@
 import {
   FS_APPEND_FL, FS_DAX_FL, FS_IMMUTABLE_FL, FS_IOC_FSGETXATTR, FS_IOC_FSSETXATTR, FS_NOATIME_FL, FS_NODUMP_FL, FS_PROJINHERIT_FL, FS_SYNC_FL, isDir, isReg,
 } from '../../fs/vfs.ts';
+import { HiddenFs } from '../../fs/anon.ts';
 import type { Inode } from '../../fs/vfs.ts';
 import type { Place } from '../../fs/walk.ts';
 import { StructReader, StructWriter } from '../../lib/struct.ts';
 import { E2BIG, EFAULT, EINVAL, EOPNOTSUPP, fail } from '../errno.ts';
 import type { Task } from '../task.ts';
-import { AT_EMPTY_PATH, AT_FDCWD, AT_SYMLINK_NOFOLLOW, checkFlags, inodeAt, readGrowing } from './common.ts';
+import { AT_EMPTY_PATH, AT_FDCWD, AT_SYMLINK_NOFOLLOW, checkFlags, placeAt, readGrowing } from './common.ts';
 import type { Table } from './common.ts';
 
 /** struct file_attr */
@@ -36,7 +37,7 @@ const WIDE = 28;
 export const wideBytes = (a: FileAttributes): Uint8Array =>
   new StructWriter(WIDE).u32(a.flags).u32(a.extentSize).u32(a.extents).u32(a.project).u32(a.copyExtentSize).bytes;
 
-export const hasAttributes = (inode: Inode): boolean => (isReg(inode.mode) || isDir(inode.mode)) && !inode.sb.volatile;
+export const hasAttributes = (inode: Inode): boolean => (isReg(inode.mode) || isDir(inode.mode)) && !inode.sb.volatile && !(inode.sb instanceof HiddenFs);
 
 export function readAttributes(inode: Inode): FileAttributes {
   if (inode.attributeCall) {
@@ -68,10 +69,10 @@ export function changeAttributes(t: Task, place: Place, want: FileAttributes): v
   if (want.project !== inode.project) inode.setProject(want.project);
 }
 
-function target(t: Task, dirfd: number, path: number, flags: number): { inode: Inode; place: Place | null } {
-  const found = inodeAt(t, dirfd, path, flags);
+function target(t: Task, dirfd: number, path: number, flags: number): Place {
+  const found = placeAt(t, dirfd, path, flags);
   // A descriptor that only names a file is not enough.
-  if (dirfd !== AT_FDCWD && found.place && t.files.peek(dirfd)?.path === found.place) t.files.get(dirfd);
+  if (dirfd !== AT_FDCWD && t.files.peek(dirfd)?.path === found) t.files.get(dirfd);
   return found;
 }
 
@@ -79,7 +80,7 @@ function getAttributes(t: Task, dirfd: number, path: number, addr: number, size:
   checkFlags(flags, AT_SYMLINK_NOFOLLOW | AT_EMPTY_PATH);
   if (size > 4096) fail(E2BIG);
   if (size < SIZE) fail(EINVAL);
-  const { inode } = target(t, dirfd, path, flags);
+  const { inode } = target(t, dirfd, path, flags).dentry;
   if (!hasAttributes(inode)) fail(EOPNOTSUPP);
   const a = readAttributes(inode);
   t.mem.write(addr, new StructWriter(size).u64(a.flags).u32(a.extentSize).u32(a.extents).u32(a.project).u32(a.copyExtentSize).bytes);
@@ -95,9 +96,9 @@ function setAttributes(t: Task, dirfd: number, path: number, addr: number, size:
   const wide = r.u64();
   if (wide > 0xffffffff || wide & ~KNOWN) fail(EINVAL);
   const want = { flags: wide, extentSize: r.u32(), extents: r.u32(), project: r.u32(), copyExtentSize: r.u32() };
-  const { inode, place } = target(t, dirfd, path, flags);
-  if (!hasAttributes(inode) || !place) fail(EOPNOTSUPP);
-  changeAttributes(t, place!, want);
+  const place = target(t, dirfd, path, flags);
+  if (!hasAttributes(place.dentry.inode)) fail(EOPNOTSUPP);
+  changeAttributes(t, place, want);
   return 0;
 }
 

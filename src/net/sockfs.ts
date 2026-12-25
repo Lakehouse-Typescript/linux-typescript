@@ -1,7 +1,8 @@
 /** The filesystem without names that gives sockets an inode, so that fstat and /proc/PID/fd work. */
 import { Inode, S_IFSOCK, SuperBlock } from '../fs/vfs.ts';
-import type { FileSystemType, StatFs } from '../fs/vfs.ts';
+import type { FileHandle, FileSystemType, StatFs } from '../fs/vfs.ts';
 import { ENODEV, fail } from '../kernel/errno.ts';
+import { toBytes } from '../lib/bytes.ts';
 import type { ByteString } from '../lib/bytes.ts';
 
 const SOCKFS_MAGIC = 0x534f434b;
@@ -14,9 +15,24 @@ const sockfsType: FileSystemType = {
   mount: () => fail(ENODEV),
 };
 
+const PROTOCOL = 'system.sockprotoname';
+
 export class SocketInode extends Inode {
+  socket: { protocolName: string } | null = null;
   override readlink(): ByteString {
     return `socket:[${this.ino}]`;
+  }
+  override handle(): FileHandle | null {
+    return null;
+  }
+  override get ownXattrs(): readonly ByteString[] {
+    return this.socket ? [PROTOCOL] : [];
+  }
+  override listXattr(): ByteString[] {
+    return [...this.ownXattrs];
+  }
+  override getXattr(name: ByteString): Uint8Array {
+    return name === PROTOCOL && this.socket ? toBytes(`${this.socket.protocolName}\0`) : super.getXattr(name);
   }
 }
 

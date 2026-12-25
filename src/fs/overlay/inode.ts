@@ -296,7 +296,7 @@ export class OverlayInode extends Inode {
       this.getXattr(name);
       return true;
     } catch (e) {
-      if (e instanceof Errno && e.errno === ENODATA) return false;
+      if (e instanceof Errno && (e.errno === ENODATA || e.errno === EOPNOTSUPP)) return false;
       throw e;
     }
   }

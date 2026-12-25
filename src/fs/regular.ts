@@ -144,9 +144,13 @@ export class RegularFile extends OpenFile {
     return this.title;
   }
 
+  /** Memory files never had a name and can run while they are open for writing. */
+  private readonly counts: boolean;
+
   constructor(inode: Inode, path: Path | null, flags: number) {
     super(inode, path, flags);
-    if (this.writable) countWriter(inode, 1);
+    this.counts = this.writable && path !== null;
+    if (this.counts) countWriter(inode, 1);
   }
   override get seekable(): boolean {
     return true;
@@ -225,7 +229,7 @@ export class RegularFile extends OpenFile {
     this.inode.sync(dataOnly);
   }
   protected override release(): void {
-    if (this.writable) countWriter(this.inode, -1);
+    if (this.counts) countWriter(this.inode, -1);
   }
 }
 

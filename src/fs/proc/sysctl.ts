@@ -13,7 +13,7 @@ import { netSysctls } from '../../net/sysctl.ts';
 import type { NetSysctl } from '../../net/sysctl.ts';
 import { dirType } from '../vfs.ts';
 import type { DirEmit, Inode } from '../vfs.ts';
-import { ALWAYS_READY, beforeZero, parseNumber, takeNumbers, TextInode, VirtualDir } from '../virtual.ts';
+import { ALWAYS_READY, beforeZero, FIXED_MODE, FIXED_OWNER, parseNumber, takeNumbers, TextInode, VirtualDir } from '../virtual.ts';
 import type { TextSpec } from '../virtual.ts';
 import type { ProcFs } from './index.ts';
 
@@ -345,6 +345,7 @@ function table(fs: ProcFs): Record<string, Sysctl> {
 class SysctlInode extends TextInode {
   constructor(fs: ProcFs, mode: number, spec: Sysctl) {
     super(fs, mode, { ...strict(spec, fs.kernel.settings), positions: Infinity });
+    this.fixed = FIXED_MODE | FIXED_OWNER;
   }
   override permission(task: unknown, mask: number): boolean | null {
     const { cred } = task as Task;
@@ -359,6 +360,7 @@ class NetSysctlInode extends TextInode {
   constructor(fs: ProcFs, ns: NetNamespace, s: NetSysctl) {
     super(fs, s.mode ?? (s.set ? 0o644 : 0o444), { ...strict({ read: () => `${s.get()}\n`, write: s.set ? (_t, text): Maybe<void | number> => s.set!(text) : undefined }, fs.kernel.settings), positions: Infinity });
     this.ns = ns;
+    this.fixed = FIXED_MODE | FIXED_OWNER;
   }
   override permission(task: unknown, mask: number): boolean | null {
     if (!(task as Task).cred.capable(CAP_NET_ADMIN, this.ns.owner)) return null;
@@ -374,6 +376,7 @@ export class NetSysctlDir extends VirtualDir {
     super(fs, 0o555);
     this.fs = fs;
     this.prefix = prefix;
+    this.fixed = FIXED_MODE | FIXED_OWNER;
   }
   private get view(): NetView {
     return this.fs.netView(this.fs.caller.ns.net);
@@ -419,6 +422,7 @@ export class NetView {
 
 export function sysctlTree(fs: ProcFs): VirtualDir {
   const top = new VirtualDir(fs);
+  top.fixed = FIXED_MODE | FIXED_OWNER;
   const all = table(fs);
   for (const path of Object.keys(all).sort()) {
     const spec = all[path]!;

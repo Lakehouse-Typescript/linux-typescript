@@ -192,6 +192,9 @@ export class ClockFile extends OpenFile {
   override poll(): number {
     return this.clock.ready ? POLLIN | POLLRDNORM : 0;
   }
+  override announces(): boolean {
+    return true;
+  }
   override pollQueues(): readonly WaitQueue[] {
     return [this.clock.queue];
   }

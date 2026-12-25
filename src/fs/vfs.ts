@@ -10,7 +10,7 @@
  */
 import type { TaskContext } from '../kernel/context.ts';
 import type { UserNamespace } from '../kernel/cred.ts';
-import { EINVAL, ENODATA, ENOTDIR, ENOTTY, EOPNOTSUPP, EPERM, ESPIPE, ENODEV, fail } from '../kernel/errno.ts';
+import { EINVAL, ENOTDIR, ENOTTY, EOPNOTSUPP, EPERM, ESPIPE, ENODEV, fail } from '../kernel/errno.ts';
 import type { IoBuf } from '../kernel/iobuf.ts';
 import { NO_QUEUES, POLLIN, POLLOUT, POLLRDNORM, POLLWRNORM } from '../kernel/wait.ts';
 import type { Blocking, Maybe, WaitQueue } from '../kernel/wait.ts';
@@ -183,6 +183,10 @@ export abstract class Inode {
   get dev(): number {
     return this.sb.dev;
   }
+  /** st_mode */
+  get shownMode(): number {
+    return this.mode;
+  }
   /** st_blksize */
   get blockSize(): number {
     return this.sb.blockSize;
@@ -300,7 +304,11 @@ export abstract class Inode {
 
   /** `room` is how much the caller takes. Files that others keep only tell the length when it is 0. */
   getXattr(name: ByteString, room?: number): Uint8Array {
-    return fail(ENODATA);
+    return fail(EOPNOTSUPP);
+  }
+  /** Names outside of the usual classes that can be read all the same. */
+  get ownXattrs(): readonly ByteString[] {
+    return [];
   }
   /** flags: XATTR_CREATE fails with EEXIST, XATTR_REPLACE with ENODATA. */
   setXattr(name: ByteString, value: Uint8Array, flags: number): void {
@@ -439,6 +447,8 @@ export abstract class SuperBlock {
   readOnly = false;
   /** Never mounted where users see it: pipes, sockets, memfds. */
   internal = false;
+  /** Programs cannot be started from it, whatever the mount says. */
+  noExec = false;
   /** Accepts attributes of other filesystems in file_setattr(2) and drops them. */
   ignoresAttributes = false;
   /** For FS_IOC_GETFSUUID, 16 bytes. */
@@ -594,6 +604,7 @@ export interface Mount {
   readonly sb: SuperBlock;
   readonly root: Dentry;
   readonly flags: number;
+  readonly noExec: boolean;
 }
 
 export const SEEK_SET = 0;
@@ -727,6 +738,10 @@ export abstract class OpenFile {
   /** Queues that are woken whenever the answer of `poll` may have changed. */
   pollQueues(task?: TaskContext): readonly WaitQueue[] {
     return NO_QUEUES;
+  }
+  /** Whether it sends signals when it is ready, see O_ASYNC in open(2). */
+  announces(): boolean {
+    return false;
   }
   /** Whether splice(2) can read from it. */
   get spliceable(): boolean {

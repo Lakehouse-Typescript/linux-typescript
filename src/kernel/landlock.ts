@@ -240,11 +240,14 @@ export const isCommonRequest = (request: number): boolean => COMMON_REQUESTS.has
 class RulesetFile extends AnonFile {
   readonly rules: Rules;
   constructor(fs: FileSystems, rules: Rules) {
-    super(fs.anonFs, fs.anonInode, '[landlock-ruleset]', O_RDWR);
+    super(fs.anonInode, '[landlock-ruleset]', O_RDWR);
     this.rules = rules;
   }
   override seek(): never {
     return fail(ESPIPE);
+  }
+  override get pollable(): boolean {
+    return false;
   }
   override read(_t: unknown, _buf: UserBuf | unknown): never {
     return fail(EINVAL);

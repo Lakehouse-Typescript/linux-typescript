@@ -13,13 +13,13 @@ import type { TimeNamespace, UtsNamespace } from '../kernel/namespaces.ts';
 import type { PidNamespace } from '../kernel/pid.ts';
 import type { Task } from '../kernel/task.ts';
 import type { NetNamespace } from '../net/namespace.ts';
-import { StructWriter } from '../lib/struct.ts';
+import { StructReader, StructWriter } from '../lib/struct.ts';
 import { HiddenFs, HiddenInode } from './anon.ts';
 import { DentryNode } from './dentry.ts';
 import { MountNode, PathRef } from './mount.ts';
 import type { MountNamespace } from './mount.ts';
-import { O_ACCMODE, O_CLOEXEC, O_RDONLY, OpenFile, S_IFDIR, S_IFREG } from './vfs.ts';
-import type { Inode, Path } from './vfs.ts';
+import { FS_IMMUTABLE_FL, O_ACCMODE, O_CLOEXEC, O_RDONLY, OpenFile, S_IFDIR, S_IFREG } from './vfs.ts';
+import type { FileHandle, Inode, Path } from './vfs.ts';
 
 export type AnyNamespace =
   | { kind: 'mnt'; ns: MountNamespace }
@@ -43,16 +43,24 @@ export function ownerOf(a: AnyNamespace): UserNamespace {
 
 export const nsTitle = (a: AnyNamespace): string => `${a.kind}:[${a.ns.inum}]`;
 
+const HANDLE_TYPE = 241;
+const HANDLE_SIZE = 16;
+
 export class NsInode extends HiddenInode {
   readonly target: AnyNamespace;
   constructor(sb: HiddenFs, target: AnyNamespace, now: bigint) {
     super(sb, S_IFREG | 0o444, now, target.ns.inum);
     this.target = target;
+    this.attributes = FS_IMMUTABLE_FL;
     if (target.kind === 'mnt' || target.kind === 'net' || target.kind === 'ipc') target.ns.hold();
   }
   override open(_task: TaskContext, path: Path, flags: number): OpenFile {
     if ((flags & O_ACCMODE) !== O_RDONLY) fail(EPERM);
     return new NsFile(this, path, flags);
+  }
+  override handle(): FileHandle {
+    const { target } = this;
+    return { type: HANDLE_TYPE, bytes: new StructWriter(HANDLE_SIZE).u64(target.ns.inum).u32(NS_FLAGS[target.kind]).u32(target.ns.inum).bytes };
   }
 }
 
@@ -63,6 +71,10 @@ export class NsFile extends OpenFile {
   }
   override get pollable(): boolean {
     return false;
+  }
+  // pread(2) gets as far as read(2), while lseek(2) fails.
+  override get seekable(): boolean {
+    return true;
   }
   override get label(): string {
     return nsTitle(this.target);
@@ -151,12 +163,39 @@ export class NsFs extends HiddenFs {
     d.forget();
     return ref;
   }
+  find(which: (a: AnyNamespace) => boolean): AnyNamespace | null {
+    for (const { target } of this.known.values()) if (which(target)) return target;
+    return null;
+  }
   override release(inode: Inode): void {
     if (!(inode instanceof NsInode)) return;
     const { target } = inode;
     this.known.delete(target.ns);
     if (target.kind === 'mnt' || target.kind === 'net' || target.kind === 'ipc') target.ns.drop();
   }
+}
+
+/** The namespace that a handle from name_to_handle_at(2) means: one of the caller's own, or any for who runs the whole system. */
+export function namespaceOfHandle(t: Task, { type, bytes }: FileHandle): AnyNamespace | null {
+  if (type !== HANDLE_TYPE || bytes.length !== HANDLE_SIZE) return null;
+  const r = new StructReader(bytes);
+  const [id, flag, inum] = [r.u64(), r.u32(), r.u32()];
+  const means = (a: AnyNamespace): boolean => a.ns.inum === id && a.ns.inum === inum && NS_FLAGS[a.kind] === flag;
+  for (const name of NS_NAMES) {
+    const a = namespaceOf(t, name)!;
+    if (means(a)) return a;
+  }
+  if (t.pidRef.ns !== t.kernel.initPidns || !t.capable(CAP_SYS_ADMIN)) return null;
+  const open = t.kernel.filesystems.nsFs.find(means);
+  if (open) return open;
+  for (const { task } of t.kernel.initPidns.numbers.values()) {
+    if (!task) continue;
+    for (const name of NS_NAMES) {
+      const a = namespaceOf(task, name)!;
+      if (means(a)) return a;
+    }
+  }
+  return null;
 }
 
 /** A new descriptor for a namespace. */

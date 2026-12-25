@@ -305,6 +305,9 @@ export class TunFile extends OpenFile {
     if (dev.up) events |= POLLOUT | POLLWRNORM;
     return events;
   }
+  override announces(): boolean {
+    return true;
+  }
   override pollQueues(): readonly WaitQueue[] {
     return this.queueList;
   }

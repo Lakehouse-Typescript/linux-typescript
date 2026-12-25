@@ -29,9 +29,9 @@ import type { MountNode } from '../mount.ts';
 import { NS_NAMES, namespaceOf, nsTitle } from '../nsfs.ts';
 import { readPages, RegularFile } from '../regular.ts';
 import { MemFs } from '../tmpfs.ts';
-import { devMajor, devMinor, dirType, O_CLOEXEC, OpenFile, SEEK_CUR, SEEK_SET } from '../vfs.ts';
+import { devMajor, devMinor, dirType, FS_IMMUTABLE_FL, O_CLOEXEC, OpenFile, SEEK_CUR, SEEK_SET } from '../vfs.ts';
 import type { DirEmit, Inode, Path } from '../vfs.ts';
-import { beforeZero, POSITIONS, LinkInode, parseNumber, readyToRead, TextInode, VirtualDir, VirtualInode } from '../virtual.ts';
+import { beforeZero, FIXED_MODE, POSITIONS, LinkInode, parseNumber, readyToRead, TextInode, VirtualDir, VirtualInode } from '../virtual.ts';
 import type { TextSpec } from '../virtual.ts';
 import { pathString } from '../walk.ts';
 import type { Place } from '../walk.ts';
@@ -69,9 +69,10 @@ export class Subject {
     const t = this.task;
     return t.space ? t.files : null;
   }
-  own(inode: Inode): boolean {
+  own(inode: VirtualInode): boolean {
     const t = this.find();
     if (!t || this.gone) return false;
+    inode.fixed = FIXED_MODE;
     // Programs that gave up or gained rights belong to root here.
     const open = t.space === null || t.space.dumpable === 1;
     inode.uid = open ? t.cred.euid : Math.max(0, t.cred.userns.uidToHost(0));
@@ -234,7 +235,7 @@ class FdInfoDir extends NumberDir {
         const flags = f.flags | (files!.getCloseOnExec(fd) ? O_CLOEXEC : 0) | (f instanceof RegularFile ? 0o100000 : 0);
         const mount = f.path?.mount as MountNode | undefined;
         let out = `pos:\t${f.pos}\nflags:\t0${flags.toString(8)}\nmnt_id:\t${mount?.id ?? who.fs.kernel.filesystems.hiddenMountId(f)}\nino:\t${f.inode.ino}\n`;
-        out += who.fs.kernel.filesystems.locks.describe(f.inode, (l) => l.owner === files || l.owner === f, who.fs.ns, 'lock:\t');
+        out += who.fs.kernel.filesystems.locks.describe(f.inode, (l) => l.file === f && (!l.owner || l.owner === files || l.owner === f), who.fs.ns, 'lock:\t');
         return out + f.fdInfo(t);
       },
     });
@@ -998,6 +999,7 @@ export class ProcessDir extends PidDir {
   readonly made = new Map<ByteString, Inode>();
   constructor(who: Subject) {
     super(who, 0o555);
+    this.attributes = FS_IMMUTABLE_FL;
     this.nlink = who.single ? 7 : 9;
   }
   get subject(): Subject {

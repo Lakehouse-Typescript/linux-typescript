@@ -1,10 +1,10 @@
 /** The descriptor of an io_uring instance. */
 import { PAGE_SIZE } from '../../cpu/layout.ts';
-import { AnonFile } from '../../fs/anon.ts';
+import { AnonFile, FixedInode } from '../../fs/anon.ts';
 import { O_RDWR } from '../../fs/vfs.ts';
 import type { Mappable } from '../../fs/vfs.ts';
 import type { TaskContext } from '../context.ts';
-import { ENOMEM, fail } from '../errno.ts';
+import { ENOMEM, ESPIPE, fail } from '../errno.ts';
 import type { Kernel } from '../kernel.ts';
 import { POLLIN, POLLOUT, POLLRDNORM, POLLWRNORM } from '../wait.ts';
 import type { WaitQueue } from '../wait.ts';
@@ -17,8 +17,11 @@ import type { Shared } from './rings.ts';
 export class UringFile extends AnonFile {
   readonly ring: Ring;
   constructor(kernel: Kernel, ring: Ring) {
-    super(kernel.filesystems.anonFs, kernel.filesystems.anonInode, '[io_uring]', O_RDWR);
+    super(new FixedInode(kernel.filesystems.anonFs, 0o600, kernel.realtime()), '[io_uring]', O_RDWR);
     this.ring = ring;
+  }
+  override seek(): number {
+    return fail(ESPIPE);
   }
   /** A ring in a message could be all that keeps the message alive. */
   override get travels(): boolean {

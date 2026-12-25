@@ -167,7 +167,7 @@ export class QueueInode extends VirtualInode {
 export class QueueFile extends TextFile {
   declare readonly inode: QueueInode;
   constructor(inode: QueueInode, path: Path | null, flags: number) {
-    super(inode, path as Path, flags, { read: (t) => inode.describe(t) });
+    super(inode, path as Path, flags, { read: (t) => inode.describe(t), positions: Infinity });
   }
   override get label(): string {
     return `/${this.inode.name}${this.inode.nlink === 0 ? ' (deleted)' : ''}`;
@@ -200,7 +200,7 @@ class QueueDir extends VirtualDir {
     this.gid = Math.max(0, sb.ns.userns.gidToHost(0));
   }
   get count(): number {
-    return this.fixed.size;
+    return this.names.size;
   }
   make(t: Task, name: ByteString, mode: number, owner: Owner, wanted: Attributes | null): QueueInode {
     const { ns } = this.sb;

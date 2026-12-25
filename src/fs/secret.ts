@@ -1,8 +1,8 @@
 /** Memory that only its owner can look at, see memfd_secret(2). */
 import type { TaskContext } from '../kernel/context.ts';
-import { EINVAL, ENXIO, fail } from '../kernel/errno.ts';
+import { EINVAL, fail } from '../kernel/errno.ts';
 import type { Kernel } from '../kernel/kernel.ts';
-import { HiddenFs, HiddenInode } from './anon.ts';
+import { AnonInode, HiddenFs } from './anon.ts';
 import { PageCache } from './pagecache.ts';
 import type { Inode, Mappable } from './vfs.ts';
 import { OpenFile, S_IFREG } from './vfs.ts';
@@ -18,7 +18,7 @@ export class SecretFs extends HiddenFs {
   }
 }
 
-class SecretInode extends HiddenInode {
+class SecretInode extends AnonInode {
   constructor(kernel: Kernel, fs: SecretFs) {
     super(fs, S_IFREG | 0o600, kernel.realtime());
     this.pages = new PageCache(kernel.phys, this, true);
@@ -27,9 +27,6 @@ class SecretInode extends HiddenInode {
   /** The size is set once. */
   override checkSize(): void {
     if (this.size > 0) fail(EINVAL);
-  }
-  override open(): OpenFile {
-    return fail(ENXIO);
   }
 }
 
@@ -42,6 +39,9 @@ export class SecretFile extends OpenFile {
   }
   override get label(): string {
     return '/secretmem (deleted)';
+  }
+  override get pollable(): boolean {
+    return false;
   }
   override mappable(_task: TaskContext, shared: boolean): Mappable {
     if (!shared) fail(EINVAL);

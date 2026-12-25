@@ -9,7 +9,7 @@ import type { NetNamespace } from '../../net/namespace.ts';
 import { procNetFiles } from '../../net/procfs.ts';
 import { dirType } from '../vfs.ts';
 import type { DirEmit, FileSystemType, Inode, MountRequest, OpenFile, SuperBlock } from '../vfs.ts';
-import { LinkInode, readOnly, TextInode, VirtualDir, VirtualFs } from '../virtual.ts';
+import { FIXED_MODE, LinkInode, readOnly, TextInode, VirtualDir, VirtualFs } from '../virtual.ts';
 import { ProcessDir, Subject } from './pid.ts';
 import { NetSysctlDir, NetView, sysctlTree } from './sysctl.ts';
 import { sysvFiles } from './sysvipc.ts';
@@ -119,7 +119,7 @@ class ProcRoot extends VirtualDir {
     return this.sb as ProcFs;
   }
   override lookup(name: ByteString): Inode | null {
-    const fixed = this.fixed.get(name);
+    const fixed = this.names.get(name);
     if (fixed) return fixed;
     if (!/^[1-9]\d*$/.test(name)) return null;
     const pid = this.fs.ns.numbers.get(Number(name));
@@ -130,7 +130,7 @@ class ProcRoot extends VirtualDir {
   }
   override iterate(cookie: number, emit: DirEmit): void {
     let at = 2;
-    for (const [name, inode] of this.fixed) {
+    for (const [name, inode] of this.names) {
       if (at >= cookie && !emit(name, inode.ino, dirType(inode.mode), at + 1)) return;
       at++;
     }
@@ -151,6 +151,7 @@ class NetDir extends VirtualDir {
     super(fs, 0o555);
     this.who = who;
     this.prefix = prefix;
+    this.fixed = FIXED_MODE;
   }
   private filesOf(net: NetNamespace): Record<string, () => string> {
     const { kernel, ns } = this.sb as ProcFs;

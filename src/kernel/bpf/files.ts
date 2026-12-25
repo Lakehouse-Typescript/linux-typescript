@@ -16,7 +16,7 @@ import type { Program } from './programs.ts';
 
 abstract class BpfFile extends AnonFile {
   constructor(kernel: Kernel, kind: string, flags: number) {
-    super(kernel.filesystems.anonFs, kernel.filesystems.anonInode, kind, flags);
+    super(kernel.filesystems.anonInode, kind, flags);
   }
   override seek(): number {
     return fail(ESPIPE);

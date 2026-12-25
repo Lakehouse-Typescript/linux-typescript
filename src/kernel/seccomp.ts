@@ -3,7 +3,7 @@ import { AnonFile } from '../fs/anon.ts';
 import { O_CLOEXEC } from '../fs/vfs.ts';
 import { StructReader, StructWriter } from '../lib/struct.ts';
 import type { TaskContext } from './context.ts';
-import { EBUSY, EINPROGRESS, EINVAL, ENOENT, ENOSYS, ENOTTY, fail, RESTART_IF_ALLOWED } from './errno.ts';
+import { EBUSY, EINPROGRESS, EINVAL, ENOENT, ENOSYS, ESPIPE, fail, RESTART_IF_ALLOWED } from './errno.ts';
 import type { Kernel } from './kernel.ts';
 import { NR } from './nr.ts';
 import { SIGKILL, SIGSYS, SYS_SECCOMP } from './signals.ts';
@@ -285,7 +285,7 @@ export class NotifyFile extends AnonFile {
   private users = 0;
 
   constructor(kernel: Kernel) {
-    super(kernel.filesystems.anonFs, kernel.filesystems.anonInode, 'seccomp notify', 2);
+    super(kernel.filesystems.anonInode, 'seccomp notify', 2);
     this.lastId = new DataView(kernel.random(8).buffer).getBigUint64(0) >> 1n;
   }
 
@@ -314,6 +314,9 @@ export class NotifyFile extends AnonFile {
     return proceed ? null : error !== 0 ? error : value;
   }
 
+  override seek(): number {
+    return fail(ESPIPE);
+  }
   private find(id: bigint): Question {
     return this.questions.find((q) => q.id === id && q.seen && q.answer === null) ?? fail(ENOENT);
   }
@@ -365,7 +368,7 @@ export class NotifyFile extends AnonFile {
       case NOTIF_SET_FLAGS:
         return arg & ~1 ? fail(EINVAL) : 0;
       default:
-        return fail(ENOTTY);
+        return fail(EINVAL);
     }
   }
   private *receive(t: Task, arg: number): Blocking<number> {

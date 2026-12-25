@@ -584,6 +584,9 @@ export class FuseDevice extends OpenFile {
     if (!c || c.dead) return POLLERR;
     return POLLOUT | POLLWRNORM | (c.hasWork ? POLLIN | POLLRDNORM : 0);
   }
+  override announces(): boolean {
+    return this.connection !== null || fail(EPERM);
+  }
   override pollQueues(): readonly WaitQueue[] {
     return this.connection ? [this.connection.arrival] : [this.joined];
   }

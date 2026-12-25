@@ -92,6 +92,11 @@ export class MountNode implements Mount {
     root.pin();
   }
 
+  /** No programs from here. */
+  get noExec(): boolean {
+    return (this.flags & MS_NOEXEC) !== 0 || this.sb.noExec;
+  }
+
   get readOnly(): boolean {
     return (this.flags & MS_RDONLY) !== 0 || this.sb.readOnly;
   }

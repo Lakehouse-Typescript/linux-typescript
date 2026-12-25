@@ -1,8 +1,9 @@
 /** epoll(7) */
 import { AnonFile } from '../fs/anon.ts';
 import type { OpenFile } from '../fs/vfs.ts';
-import { StructWriter } from '../lib/struct.ts';
+import { StructReader, StructWriter } from '../lib/struct.ts';
 import type { TaskContext } from './context.ts';
+import { CAP_NET_ADMIN } from './cred.ts';
 import { EEXIST, EFAULT, EINTR, EINVAL, ELOOP, ENOENT, EPERM, fail } from './errno.ts';
 import type { Kernel } from './kernel.ts';
 import type { Task } from './task.ts';
@@ -21,6 +22,11 @@ const ALWAYS = POLLERR | POLLHUP;
 /** Epoll files inside epoll files may go this deep. */
 const MAX_DEPTH = 5;
 const EVENT_SIZE = 16;
+/** See ioctl_eventpoll(2). */
+const EPIOCSPARAMS = 0x40088a01;
+const EPIOCGPARAMS = 0x80088a02;
+/** More packets at once than this are for administrators. */
+const POLL_WEIGHT = 64;
 
 class Interest implements Waiter {
   readonly fd: number;
@@ -58,9 +64,11 @@ export class EpollFile extends AnonFile {
   private ready: Interest[] = [];
   private readonly queue = new WaitQueue();
   private closing = false;
+  /** How to wait for the network actively. Kept for those who ask: here packets come by themselves. */
+  private polling = { usecs: 0, budget: 0, prefer: 0 };
 
   constructor(kernel: Kernel, flags: number) {
-    super(kernel.filesystems.anonFs, kernel.filesystems.anonInode, '[eventpoll]', flags);
+    super(kernel.filesystems.anonInode, '[eventpoll]', flags);
     this.kernel = kernel;
   }
 
@@ -232,6 +240,20 @@ export class EpollFile extends AnonFile {
     }
   }
 
+  override ioctl(task: TaskContext, request: number, arg: number): number {
+    if (request === EPIOCGPARAMS) {
+      const { usecs, budget, prefer } = this.polling;
+      task.mem.write(arg, new StructWriter(8).u32(usecs).u16(budget).u8(prefer).bytes);
+      return 0;
+    }
+    if (request !== EPIOCSPARAMS) return fail(EINVAL);
+    const r = new StructReader(task.mem.read(arg, 8));
+    const [usecs, budget, prefer, rest] = [r.u32(), r.u16(), r.u8(), r.u8()];
+    if (rest !== 0 || usecs > 0x7fffffff || prefer > 1) fail(EINVAL);
+    if (budget > POLL_WEIGHT && !task.capable(CAP_NET_ADMIN)) fail(EPERM);
+    this.polling = { usecs, budget, prefer };
+    return 0;
+  }
   override poll(task: TaskContext): number {
     return this.collect(task as Task, 0, 1) > 0 ? POLLIN | POLLRDNORM : 0;
   }

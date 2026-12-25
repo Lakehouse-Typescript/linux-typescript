@@ -2,7 +2,7 @@
 import { PAGE_SIZE } from '../cpu/layout.ts';
 import { ownerOfFile } from '../fs/mount.ts';
 import { makePipe } from '../fs/pipe.ts';
-import { isReg, O_CREAT, O_EXCL, O_LARGEFILE, O_NOFOLLOW, O_NONBLOCK, O_WRONLY } from '../fs/vfs.ts';
+import { isReg, O_CREAT, O_EXCL, O_LARGEFILE, O_NOFOLLOW, O_NONBLOCK, O_RDWR, O_WRONLY } from '../fs/vfs.ts';
 import { pathString } from '../fs/walk.ts';
 import type { Place } from '../fs/walk.ts';
 import { fromBytes, toBytes } from '../lib/bytes.ts';
@@ -221,7 +221,7 @@ function* toProgram(t: Task, info: SigInfo, content: ReturnType<typeof describe>
   processes.pipedDumps++;
   try {
     const [from, to] = makePipe(t, kernel.filesystems.pipeFs, kernel.filesystems.pipes, 0);
-    const pidfd = words.some((w) => w.replaceAll('%%', '').includes('%F')) ? new PidFile(t, t.process.pid, 0, false) : null;
+    const pidfd = words.some((w) => w.replaceAll('%%', '').includes('%F')) ? new PidFile(t, t.process.pid, O_RDWR, false) : null;
     const helper = outside.help(words.map((w) => expand(w, t, info.signo, 3)), pidfd ? [[0, from], [3, pidfd]] : [[0, from]]);
     try {
       const piece = function* (data: Uint8Array): Blocking<void> {

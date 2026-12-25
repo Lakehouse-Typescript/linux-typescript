@@ -18,7 +18,7 @@ import type { Task } from '../kernel/task.ts';
 import type { ByteString } from '../lib/bytes.ts';
 import { checkAcl } from './acl.ts';
 import type { DentryNode } from './dentry.ts';
-import { MS_NOEXEC, MS_NOSYMFOLLOW } from './mount.ts';
+import { MS_NOSYMFOLLOW } from './mount.ts';
 import type { MountNode } from './mount.ts';
 import { isUnmapped } from './owner.ts';
 import { FS_IMMUTABLE_FL, isDir, isLink, isReg, S_ISVTX } from './vfs.ts';
@@ -82,7 +82,7 @@ export function demand(task: Task, place: Place, mask: number, may = permittedAt
   const stored = (mask & MAY_WRITE) !== 0 && (isReg(inode.mode) || isDir(inode.mode) || isLink(inode.mode));
   if (stored && place.mount.sb.readOnly) fail(EROFS);
   if (mask & MAY_WRITE && inode.attributes & FS_IMMUTABLE_FL) fail(EPERM);
-  if (mask & MAY_EXEC && !isDir(inode.mode) && (place.mount.flags & MS_NOEXEC) !== 0) fail(EACCES);
+  if (mask & MAY_EXEC && !isDir(inode.mode) && place.mount.noExec) fail(EACCES);
   if (!may(task, place, mask)) fail(EACCES);
   if (stored && place.mount.readOnly) fail(EROFS);
 }

@@ -7,7 +7,8 @@ import type { IoBuf } from '../kernel/iobuf.ts';
 import { isBlocking, WaitQueue } from '../kernel/wait.ts';
 import type { Blocking, Maybe } from '../kernel/wait.ts';
 import {
-  AF_NETLINK, AF_UNIX, MSG_DONTWAIT, MSG_ERRQUEUE, MSG_NOSIGNAL, MSG_PEEK, MSG_TRUNC, SO_EE_ORIGIN_NONE, SOL_SOCKET,
+  AF_INET6, AF_NETLINK, AF_PACKET, AF_UNIX, IPPROTO_UDP, IPPROTO_UDPLITE, MSG_DONTWAIT, MSG_ERRQUEUE, MSG_NOSIGNAL, MSG_PEEK, MSG_TRUNC,
+  SO_EE_ORIGIN_NONE, SOCK_RAW, SOCK_STREAM, SOL_SOCKET,
 } from './constants.ts';
 import type { ControlMessage } from './cmsg.ts';
 import { SocketFilter } from './filter.ts';
@@ -167,7 +168,9 @@ export abstract class Socket extends OpenFile {
   constructor(task: TaskContext | null, ns: NetNamespace, family: number, type: number, protocol: number) {
     const uid = task?.cred.fsuid ?? 0;
     const gid = task?.cred.fsgid ?? 0;
-    super(ns.stack.sockfs.make(uid, gid, ns.kernel.realtime()), null, O_RDWR);
+    const inode = ns.stack.sockfs.make(uid, gid, ns.kernel.realtime());
+    super(inode, null, O_RDWR);
+    inode.socket = this;
     this.ns = ns.hold();
     this.family = family;
     this.type = type;
@@ -286,9 +289,26 @@ export abstract class Socket extends OpenFile {
     return this.getLevelOption(task, level, name, length, input);
   }
 
+  /** The kind of socket, as /proc/net/protocols calls it. */
+  get protocolName(): string {
+    const { family, type, protocol } = this;
+    if (family === AF_UNIX) return type === SOCK_STREAM ? 'UNIX-STREAM' : 'UNIX';
+    if (family === AF_NETLINK) return 'NETLINK';
+    if (family === AF_PACKET) return 'PACKET';
+    const v6 = family === AF_INET6 ? 'v6' : '';
+    if (type === SOCK_STREAM) return `TCP${v6}`;
+    if (type === SOCK_RAW) return `RAW${v6}`;
+    if (protocol === IPPROTO_UDPLITE) return v6 ? 'UDPLITEv6' : 'UDP-Lite';
+    return `${protocol === IPPROTO_UDP ? 'UDP' : 'PING'}${v6}`;
+  }
+
   // ---- OpenFile
 
+  override announces(): boolean {
+    return true;
+  }
   override read(task: TaskContext, buf: IoBuf, _at: number, nonBlocking: boolean): Maybe<number> {
+    if (buf.left === 0) return 0;
     const m = new Message(buf, 0, nonBlocking || this.nonBlocking);
     m.wantsName = false;
     return this.finishRead(this.receive(task, m), m);

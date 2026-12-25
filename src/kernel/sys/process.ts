@@ -1,6 +1,6 @@
 /** Processes: clone(2), execve(2), wait(2), prctl(2), pidfds and looking at others. */
 import { TASK_SIZE } from '../../cpu/layout.ts';
-import { isDir, O_NONBLOCK } from '../../fs/vfs.ts';
+import { isDir, O_NONBLOCK, O_RDWR } from '../../fs/vfs.ts';
 import { fromBytes } from '../../lib/bytes.ts';
 import { StructWriter } from '../../lib/struct.ts';
 import { pageUp } from '../../mm/address-space.ts';
@@ -9,7 +9,7 @@ import {
   CAP_LAST, CAP_SETPCAP, CAP_SYS_ADMIN, CAP_SYS_RESOURCE, capBit, CAPS_NONE, CAP_SYS_PTRACE,
 } from '../cred.ts';
 import {
-  E2BIG, EACCES, EAGAIN, EBADF, ECHILD, EFAULT, EINVAL, EMFILE, EPERM, Errno, ESRCH, fail, RESTART_IF_ALLOWED,
+  E2BIG, EACCES, EAGAIN, EBADF, ECHILD, EFAULT, EINVAL, EMFILE, ENOENT, EPERM, Errno, ESRCH, fail, RESTART_IF_ALLOWED,
 } from '../errno.ts';
 import { Exec } from '../exec.ts';
 import { UserBuf } from '../iobuf.ts';
@@ -686,8 +686,8 @@ function pidfdOpen(t: Task, nr: number, flags: number): number {
   if (nr <= 0 || flags & ~(O_NONBLOCK | THREAD)) fail(EINVAL);
   const pid = t.pidRef.ns.numbers.get(nr) ?? fail(ESRCH);
   const thread = (flags & THREAD) !== 0;
-  if (thread ? !pid.task : !pid.process) fail(pid.task ? EINVAL : ESRCH);
-  return t.files.install(new PidFile(t, pid, flags & O_NONBLOCK, thread), true);
+  if (thread ? !pid.task : !pid.process) fail(pid.task ? ENOENT : ESRCH);
+  return t.files.install(new PidFile(t, pid, O_RDWR | (flags & O_NONBLOCK), thread), true);
 }
 
 function pidfdSendSignal(t: Task, fd: number, signo: number, info: number, flags: number): number {

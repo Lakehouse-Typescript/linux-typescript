@@ -93,6 +93,9 @@ class MemoryDevice extends OpenFile {
   override get pollable(): boolean {
     return this.minor === 8;
   }
+  override announces(): boolean {
+    return this.minor === 8 || this.minor === 9;
+  }
   override poll(task: TaskContext): number {
     return this.minor === 8 ? POLLIN | POLLRDNORM : super.poll(task);
   }

@@ -278,7 +278,7 @@ export class InotifyFile extends AnonFile {
   private readonly user: { instances: number; watches: number };
 
   constructor(kernel: Kernel, uid: number, flags: number) {
-    super(kernel.filesystems.anonFs, kernel.filesystems.anonInode, 'inotify', flags);
+    super(kernel.filesystems.anonInode, 'inotify', flags);
     this.kernel = kernel;
     const { perUser } = kernel.files.notifier;
     let user = perUser.get(uid);
@@ -362,6 +362,9 @@ export class InotifyFile extends AnonFile {
   }
   override poll(): number {
     return this.events.length > 0 ? POLLIN | POLLRDNORM : 0;
+  }
+  override announces(): boolean {
+    return true;
   }
   override pollQueues(): readonly WaitQueue[] {
     return [this.waiting];

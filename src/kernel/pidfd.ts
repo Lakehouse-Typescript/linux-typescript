@@ -1,21 +1,71 @@
 /** Descriptors that refer to processes, see pidfd_open(2). */
-import { AnonFile, HiddenInode } from '../fs/anon.ts';
+import { AnonFile, FixedInode } from '../fs/anon.ts';
 import type { HiddenFs } from '../fs/anon.ts';
 import { namespaceOf, openNamespace } from '../fs/nsfs.ts';
-import { O_RDWR } from '../fs/vfs.ts';
+import { O_EXCL, S_IFREG, XATTR_CREATE, XATTR_REPLACE } from '../fs/vfs.ts';
+import type { FileHandle, OpenFile, Path } from '../fs/vfs.ts';
+import type { ByteString } from '../lib/bytes.ts';
 import type { TaskContext } from './context.ts';
-import { StructWriter } from '../lib/struct.ts';
-import { EINVAL, ENOTTY, ESPIPE, ESRCH, fail } from './errno.ts';
+import { StructReader, StructWriter } from '../lib/struct.ts';
+import { EEXIST, EINVAL, ENODATA, ENOTTY, EOPNOTSUPP, ESPIPE, ESRCH, fail } from './errno.ts';
 import type { Pid } from './pid.ts';
 import type { Task } from './task.ts';
 import { POLLHUP, POLLIN, POLLRDNORM } from './wait.ts';
 import type { WaitQueue } from './wait.ts';
 
-const inodes = new WeakMap<Pid, HiddenInode>();
-function inodeOf(fs: HiddenFs, pid: Pid, now: bigint): HiddenInode {
+const HANDLE_TYPE = 254;
+
+/** Stands for the process as long as anybody refers to it. */
+class PidInode extends FixedInode {
+  private readonly pid: Pid;
+  private readonly notes = new Map<ByteString, Uint8Array>();
+  constructor(fs: HiddenFs, pid: Pid, now: bigint) {
+    super(fs, S_IFREG | 0o700, now);
+    this.pid = pid;
+  }
+  override get shownMode(): number {
+    return this.mode & 0o7777;
+  }
+  override handle(): FileHandle {
+    return { type: HANDLE_TYPE, bytes: new StructWriter(8).u64(this.ino).bytes };
+  }
+  override open(task: TaskContext, path: Path, flags: number): OpenFile {
+    return new PidFile(task as Task, this.pid, flags, false, path);
+  }
+  override checkSize(): void {
+    fail(EOPNOTSUPP);
+  }
+  override getXattr(name: ByteString): Uint8Array {
+    return this.notes.get(name) ?? fail(name.startsWith('trusted.') ? ENODATA : EOPNOTSUPP);
+  }
+  override setXattr(name: ByteString, value: Uint8Array, flags: number): void {
+    if (!name.startsWith('trusted.')) fail(EOPNOTSUPP);
+    if (name === 'trusted.') fail(EINVAL);
+    if (flags & XATTR_CREATE && this.notes.has(name)) fail(EEXIST);
+    if (flags & XATTR_REPLACE && !this.notes.has(name)) fail(ENODATA);
+    this.notes.set(name, value.slice());
+  }
+  override removeXattr(name: ByteString): void {
+    if (!name.startsWith('trusted.')) fail(EOPNOTSUPP);
+    if (!this.notes.delete(name)) fail(ENODATA);
+  }
+  override listXattr(): ByteString[] {
+    return [...this.notes.keys()];
+  }
+}
+
+const inodes = new WeakMap<Pid, PidInode>();
+function inodeOf(fs: HiddenFs, pid: Pid, now: bigint): PidInode {
   let i = inodes.get(pid);
-  if (!i) inodes.set(pid, (i = new HiddenInode(fs, 0o100700, now)));
+  if (!i) inodes.set(pid, (i = new PidInode(fs, pid, now)));
   return i;
+}
+/** The process that a handle from name_to_handle_at(2) means, if whoever asks can see it. */
+export function pidOfHandle(t: Task, { type, bytes }: FileHandle): Pid | null {
+  if (type !== HANDLE_TYPE || bytes.length !== 8) return null;
+  const ino = new StructReader(bytes).u64();
+  for (const pid of t.pidRef.ns.numbers.values()) if (inodes.get(pid)?.ino === ino) return pid;
+  return null;
 }
 
 const NS_IOCTLS: Record<number, string> = {
@@ -35,11 +85,14 @@ export class PidFile extends AnonFile {
   /** Refers to one thread instead of the process. */
   readonly thread: boolean;
 
-  constructor(t: Task, pid: Pid, flags: number, thread: boolean) {
-    const { pidFs } = t.kernel.filesystems;
-    super(pidFs, inodeOf(pidFs, pid, t.kernel.realtime()), '[pidfd]', O_RDWR | flags);
+  constructor(t: Task, pid: Pid, flags: number, thread: boolean, path: Path | null = null) {
+    super(inodeOf(t.kernel.filesystems.pidFs, pid, t.kernel.realtime()), '[pidfd]', flags | (thread ? O_EXCL : 0), path);
     this.pid = pid;
     this.thread = thread;
+  }
+  // pread(2) gets as far as read(2), while lseek(2) fails.
+  override get seekable(): boolean {
+    return true;
   }
   override seek(): number {
     return fail(ESPIPE);

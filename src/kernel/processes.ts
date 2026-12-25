@@ -1,4 +1,5 @@
 /** Creating, ending and waiting for processes: clone(2), _exit(2), wait(2). */
+import { O_RDWR } from '../fs/vfs.ts';
 import type { OpenFile } from '../fs/vfs.ts';
 import type { AddressSpace } from '../mm/address-space.ts';
 import { CAP_SYS_ADMIN, CAP_SYS_RESOURCE } from './cred.ts';
@@ -252,7 +253,7 @@ export class Processes {
       undo.push(() => pid.releaseIfUnused());
       // The last thing that can go wrong, so it comes before the child is visible to anybody.
       if (want(CLONE_PIDFD)) {
-        const fd = t.files.install(new PidFile(t, pid, 0, thread), true);
+        const fd = t.files.install(new PidFile(t, pid, O_RDWR, thread), true);
         undo.push(() => void t.files.close(fd));
         t.mem.writeU32(r.pidfd, fd);
       }

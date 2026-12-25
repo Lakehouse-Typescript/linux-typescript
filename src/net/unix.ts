@@ -108,6 +108,9 @@ export class UnixSocket extends Socket {
   get connected(): boolean {
     return this.everConnected;
   }
+  override fdInfo(): string {
+    return `scm_fds: ${this.queue.reduce((n, p) => n + (p.files?.length ?? 0), 0)}\n`;
+  }
   /** Where the program that made the socket is confined. Decides who may reach its abstract name. */
   private readonly home: Domain | null;
   /** In the queue of a listener. */

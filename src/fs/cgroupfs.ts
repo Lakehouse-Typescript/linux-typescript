@@ -492,7 +492,7 @@ export class CgroupDir extends VirtualInode {
     this.nlink--;
   }
   override getXattr(name: ByteString): Uint8Array {
-    return this.xattrs.get(name) ?? fail(ENODATA);
+    return this.xattrs.get(name) ?? super.getXattr(name);
   }
   override setXattr(name: ByteString, value: Uint8Array, flags: number): void {
     const have = this.xattrs.has(name);
@@ -512,6 +512,7 @@ export class CgroupDir extends VirtualInode {
 
 export class CgroupFs extends VirtualFs {
   override readonly polling = 'unread';
+  override readonly takesXattrs = true;
   private readonly dirs = new WeakMap<Cgroup, CgroupDir>();
   private lastFile = 2 ** 32;
   constructor(type: FileSystemType, kernel: Kernel) {

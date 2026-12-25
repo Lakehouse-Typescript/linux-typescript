@@ -1,8 +1,8 @@
 /** Files without a place in any directory: pipes, event counters, namespaces and the like. */
 import { Inode, OpenFile, SuperBlock } from './vfs.ts';
-import type { FileSystemType, StatFs } from './vfs.ts';
+import type { FileHandle, FileSystemType, Path, StatFs } from './vfs.ts';
 import type { TaskContext } from '../kernel/context.ts';
-import { EINVAL, fail } from '../kernel/errno.ts';
+import { EINVAL, ENXIO, EOPNOTSUPP, fail } from '../kernel/errno.ts';
 
 class HiddenType implements FileSystemType {
   readonly name: string;
@@ -19,6 +19,7 @@ class HiddenType implements FileSystemType {
 /** One of the kernel's internal filesystems. Files in it only exist while they are open. */
 export class HiddenFs extends SuperBlock {
   override internal = true;
+  override noExec = true;
   private readonly magic: number;
   private lastIno = 0;
 
@@ -44,15 +45,30 @@ export class HiddenInode extends Inode {
     super(sb, ino, mode);
     this.atime = this.mtime = this.ctime = this.btime = now;
   }
+  override handle(_onlyToCompare?: boolean): FileHandle | null {
+    return null;
+  }
+}
+
+/** Behind files that are nothing but a descriptor. */
+export class AnonInode extends HiddenInode {
+  override open(_task: TaskContext, _path: Path, _flags: number): OpenFile {
+    return fail(ENXIO);
+  }
+}
+/** One whose owner and mode never change. Many files share it. */
+export class FixedInode extends AnonInode {
+  override setAttributes(): void {
+    fail(EOPNOTSUPP);
+  }
 }
 
 /** An open file that is only reachable through its descriptor. `kind` names it in /proc/PID/fd. */
 export abstract class AnonFile extends OpenFile {
   private readonly kind: string;
-  constructor(sb: HiddenFs, shared: Inode, kind: string, flags: number) {
-    super(shared, null, flags);
+  constructor(inode: Inode, kind: string, flags: number, path: Path | null = null) {
+    super(inode, path, flags);
     this.kind = kind;
-    void sb;
   }
   override get label(): string {
     return `anon_inode:${this.kind}`;

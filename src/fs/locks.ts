@@ -9,7 +9,7 @@ import type { Task } from '../kernel/task.ts';
 import { WaitQueue } from '../kernel/wait.ts';
 import type { Blocking, Maybe } from '../kernel/wait.ts';
 import { writersOf } from './regular.ts';
-import { devMajor, devMinor, isReg, O_NONBLOCK } from './vfs.ts';
+import { devMajor, devMinor, isReg, O_NONBLOCK, O_PATH } from './vfs.ts';
 import type { Inode, OpenFile } from './vfs.ts';
 import { ownerOfFile } from './mount.ts';
 
@@ -28,6 +28,8 @@ const END = Infinity;
 export interface RangeLock {
   /** Descriptor table of a process, or an open file for OFD locks. */
   owner: FdTable | OpenFile;
+  /** What it was made through. */
+  file: OpenFile;
   write: boolean;
   start: number;
   /** First byte that is not locked any more. */
@@ -174,7 +176,7 @@ export class FileLocks {
 
   /** A process closed a descriptor: all its locks on that file go, even those made through another one. */
   closed(file: OpenFile, table: FdTable): void {
-    if (!(table as unknown as Record<symbol, boolean>)[usesRanges]) return;
+    if (file.flags & O_PATH || !(table as unknown as Record<symbol, boolean>)[usesRanges]) return;
     this.dropOwner(file.inode, table);
   }
   private dropOwner(inode: Inode, owner: FdTable | OpenFile): void {
@@ -245,6 +247,7 @@ export class FileLocks {
   }
   setLease(t: Task, file: OpenFile, type: number): number {
     const { inode } = file;
+    if (!isReg(inode.mode)) fail(EINVAL);
     if (type === F_UNLCK) {
       const l = this.peek(inode);
       const i = l?.leases.findIndex((x) => x.file === file) ?? -1;
@@ -255,14 +258,12 @@ export class FileLocks {
       return 0;
     }
     if (type !== F_RDLCK && type !== F_WRLCK) fail(EINVAL);
-    if (!isReg(inode.mode)) fail(EINVAL);
     if (t.cred.fsuid !== ownerOfFile(file).uid && !t.capable(CAP_LEASE)) fail(EACCES);
-    if (type === F_RDLCK && (file.writable || writersOf(inode) > 0)) fail(EAGAIN);
-    if (type === F_WRLCK) {
-      const own = file.writable ? 1 : 0;
-      const opens = this.kernel.filesystems.openCount(inode);
-      if (writersOf(inode) > own || opens > 1) fail(EAGAIN);
-    }
+    // Files without content of their own have no others to count.
+    const own = file.writable ? 1 : 0;
+    const writers = inode.pages ? writersOf(inode) : own;
+    if (type === F_RDLCK && writers > 0) fail(EAGAIN);
+    if (type === F_WRLCK && (writers !== own || this.kernel.filesystems.openCount(inode) > 1)) fail(EAGAIN);
     const l = this.of(inode);
     const have = l.leases.find((x) => x.file === file);
     if (have) {
@@ -342,12 +343,12 @@ export class FileLocks {
       const mode = write === null ? 'UNLCK' : write ? 'WRITE' : 'READ ';
       out += `${prefix}${n++}: ${kind} ${how} ${mode} ${pid} ${where} ${start} ${end === Infinity ? 'EOF' : end - 1}\n`;
     };
+    for (const f of l.flocks) if (which(f)) line('FLOCK ', 'ADVISORY ', f.write, pidIn(f.pid), 0, Infinity);
     for (const r of l.ranges) {
       if (!which(r)) continue;
       if (r.ofd) line('OFDLCK', 'ADVISORY ', r.write, -1, r.start, r.end);
       else if (ns.level === 0 || pidIn(r.pid) > 0) line('POSIX ', 'ADVISORY ', r.write, pidIn(r.pid), r.start, r.end);
     }
-    for (const f of l.flocks) if (which(f)) line('FLOCK ', 'ADVISORY ', f.write, pidIn(f.pid), 0, Infinity);
     for (const x of l.leases) if (which(x)) line('LEASE ', x.breakTo === null ? 'ACTIVE   ' : 'BREAKING ', x.write, x.task.process.pid.in(ns), 0, Infinity);
     return out;
   }

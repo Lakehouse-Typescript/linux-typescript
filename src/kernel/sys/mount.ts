@@ -17,7 +17,7 @@ import { toBytes } from '../../lib/bytes.ts';
 import type { ByteString } from '../../lib/bytes.ts';
 import type { UserNamespace } from '../cred.ts';
 import {
-  E2BIG, EACCES, EAGAIN, EBUSY, EFAULT, EINVAL, ENODATA, ENOENT, ENOTDIR, EOPNOTSUPP, EPERM, Errno, fail,
+  E2BIG, EACCES, EAGAIN, EBUSY, EFAULT, EINVAL, ENODATA, ENOENT, ENOTDIR, EOPNOTSUPP, EPERM, Errno, ESPIPE, fail,
 } from '../errno.ts';
 import type { IoBuf } from '../iobuf.ts';
 import type { Task } from '../task.ts';
@@ -117,7 +117,8 @@ function changePropagation(t: Task, place: Place, flags: number): number {
 /** A second view of what is at `from`, not attached anywhere yet. */
 function copyOf(t: Task, from: Place, recursive: boolean): MountNode {
   const m = from.mount;
-  const special = m.sb === t.kernel.filesystems.nsFs;
+  const { nsFs, pidFs } = t.kernel.filesystems;
+  const special = m.sb === nsFs || m.sb === pidFs;
   if (!special && !ours(t, m) && !m.namespace?.detached) fail(EINVAL);
   if (m.unbindable) fail(EINVAL);
   if (!recursive) {
@@ -142,7 +143,8 @@ function attach(t: Task, tree: MountNode, on: Place): void {
 function bind(t: Task, source: ByteString, on: Place, recursive: boolean): number {
   if (source === '') fail(ENOENT);
   const from = walk(t, source);
-  if (!ours(t, on.mount)) fail(EINVAL);
+  // Processes can only be mounted by open_tree(2).
+  if (!ours(t, on.mount) || from.mount.sb === t.kernel.filesystems.pidFs) fail(EINVAL);
   attach(t, copyOf(t, from, recursive), on);
   return 0;
 }
@@ -410,7 +412,7 @@ class ConfigFile extends AnonFile {
 
   constructor(t: Task, type: string, target: PathRef | null) {
     const { filesystems } = t.kernel;
-    super(filesystems.anonFs, filesystems.anonInode, '[fscontext]', 2);
+    super(filesystems.anonInode, '[fscontext]', 2);
     this.type = type;
     this.target = target;
     this.settings = target ? null : (filesystems.types.get(type.split('.')[0]!)?.configure?.((text) => this.complain(`${type}: ${text}`)) ?? null);
@@ -432,6 +434,9 @@ class ConfigFile extends AnonFile {
   }
   override get pollable(): boolean {
     return false;
+  }
+  override seek(): number {
+    return fail(ESPIPE);
   }
   protected override release(): void {
     this.target?.release();

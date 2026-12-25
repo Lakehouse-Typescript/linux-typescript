@@ -1,6 +1,6 @@
 /** execve(2): replace the program of a process. */
 import { PAGE_SIZE, TASK_SIZE } from '../cpu/layout.ts';
-import { MS_NOEXEC, MS_NOSUID } from '../fs/mount.ts';
+import { MS_NOSUID } from '../fs/mount.ts';
 import type { PathRef } from '../fs/mount.ts';
 import { demand, MAY_EXEC, MAY_READ, pathString, permittedAt, walk } from '../fs/walk.ts';
 import type { Place } from '../fs/walk.ts';
@@ -99,7 +99,7 @@ export class Exec {
   private *opening(t: Task, place: Place): Blocking<Program> {
     const { inode } = place.dentry;
     if (isDir(inode.mode) || !isReg(inode.mode)) fail(EACCES);
-    if (place.mount.flags & MS_NOEXEC) fail(EACCES);
+    if (place.mount.noExec) fail(EACCES);
     demand(t, place, MAY_EXEC);
     const file = yield* t.kernel.files.openForExec(t, place);
     return { place, inode, file };

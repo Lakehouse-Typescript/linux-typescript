@@ -739,6 +739,9 @@ export class TerminalFile extends OpenFile {
     if (!tty.stopped && tty.port.room() > 0) mask |= POLLOUT | POLLWRNORM;
     return mask;
   }
+  override announces(): boolean {
+    return true;
+  }
   override pollQueues(): readonly WaitQueue[] {
     return [this.terminal.inputQueue, this.terminal.outputQueue, this.terminal.port.roomQueue];
   }

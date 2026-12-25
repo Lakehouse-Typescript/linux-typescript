@@ -1,6 +1,6 @@
 /** userfaultfd(2): a program fills in the memory of another one, or its own, page by page. */
 import { PAGE_SIZE, TASK_SIZE } from '../cpu/layout.ts';
-import { AnonFile } from '../fs/anon.ts';
+import { AnonFile, FixedInode } from '../fs/anon.ts';
 import { MemFs } from '../fs/tmpfs.ts';
 import { OpenFile, O_CLOEXEC, O_NONBLOCK, O_RDONLY } from '../fs/vfs.ts';
 import type { Inode, Path } from '../fs/vfs.ts';
@@ -391,7 +391,7 @@ export class UserfaultFile extends AnonFile {
   private readonly watcher: Userfault;
   constructor(watcher: Userfault) {
     const { filesystems } = watcher.kernel;
-    super(filesystems.anonFs, filesystems.anonInode, '[userfaultfd]', O_RDONLY | (watcher.flags & O_NONBLOCK));
+    super(new FixedInode(filesystems.anonFs, 0o600, watcher.kernel.realtime()), '[userfaultfd]', O_RDONLY | (watcher.flags & O_NONBLOCK));
     this.watcher = watcher;
   }
   override read(task: TaskContext, buf: IoBuf, _at: number, nonBlocking: boolean): Maybe<number> {

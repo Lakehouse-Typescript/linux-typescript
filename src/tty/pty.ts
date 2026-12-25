@@ -225,6 +225,9 @@ export class PtyMaster extends OpenFile {
     if (this.hungUp) mask |= POLLHUP;
     return mask;
   }
+  override announces(): boolean {
+    return true;
+  }
   override pollQueues(): readonly WaitQueue[] {
     return [this.pty.dataQueue];
   }

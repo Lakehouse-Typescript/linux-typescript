@@ -3,13 +3,14 @@ import { demandDevice, READ, WRITE } from '../bpf/cgroup.ts';
 import { MS_NOATIME, MS_NODEV, MS_NODIRATIME, MS_NOEXEC, MS_NOSUID, MS_NOSYMFOLLOW, MS_RELATIME, ownerOfFile, PathRef } from '../../fs/mount.ts';
 import type { MountNode } from '../../fs/mount.ts';
 import { DentryNode } from '../../fs/dentry.ts';
+import { namespaceOfHandle } from '../../fs/nsfs.ts';
 import type { TimeChange } from '../../fs/ops.ts';
 import {
-  devMajor, devMinor, FS_APPEND_FL, FS_COMPR_FL, FS_IMMUTABLE_FL, FS_NODUMP_FL, isDir, isLink, isReg, O_CLOEXEC, O_CREAT, O_LARGEFILE, O_PATH, O_TMPFILE, O_TRUNC, S_IFBLK, S_IFMT,
+  devMajor, devMinor, FS_APPEND_FL, FS_COMPR_FL, FS_IMMUTABLE_FL, FS_NODUMP_FL, isDir, isLink, isReg, O_ACCMODE, O_CLOEXEC, O_CREAT, O_EXCL, O_LARGEFILE, O_NONBLOCK, O_PATH, O_RDWR, O_TMPFILE, O_TRUNC, S_IFBLK, S_IFMT,
 } from '../../fs/vfs.ts';
-import type { Inode, OpenFile, Owner } from '../../fs/vfs.ts';
+import type { FileHandle, Inode, OpenFile, Owner } from '../../fs/vfs.ts';
 import {
-  demandAccess, MAY_EXEC, PATH_MAX, pathString, permitted, RESOLVE_BENEATH, RESOLVE_CACHED, RESOLVE_IN_ROOT, walk,
+  demandAccess, MAY_EXEC, PATH_MAX, pathString, RESOLVE_BENEATH, RESOLVE_CACHED, RESOLVE_IN_ROOT, walk,
 } from '../../fs/walk.ts';
 import type { Place, WalkOptions } from '../../fs/walk.ts';
 import { toBytes } from '../../lib/bytes.ts';
@@ -17,13 +18,14 @@ import type { ByteString } from '../../lib/bytes.ts';
 import { StructReader, StructWriter } from '../../lib/struct.ts';
 import { CAP_DAC_READ_SEARCH, CAP_SYS_CHROOT, CAPS_NONE } from '../cred.ts';
 import {
-  E2BIG, EACCES, EAGAIN, EINVAL, ENAMETOOLONG, ENOENT, ENOTDIR, EOPNOTSUPP, EOVERFLOW, EPERM, ERANGE, ESTALE, fail,
+  E2BIG, EAGAIN, EBADF, EINVAL, ENAMETOOLONG, ENOENT, ENOTDIR, EOPNOTSUPP, EOVERFLOW, EPERM, ERANGE, ESTALE, fail,
 } from '../errno.ts';
+import { PidFile, pidOfHandle } from '../pidfd.ts';
 import type { Task } from '../task.ts';
-import { isBlocking, settle } from '../wait.ts';
+import { after, isBlocking, settle } from '../wait.ts';
 import type { Maybe } from '../wait.ts';
 import {
-  AT_EACCESS, AT_EMPTY_PATH, AT_FDCWD, AT_NO_AUTOMOUNT, AT_REMOVEDIR, AT_SYMLINK_FOLLOW, AT_SYMLINK_NOFOLLOW, baseOf, checkFlags, filePlace, inodeAt, NS,
+  AT_EACCESS, AT_EMPTY_PATH, AT_FDCWD, AT_NO_AUTOMOUNT, AT_REMOVEDIR, AT_SYMLINK_FOLLOW, AT_SYMLINK_NOFOLLOW, baseOf, checkFlags, filePlace, NS,
   pathArg, placeAt, placeOf, readGrowing,
 } from './common.ts';
 import type { Table } from './common.ts';
@@ -69,7 +71,7 @@ function openat2(t: Task, dirfd: number, addr: number, how: number, size: number
 export function statBytes(t: Task, inode: Inode, owner: Owner): Uint8Array {
   const { userns } = t.cred;
   const w = new StructWriter(128);
-  w.u64(inode.dev).u64(inode.ino).u32(inode.mode).u32(inode.nlink).u32(userns.showUid(owner.uid)).u32(userns.showGid(owner.gid));
+  w.u64(inode.dev).u64(inode.ino).u32(inode.shownMode).u32(inode.nlink).u32(userns.showUid(owner.uid)).u32(userns.showGid(owner.gid));
   w.u64(inode.rdev).u64(0).u64(inode.size).u32(inode.blockSize).u32(0).u64(inode.blocks);
   for (const time of [inode.atime, inode.mtime, inode.ctime]) {
     const seconds = floorDiv(time);
@@ -92,24 +94,24 @@ const STATX_ATTR_WRITE_ATOMIC = 0x400000;
 function statx(t: Task, dirfd: number, addr: number, flags: number, mask: number, out: number): number {
   if (mask & 0x80000000 || (flags & 0x6000) === 0x6000) fail(EINVAL);
   checkFlags(flags, AT_SYMLINK_NOFOLLOW | AT_NO_AUTOMOUNT | AT_EMPTY_PATH | 0x6000);
-  const { inode, place } = inodeAt(t, dirfd, addr, flags);
+  const place = placeAt(t, dirfd, addr, flags);
+  const { inode } = place.dentry;
   inode.examine(mask, flags & 0x6000);
   const { userns } = t.cred;
-  const owner = place ? place.mount.ownerOf(inode) : inode;
+  const owner = place.mount.ownerOf(inode);
   const { sb } = inode;
   // Filesystems that store files only tell the times of changes to who asks for them.
   const born = (sb.birthTimes || (sb.remote && inode.btime !== 0n)) && (mask & STATX_BTIME) !== 0;
   const changed = !sb.birthTimes || (mask & STATX_CHANGED) !== 0;
   let have = (changed ? STATX_BASIC : STATX_BASIC & ~STATX_CHANGED) | (born ? STATX_BTIME : 0);
-  const mount = place?.mount as MountNode | undefined;
-  if (mount) have |= mask & STATX_MNT_ID_UNIQUE ? STATX_MNT_ID_UNIQUE : STATX_MNT_ID;
+  have |= mask & STATX_MNT_ID_UNIQUE ? STATX_MNT_ID_UNIQUE : STATX_MNT_ID;
   let attributes = 0;
   if (inode.attributes & FS_IMMUTABLE_FL) attributes |= 0x10;
   if (inode.attributes & FS_APPEND_FL) attributes |= 0x20;
   if (inode.attributes & FS_NODUMP_FL) attributes |= 0x40;
   if (inode.attributes & FS_COMPR_FL) attributes |= 4;
   attributes &= sb.statxAttributes;
-  if (place && place.dentry === place.mount.root) attributes |= 0x2000;
+  if (place.dentry === place.mount.root) attributes |= 0x2000;
   const disk = (inode.mode & S_IFMT) === S_IFBLK ? t.kernel.devices.blockDevice(inode.rdev) : undefined;
   const direct = (mask & STATX_DIOALIGN) !== 0 && (disk !== undefined || (inode.pages !== null && !inode.pages.permanent));
   if (direct) have |= STATX_DIOALIGN;
@@ -121,13 +123,13 @@ function statx(t: Task, dirfd: number, addr: number, flags: number, mask: number
   }
   const w = new StructWriter(256);
   w.u32(have).u32(inode.blockSize).u64(attributes).u32(inode.nlink).u32(userns.showUid(owner.uid)).u32(userns.showGid(owner.gid));
-  w.u16(inode.mode).u16(0).u64(inode.ino).u64(inode.size).u64(inode.blocks).u64(known);
+  w.u16(inode.shownMode).u16(0).u64(inode.ino).u64(inode.size).u64(inode.blocks).u64(known);
   for (const time of [inode.atime, born ? inode.btime : 0n, changed ? inode.ctime : 0n, changed ? inode.mtime : 0n]) {
     const seconds = floorDiv(time);
     w.u64(seconds).u32(Number(time - seconds * NS)).u32(0);
   }
   w.u32(devMajor(inode.rdev)).u32(devMinor(inode.rdev)).u32(devMajor(inode.dev)).u32(devMinor(inode.dev));
-  w.u64(mount ? (mask & STATX_MNT_ID_UNIQUE ? mount.uniqueId : mount.id) : 0);
+  w.u64(mask & STATX_MNT_ID_UNIQUE ? place.mount.uniqueId : place.mount.id);
   if (direct) w.u32(512).u32(disk?.sectorSize ?? 512);
   t.mem.write(out, w.bytes);
   return 0;
@@ -136,7 +138,7 @@ function statx(t: Task, dirfd: number, addr: number, flags: number, mask: number
 function statfs(t: Task, inode: Inode, mount: MountNode | null, out: number): number {
   const s = inode.sb.statfs(inode);
   let flags = 0x20;
-  if (mount) {
+  if (mount && !inode.sb.internal) {
     if (mount.readOnly) flags |= 1;
     const pairs: [number, number][] = [[MS_NOSUID, 2], [MS_NODEV, 4], [MS_NOEXEC, 8], [MS_NOATIME, 1024], [MS_NODIRATIME, 2048], [MS_RELATIME, 4096], [MS_NOSYMFOLLOW, 0x2000]];
     for (const [a, b] of pairs) if (mount.flags & a) flags |= b;
@@ -161,10 +163,10 @@ function access(t: Task, dirfd: number, addr: number, mode: number, flags: numbe
     t.cred = own.with({ fsuid: own.uid, fsgid: own.gid, effective: own.securebits & 4 ? own.effective : isRoot ? own.permitted : CAPS_NONE });
   }
   try {
-    const { inode, place } = inodeAt(t, dirfd, addr, flags);
+    const place = placeAt(t, dirfd, addr, flags);
+    const { inode } = place.dentry;
     if (mode !== 1) demandDevice(t, inode.mode, inode.rdev, (mode & 4 ? READ : 0) | (mode & 2 ? WRITE : 0));
-    if (place) demandAccess(t, place, mode);
-    else if (mode !== 0 && !permitted(t, inode, mode)) fail(EACCES);
+    demandAccess(t, place, mode);
     return 0;
   } finally {
     t.cred = own;
@@ -204,7 +206,7 @@ function utimensat(t: Task, dirfd: number, addr: number, times: number, flags: n
   if (addr === 0 && !(flags & AT_EMPTY_PATH)) {
     if (flags !== 0) fail(EINVAL);
     if (dirfd === AT_FDCWD) fail(14);
-    place = filePlace(t.files.get(dirfd));
+    place = filePlace(t, t.files.get(dirfd));
   } else {
     place = placeAt(t, dirfd, addr, flags);
   }
@@ -280,7 +282,7 @@ function removeXattr(t: Task, place: Place, name: number): number {
   return 0;
 }
 const atPath = (t: Task, path: number, follow: boolean): Place => walk(t, pathArg(t, path), { follow });
-const atFd = (t: Task, fd: number): Place => filePlace(t.files.get(fd | 0));
+const atFd = (t: Task, fd: number): Place => filePlace(t, t.files.get(fd | 0));
 
 function withXattrArgs(t: Task, addr: number, size: number): { value: number; size: number; flags: number } {
   const r = readGrowing(t, addr, size, 16, 16, E2BIG);
@@ -292,6 +294,11 @@ function withXattrArgs(t: Task, addr: number, size: number): { value: number; si
 // ---------------------------------------------------------------------------
 
 const AT_HANDLE_FID = 0x200;
+/** Only good to compare files. */
+const NUMBER_HANDLE = 129;
+/** Instead of a descriptor in open_by_handle_at(2). */
+const FD_PIDFS_ROOT = -10002;
+const FD_NSFS_ROOT = -10003;
 
 function nameToHandle(t: Task, dirfd: number, addr: number, handle: number, mountId: number, flags: number): number {
   checkFlags(flags, AT_SYMLINK_FOLLOW | AT_EMPTY_PATH | AT_HANDLE_FID | 1);
@@ -299,7 +306,9 @@ function nameToHandle(t: Task, dirfd: number, addr: number, handle: number, moun
   if (room > 128) fail(EINVAL);
   const place = placeAt(t, dirfd, addr, (flags & AT_EMPTY_PATH) | (flags & AT_SYMLINK_FOLLOW ? 0 : AT_SYMLINK_NOFOLLOW));
   const { inode } = place.dentry;
-  const { type, bytes } = inode.handle((flags & AT_HANDLE_FID) !== 0) ?? fail(EOPNOTSUPP);
+  const toCompare = (flags & AT_HANDLE_FID) !== 0;
+  const byNumber = (): FileHandle => ({ type: NUMBER_HANDLE, bytes: new StructWriter(12).u64(inode.ino).u32(inode.generation).bytes });
+  const { type, bytes } = inode.handle(toCompare) ?? (toCompare ? byNumber() : fail(EOPNOTSUPP));
   if (flags & 1) t.mem.writeU64(mountId, place.mount.uniqueId);
   else t.mem.writeU32(mountId, place.mount.id);
   if (room < bytes.length) {
@@ -313,11 +322,26 @@ function nameToHandle(t: Task, dirfd: number, addr: number, handle: number, moun
 function openByHandle(t: Task, mountFd: number, handle: number, flags: number): Maybe<number> {
   const size = t.mem.readU32(handle);
   if (size > 128 || size === 0) fail(EINVAL);
-  if (!t.kernel.files.mayOpenByHandle(t)) fail(EPERM);
-  const on = mountFd === AT_FDCWD ? t.fs.cwd : placeOf(t.files.get(mountFd, true));
+  const { filesystems } = t.kernel;
+  const on = mountFd === AT_FDCWD ? t.fs.cwd : mountFd === FD_PIDFS_ROOT || mountFd === FD_NSFS_ROOT ? null : filePlace(t, t.files.get(mountFd, true));
   const r = new StructReader(t.mem.read(handle, 8 + size));
+  const wanted: FileHandle = { type: r.at(4).i32(), bytes: r.raw(size) };
+  const cloexec = (flags & O_CLOEXEC) !== 0;
+  const opening = flags & O_PATH ? flags : flags | O_LARGEFILE;
+  // Processes and namespaces have rules of their own.
+  if (mountFd === FD_PIDFS_ROOT || on?.mount.sb === filesystems.pidFs) {
+    if (flags & ~(O_ACCMODE | O_NONBLOCK | O_EXCL | O_LARGEFILE | O_CLOEXEC)) fail(EINVAL);
+    const pid = pidOfHandle(t, wanted) ?? fail(ESTALE);
+    return t.files.install(new PidFile(t, pid, O_RDWR | (flags & O_NONBLOCK), false), cloexec);
+  }
+  if (mountFd === FD_NSFS_ROOT || on?.mount.sb === filesystems.nsFs) {
+    const namespace = namespaceOfHandle(t, wanted) ?? fail(ESTALE);
+    return after(t.kernel.files.openPlace(t, filesystems.nsFs.place(namespace), opening, false), (f) => t.files.install(f, cloexec));
+  }
+  if (!on) return fail(EBADF);
+  if (!t.kernel.files.mayOpenByHandle(t)) fail(EPERM);
   const { sb } = on.mount;
-  const inode = sb.fromHandle({ type: r.at(4).i32(), bytes: r.raw(size) }) ?? fail(ESTALE);
+  const inode = sb.fromHandle(wanted) ?? fail(ESTALE);
   const dentry = findName(t.kernel.filesystems.top(sb), inode) ?? new DentryNode('/', null, inode);
   const loose = dentry.parent === null && dentry !== t.kernel.filesystems.top(sb);
   if (isLink(inode.mode) && !(flags & O_PATH)) fail(40);
@@ -326,12 +350,11 @@ function openByHandle(t: Task, mountFd: number, handle: number, flags: number): 
   if (loose) dentry.forget();
   let f: Maybe<OpenFile>;
   try {
-    f = t.kernel.files.openPlace(t, ref, flags | O_LARGEFILE, false);
+    f = t.kernel.files.openPlace(t, ref, opening, false);
   } finally {
     if (!isBlocking(f!)) ref.release();
   }
-  const closeOnExec = (flags & O_CLOEXEC) !== 0;
-  return isBlocking(f) ? t.files.installLater(f, closeOnExec) : t.files.install(f, closeOnExec);
+  return isBlocking(f) ? t.files.installLater(f, cloexec) : t.files.install(f, cloexec);
 }
 function findName(d: DentryNode, inode: Inode): DentryNode | null {
   if (d.inode === inode) return d;
@@ -350,9 +373,10 @@ export const pathCalls: Table = {
 
   newfstatat: (t, dirfd, path, out, flags) => {
     checkFlags(flags, AT_SYMLINK_NOFOLLOW | AT_NO_AUTOMOUNT | AT_EMPTY_PATH);
-    const { inode, place } = inodeAt(t, dirfd | 0, path, flags);
+    const place = placeAt(t, dirfd | 0, path, flags);
+    const { inode } = place.dentry;
     inode.examine();
-    t.mem.write(out, statBytes(t, inode, place ? place.mount.ownerOf(inode) : inode));
+    t.mem.write(out, statBytes(t, inode, place.mount.ownerOf(inode)));
     return 0;
   },
   fstat: (t, fd, out) => {
@@ -432,7 +456,7 @@ export const pathCalls: Table = {
     return 0;
   },
   fchmod: (t, fd, mode) => {
-    t.kernel.files.chmod(t, filePlace(t.files.get(fd | 0)), mode);
+    t.kernel.files.chmod(t, filePlace(t, t.files.get(fd | 0)), mode);
     return 0;
   },
   fchownat: (t, dirfd, path, uid, gid, flags) => {
@@ -441,7 +465,7 @@ export const pathCalls: Table = {
     return 0;
   },
   fchown: (t, fd, uid, gid) => {
-    t.kernel.files.chown(t, filePlace(t.files.get(fd | 0)), hostUid(t, uid), hostGid(t, gid));
+    t.kernel.files.chown(t, filePlace(t, t.files.get(fd | 0)), hostUid(t, uid), hostGid(t, gid));
     return 0;
   },
   utimensat: (t, dirfd, path, times, flags) => utimensat(t, dirfd | 0, path, times, flags | 0),

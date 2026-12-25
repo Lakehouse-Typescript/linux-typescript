@@ -354,7 +354,7 @@ export class FanotifyGroup extends AnonFile {
   private closed = false;
 
   constructor(kernel: Kernel, uid: number, settings: number, eventFlags: number, restricted: boolean) {
-    super(kernel.filesystems.anonFs, kernel.filesystems.anonInode, '[fanotify]', O_RDWR | (settings & FAN_NONBLOCK ? O_NONBLOCK : 0));
+    super(kernel.filesystems.anonInode, '[fanotify]', O_RDWR | (settings & FAN_NONBLOCK ? O_NONBLOCK : 0));
     this.kernel = kernel;
     this.all = kernel.files.notifier.marks;
     this.settings = settings;
@@ -652,7 +652,7 @@ export class FanotifyGroup extends AnonFile {
   private pidfdFor(t: Task, pid: Pid | null, nr: number): number {
     if (!pid || nr === 0 || pid.process === null) return this.settings & FAN_REPORT_FD_ERROR ? -ESRCH : -1;
     try {
-      return t.files.install(new PidFile(t, pid, 0, false), true);
+      return t.files.install(new PidFile(t, pid, O_RDWR, false), true);
     } catch (e) {
       if (!(e instanceof Errno)) throw e;
       return this.settings & FAN_REPORT_FD_ERROR ? -e.errno : -2;

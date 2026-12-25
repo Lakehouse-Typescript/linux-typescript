@@ -64,7 +64,7 @@ class ListDir<K extends object> extends VirtualDir {
   }
   override iterate(cookie: number, emit: DirEmit): void {
     let at = 2;
-    for (const [name, inode] of [...this.fixed, ...[...this.list()].map(([n, k]) => [n, this.entry(n, k)] as const)]) {
+    for (const [name, inode] of [...this.names, ...[...this.list()].map(([n, k]) => [n, this.entry(n, k)] as const)]) {
       if (at >= cookie && !emit(name, inode.ino, dirType(inode.mode), at + 1)) return;
       at++;
     }
@@ -87,6 +87,7 @@ const devText = (rdev: number): string => `${devMajor(rdev)}:${devMinor(rdev)}`;
 
 export class SysFs extends VirtualFs {
   override readonly polling = 'unread';
+  override readonly takesXattrs = true;
   readonly net: NetNamespace;
   private readonly chars = new Map<MemInode, CharNode>();
 
