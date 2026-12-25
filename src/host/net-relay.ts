@@ -41,6 +41,7 @@ class Session {
   private stream(id: number, open: (events: StreamEvents) => HostStream): void {
     let hostPaused = false;
     let ending = false;
+    let closed = false;
     let taken = 0;
     const credit = new Credit((data) => this.send(frame(OP.DATA, id, data)));
     const events: StreamEvents = {
@@ -57,8 +58,9 @@ class Session {
       },
       drain: () => give(),
       close: (errno) => {
-        if (!this.channels.delete(id)) return;
-        this.send(frame(OP.CLOSED, id, [2, errno]));
+        // The rest of the data may still wait for credit.
+        if (errno === 0 && ending) closed = true;
+        else if (this.channels.delete(id)) this.send(frame(OP.CLOSED, id, [2, errno]));
       },
     };
     const give = (): void => {
@@ -86,6 +88,7 @@ class Session {
           if (ending) {
             ending = false;
             this.send(frame(OP.END, id));
+            if (closed) events.close(0);
           }
         }
       },

@@ -9,14 +9,15 @@ import { BrowserNetwork } from '../../src/host/net-browser.ts';
 import { NodeNetwork } from '../../src/host/net-node.ts';
 import { Relay } from '../../src/host/net-relay.ts';
 import type { RelayOptions } from '../../src/host/net-relay.ts';
-import { Frame, frame, OP, PROTOCOL } from '../../src/net/gateway/relay-protocol.ts';
+import type { HostStream, StreamEvents } from '../../src/net/gateway/host.ts';
+import { Frame, frame, OP, PROTOCOL, WINDOW } from '../../src/net/gateway/relay-protocol.ts';
 
 const TOKEN = 'a secret';
 const PATH = `/net/${encodeURIComponent(TOKEN)}`;
 
 /** A server with a page and the relay, as an application would have it. */
-async function serve(options: Partial<RelayOptions>, use: (port: number, relay: Relay) => Promise<void>): Promise<void> {
-  const relay = new Relay(new NodeNetwork(), { token: encodeURIComponent(TOKEN), ...options });
+async function serve(options: Partial<RelayOptions>, use: (port: number, relay: Relay) => Promise<void>, host = new NodeNetwork()): Promise<void> {
+  const relay = new Relay(host, { token: encodeURIComponent(TOKEN), ...options });
   const server = createServer((_request, response) => void response.end('a page'));
   server.on('upgrade', (request, socket, head) => relay.upgrade(request, socket, head));
   await new Promise<void>((done) => server.listen(0, '127.0.0.1', done));
@@ -123,3 +124,31 @@ test('a datagram that cannot be sent comes back as an error', () => serve({}, as
     network.close();
   }
 }));
+
+test('all data arrives, even when the connection is over long before', async () => {
+  const size = 3 * WINDOW;
+  class Hasty extends NodeNetwork {
+    override connectTcp(_address: string, _port: number, events: StreamEvents): HostStream {
+      setImmediate(() => {
+        events.open();
+        events.data(new Uint8Array(size));
+        events.end();
+        events.close(0);
+      });
+      return { write: () => true, end() {}, abort() {}, pause() {}, resume() {} };
+    }
+  }
+  await serve({}, async (port) => {
+    const network = new BrowserNetwork(`ws://127.0.0.1:${port}${PATH}`);
+    try {
+      let got = 0;
+      let ended = false;
+      const errno = await new Promise<number>((done) => {
+        network.connectTcp('192.0.2.1', 80, { open() {}, data: (b) => void (got += b.length), end: () => void (ended = true), drain() {}, close: done });
+      });
+      assert.deepEqual([got, ended, errno], [size, true, 0]);
+    } finally {
+      network.close();
+    }
+  }, new Hasty());
+});
