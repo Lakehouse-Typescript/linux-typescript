@@ -155,22 +155,30 @@ export class UserBuf extends IoBuf {
   }
   override take(dst: Uint8Array): number {
     if (!this.begun) {
-      this.begun = true;
       for (const v of this.vecs) this.mem.expect(v.addr, v.length);
+      this.begun = true;
     }
+    const { index, offset, rest } = this;
     let done = 0;
-    while (done < dst.length && this.index < this.vecs.length) {
-      const v = this.vecs[this.index]!;
-      const n = Math.min(dst.length - done, v.length - this.offset);
-      const ok = this.mem.readSome(v.addr + this.offset, done === 0 && n === dst.length ? dst : dst.subarray(done, done + n));
-      this.advance(ok);
-      done += ok;
-      if (ok < n) {
-        if (done === 0) fail(EFAULT);
-        break;
+    let whole = false;
+    try {
+      while (done < dst.length && this.index < this.vecs.length) {
+        const v = this.vecs[this.index]!;
+        const n = Math.min(dst.length - done, v.length - this.offset);
+        const ok = this.mem.readSome(v.addr + this.offset, done === 0 && n === dst.length ? dst : dst.subarray(done, done + n));
+        this.advance(ok);
+        done += ok;
+        if (ok < n) {
+          if (done === 0) fail(EFAULT);
+          break;
+        }
       }
+      whole = true;
+      return done;
+    } finally {
+      // Whoever waits for a page and tries again gets the same bytes.
+      if (!whole) [this.index, this.offset, this.rest] = [index, offset, rest];
     }
-    return done;
   }
   override skip(n: number): void {
     while (n > 0 && this.index < this.vecs.length) {

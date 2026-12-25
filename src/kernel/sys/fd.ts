@@ -1,6 +1,6 @@
 /** Descriptors and waiting for them: fcntl(2), ioctl(2), poll(2), select(2), epoll(7) and the files that only exist as descriptors. */
 import { InotifyFile, IN_ALL_EVENTS, IN_DONT_FOLLOW, IN_MASK_CREATE, IN_ONLYDIR } from '../../fs/inotify.ts';
-import { FileLocks, F_RDLCK, F_UNLCK, F_WRLCK } from '../../fs/locks.ts';
+import { FileLocks, F_RDLCK, F_UNLCK, F_WRLCK, LOCK_EX, LOCK_NB, LOCK_SH, LOCK_UN } from '../../fs/locks.ts';
 import type { RangeLock } from '../../fs/locks.ts';
 import { FIONREAD, makePipe, PipeFile } from '../../fs/pipe.ts';
 import { RegularFile } from '../../fs/regular.ts';
@@ -8,9 +8,9 @@ import {
   F_SEAL_EXEC, F_SEAL_FUTURE_WRITE, F_SEAL_GROW, F_SEAL_SEAL, F_SEAL_SHRINK, F_SEAL_WRITE, memoryFile, MemInode,
 } from '../../fs/tmpfs.ts';
 import {
-  FS_APPEND_FL, isDir, isReg, O_APPEND, O_ASYNC, O_CLOEXEC, O_DIRECT, O_NOATIME, O_NONBLOCK, O_PATH, O_RDWR, S_IFMT, S_IFSOCK, SEEK_CUR, SEEK_END, SEEK_SET,
+  FS_APPEND_FL, FS_IOC_FSGETXATTR, FS_IOC_FSSETXATTR, FS_IOC_GETFLAGS, FS_IOC_SETFLAGS, isDir, isReg, O_APPEND, O_ASYNC, O_CLOEXEC, O_DIRECT, O_NOATIME, O_NONBLOCK, O_PATH, O_RDWR, S_IFMT, S_IFSOCK, SEEK_CUR, SEEK_END, SEEK_SET,
 } from '../../fs/vfs.ts';
-import type { OpenFile } from '../../fs/vfs.ts';
+import type { ForeignLock, OpenFile } from '../../fs/vfs.ts';
 import { MAY_READ, permittedAt } from '../../fs/walk.ts';
 import type { Place } from '../../fs/walk.ts';
 import { toBytes } from '../../lib/bytes.ts';
@@ -19,7 +19,7 @@ import { PROT_WRITE, Vma } from '../../mm/vma.ts';
 import { CAP_FOWNER, CAP_SYS_ADMIN, CAP_SYS_RAWIO } from '../cred.ts';
 import { EpollFile, EPOLL_CTL_DEL } from '../epoll.ts';
 import {
-  EACCES, EBADF, EBADR, EBUSY, EFAULT, EFBIG, EINVAL, EISDIR, EMFILE, ENODEV, ENOTDIR, ENOTTY, EOPNOTSUPP, EOVERFLOW, EPERM, ESRCH, EXDEV, fail, EINTR, RESTART_UNLESS_HANDLED,
+  EACCES, EBADF, EBADR, EBUSY, EFAULT, EFBIG, EINVAL, EISDIR, EMFILE, ENODEV, ENOTDIR, ENOTTY, EOPNOTSUPP, EOVERFLOW, EPERM, Errno, ESRCH, EXDEV, fail, EINTR, RESTART_IF_ALLOWED, RESTART_UNLESS_HANDLED,
 } from '../errno.ts';
 import { userfaultfd } from '../userfaultfd.ts';
 import { EventFile, SignalFile, TFD_TIMER_ABSTIME, TFD_TIMER_CANCEL_ON_SET, TimerFile } from '../eventfd.ts';
@@ -32,7 +32,7 @@ import type { Task } from '../task.ts';
 import { CLOCK_BOOTTIME, CLOCK_BOOTTIME_ALARM, CLOCK_MONOTONIC, CLOCK_REALTIME, CLOCK_REALTIME_ALARM, findClock } from '../timers.ts';
 import { POLLERR, POLLHUP, POLLIN, POLLNVAL, POLLOUT, POLLPRI, POLLRDBAND, POLLRDNORM, POLLWRBAND, POLLWRNORM } from '../wait.ts';
 import type { Blocking, Maybe, Waiter, WaitQueue } from '../wait.ts';
-import { changeAttributes, hasAttributes, readAttributes } from './attributes.ts';
+import { changeAttributes, hasAttributes, readAttributes, wideBytes } from './attributes.ts';
 import { optionalDeadline, pathArg, readMask, readTime, timeBytes, useMask } from './common.ts';
 import type { Table } from './common.ts';
 import { walk } from '../../fs/walk.ts';
@@ -164,26 +164,46 @@ function readLock(t: Task, f: OpenFile, addr: number, ofd: boolean): { lock: Ran
   return { type, lock: { owner: ofd ? f : t.files, write: type === F_WRLCK, start, end, pid: ofd ? -1 : t.pid, ofd } };
 }
 
+/** Like the kernel's own: an interrupted wait starts again if the handler allows it. */
+function* lockThere(work: Blocking<ForeignLock | null>, how: 'get' | 'set' | 'wait', store: (hit: ForeignLock | null) => void): Blocking<number> {
+  try {
+    store(yield* work);
+    return 0;
+  } catch (e) {
+    if (how === 'wait' && e instanceof Errno && e.errno === EINTR) return -RESTART_IF_ALLOWED;
+    throw e;
+  }
+}
+
 function lockCall(t: Task, fd: number, addr: number, how: 'get' | 'set' | 'wait', ofd: boolean): Maybe<number> {
   const f = t.files.get(fd);
   const { locks } = t.kernel.filesystems;
   const { type, lock } = readLock(t, f, addr, ofd);
-  if (how === 'get') {
-    if (type === F_UNLCK && !ofd) fail(EINVAL);
-    const hit = locks.test(f.inode, lock);
-    if (!hit) {
-      t.mem.writeU16(addr, F_UNLCK);
-      return 0;
-    }
-    const pid = hit.ofd ? -1 : (t.kernel.initPidns.numbers.get(hit.pid)?.in(t.pidRef.ns) ?? 0);
-    const w = new StructWriter(32).u16(hit.write ? F_WRLCK : F_RDLCK).u16(SEEK_SET).u32(0).u64(hit.start);
-    w.u64(hit.end === FileLocks.END ? 0 : hit.end - hit.start).u32(pid);
+  if (how === 'get' && type === F_UNLCK && !ofd) fail(EINVAL);
+  if (how !== 'get' && ((type === F_RDLCK && !f.readable) || (type === F_WRLCK && !f.writable))) fail(EBADF);
+  const store = (hit: { type: number; start: number; end: number; pid: number } | null): void => {
+    if (!hit) return t.mem.writeU16(addr, F_UNLCK);
+    const w = new StructWriter(32).u16(hit.type).u16(SEEK_SET).u32(0).u64(hit.start);
+    w.u64(hit.end === FileLocks.END ? 0 : hit.end - hit.start).u32(hit.pid);
     t.mem.write(addr, w.bytes.subarray(0, 28));
+  };
+  const elsewhere = f.lockElsewhere(t, how, { ...lock, type, pid: t.process.pid.global, whole: false });
+  if (elsewhere) return lockThere(elsewhere, how, (hit) => how === 'get' && store(hit && ofd ? { ...hit, pid: -1 } : hit));
+  if (how === 'get') {
+    const hit = locks.test(f.inode, lock);
+    store(hit && { type: hit.write ? F_WRLCK : F_RDLCK, start: hit.start, end: hit.end, pid: hit.ofd ? -1 : (t.kernel.initPidns.numbers.get(hit.pid)?.in(t.pidRef.ns) ?? 0) });
     return 0;
   }
-  if ((type === F_RDLCK && !f.readable) || (type === F_WRLCK && !f.writable)) fail(EBADF);
   const r = locks.set(t, f.inode, lock, type === F_UNLCK, how === 'wait');
   return r;
+}
+
+/** flock(2) */
+function flock(t: Task, f: OpenFile, operation: number): Maybe<number> {
+  const type = { [LOCK_SH]: F_RDLCK, [LOCK_EX]: F_WRLCK, [LOCK_UN]: F_UNLCK }[operation & ~LOCK_NB] ?? fail(EINVAL);
+  const how = operation & LOCK_NB ? 'set' : 'wait';
+  const elsewhere = f.lockElsewhere(t, how, { owner: f, type, start: 0, end: FileLocks.END, pid: t.process.pid.global, whole: true });
+  return elsewhere ? lockThere(elsewhere, how, () => {}) : t.kernel.filesystems.locks.flock(t, f, operation);
 }
 
 const SETTABLE = O_APPEND | O_NONBLOCK | O_ASYNC | O_DIRECT | O_NOATIME;
@@ -390,30 +410,30 @@ function ioctl(t: Task, fd: number, request: number, arg: number): Maybe<number>
       return 0;
     case 2: // FIGETBSZ
       if (inode.sb.blockSize === 0) fail(EINVAL);
-      mem.writeU32(arg, inode.sb.blockSize);
+      mem.writeU32(arg, inode.blockSize);
       return 0;
     case 1: // FIBMAP
       if (!isReg(inode.mode)) break;
       if (!t.capable(CAP_SYS_RAWIO)) fail(EPERM);
-      return fail(EINVAL);
-    case 0x80086601: // FS_IOC_GETFLAGS
-      if (!hasAttributes(inode)) break;
-      mem.writeU32(arg, inode.attributes);
+      if (!inode.sb.remote) fail(EINVAL);
+      mem.writeU32(arg, 0);
       return 0;
-    case 0x40086602: { // FS_IOC_SETFLAGS
+    case FS_IOC_GETFLAGS:
+      if (!hasAttributes(inode)) break;
+      mem.writeU32(arg, inode.attributeCall ? new StructReader(inode.attributeCall(request, 4)).u32() : inode.attributes);
+      return 0;
+    case FS_IOC_SETFLAGS: {
       if (!hasAttributes(inode)) break;
       const flags = mem.readU32(arg);
       if (!f.path) fail(ENOTTY);
       t.kernel.files.setFlags(t, f.path as never, flags);
       return 0;
     }
-    case 0x801c581f: { // FS_IOC_FSGETXATTR
+    case FS_IOC_FSGETXATTR:
       if (!hasAttributes(inode)) break;
-      const a = readAttributes(inode);
-      mem.write(arg, new StructWriter(28).u32(a.flags).u32(a.extentSize).u32(a.extents).u32(a.project).u32(a.copyExtentSize).bytes);
+      mem.write(arg, wideBytes(readAttributes(inode)));
       return 0;
-    }
-    case 0x401c5820: { // FS_IOC_FSSETXATTR
+    case FS_IOC_FSSETXATTR: {
       if (!hasAttributes(inode) || !f.path) break;
       const r = new StructReader(mem.read(arg, 28));
       const wanted = { flags: r.u32(), extentSize: r.u32(), extents: r.u32(), project: r.u32(), copyExtentSize: r.u32() };
@@ -421,7 +441,7 @@ function ioctl(t: Task, fd: number, request: number, arg: number): Maybe<number>
       return 0;
     }
     case 0x80087601: // FS_IOC_GETVERSION
-      if (!plain) break;
+      if (!plain || inode.sb.remote) break;
       mem.writeU32(arg, inode.generation);
       return 0;
     case 0x40049409: // FICLONE
@@ -436,13 +456,15 @@ function ioctl(t: Task, fd: number, request: number, arg: number): Maybe<number>
     case 0xc0189436: // FIDEDUPERANGE
       return fail(isDir(inode.mode) ? EISDIR : isReg(inode.mode) ? EOPNOTSUPP : EINVAL);
     case 0x80111500: { // FS_IOC_GETFSUUID
-      const { uuid } = inode.sb;
+      const { uuid, remote } = inode.sb;
+      if (remote) fail(ENOTTY);
       if (!uuid) break;
       mem.write(arg, new StructWriter(17).u8(16).raw(uuid).bytes);
       return 0;
     }
     case 0x80811501: { // FS_IOC_GETFSSYSFSPATH
-      const { sysfsPath } = inode.sb;
+      const { sysfsPath, remote } = inode.sb;
+      if (remote) fail(ENOTTY);
       if (sysfsPath === null) break;
       mem.write(arg, new StructWriter(129).u8(sysfsPath.length).raw(toBytes(sysfsPath)).bytes);
       return 0;
@@ -464,28 +486,36 @@ export interface Interest {
   file: OpenFile | null;
   events: number;
   found: number;
+  /** More events that whoever looks after the file is asked about. */
+  also?: number;
 }
 
 /** Wait until one of the files has something to report. Returns how many do. */
 export function* waitFiles(t: Task, list: Interest[], deadline: number): Blocking<number> {
   const held: OpenFile[] = [];
   const queues = new Set<WaitQueue>();
-  let asked = false;
+  // Files whose program knows that we wait for news.
+  const told = new Set<OpenFile>();
+  const waits = deadline > t.kernel.now();
   try {
     for (;;) {
       let n = 0;
       for (const i of list) {
-        if (i.file) i.found = i.file.poll(t) & (i.events | POLLERR | POLLHUP);
+        const { file } = i;
+        if (file?.askReady) {
+          if (held.length === 0) for (const { file: f } of list) if (f) held.push(f.hold());
+          if (waits && n === 0) told.add(file);
+          const answer = file.askReady(t, i.events | (i.also ?? 0) | POLLERR | POLLHUP, told.has(file));
+          if (answer) yield* answer;
+        }
+        if (file) i.found = file.poll(t) & (i.events | POLLERR | POLLHUP);
         if (i.found !== 0) n++;
       }
       if (n > 0 || deadline <= t.kernel.now()) return n;
-      if (!asked) {
-        asked = true;
-        for (const i of list) {
-          if (!i.file) continue;
-          held.push(i.file.hold());
-          for (const q of i.file.pollQueues(t)) queues.add(q);
-        }
+      if (list.some((i) => i.file?.news)) continue;
+      if (queues.size === 0) {
+        if (held.length === 0) for (const { file: f } of list) if (f) held.push(f.hold());
+        for (const f of held) for (const q of f.pollQueues(t)) queues.add(q);
       }
       if ((yield* t.sleep([...queues], { deadline })) === 'signal') return -EINTR;
     }
@@ -557,7 +587,7 @@ function* select(t: Task, count: number, addrs: number[], timeout: number, maskA
     if (has(wanted[1]!, fd)) events |= SELECT_OUT;
     if (has(wanted[2]!, fd)) events |= POLLPRI;
     if (events === 0) continue;
-    list.push({ file: t.files.get(fd), events, found: 0 });
+    list.push({ file: t.files.get(fd), events, found: 0, also: POLLPRI | POLLNVAL });
     fds.push(fd);
   }
   // Errors only count for the sets they belong to.
@@ -665,7 +695,7 @@ function memfdCreate(t: Task, name: number, flags: number): number {
 export const fdCalls: Table = {
   fcntl: (t, fd, cmd, arg) => fcntl(t, fd | 0, cmd | 0, arg),
   ioctl: (t, fd, request, arg) => ioctl(t, fd | 0, request >>> 0, arg),
-  flock: (t, fd, operation) => t.kernel.filesystems.locks.flock(t, t.files.get(fd | 0), operation | 0),
+  flock: (t, fd, operation) => flock(t, t.files.get(fd | 0), operation | 0),
   dup: (t, fd) => t.files.install(t.files.get(fd | 0, true).hold(), false),
   dup3: (t, from, to, flags) => {
     from |= 0;
@@ -673,25 +703,38 @@ export const fdCalls: Table = {
     if (flags & ~O_CLOEXEC || from === to) fail(EINVAL);
     const f = t.files.get(from, true);
     if (to < 0 || to >= t.limit(RLIMIT_NOFILE)) fail(EBADF);
+    const old = t.files.peek(to);
+    const last = old?.flushing(t);
+    if (last) old!.hold();
     t.files.place(to, f, (flags & O_CLOEXEC) !== 0);
     f.hold();
-    return to;
+    if (!last) return to;
+    return (function* () {
+      try {
+        yield* last;
+      } finally {
+        old!.drop();
+      }
+      return to;
+    })();
   },
   close: (t, fd) => {
     const f = t.files.get(fd | 0, true);
     f.flush(t);
+    const last = f.flushing(t);
     const wait = f.useCount > 1 ? null : f.lingering(t);
-    if (!wait) return t.files.close(fd | 0);
+    if (!wait && !last) return t.files.close(fd | 0);
     // The number is free at once, only the call takes longer.
     f.hold();
     t.files.close(fd | 0);
     return (function* () {
       try {
-        yield* wait;
+        const result = last ? yield* last : 0;
+        if (wait) yield* wait;
+        return result;
       } finally {
         f.drop();
       }
-      return 0;
     })();
   },
   close_range: (t, first, last, flags) => {
@@ -704,8 +747,16 @@ export const fdCalls: Table = {
       t.files.drop();
       t.files = own;
     }
-    t.files.closeRange(first, last, (flags & 4) !== 0);
-    return 0;
+    const { files } = t;
+    if (flags & 4 || t.kernel.servedByPrograms === 0) {
+      files.closeRange(first, last, (flags & 4) !== 0);
+      return 0;
+    }
+    const fds = [...files].map(([fd]) => fd).filter((fd) => fd >= first && fd <= last);
+    return (function* () {
+      yield* files.closeSlowly(t, fds);
+      return 0;
+    })();
   },
   pipe2: (t, addr, flags) => {
     if (flags & ~(O_CLOEXEC | O_NONBLOCK | O_DIRECT)) fail(EINVAL);
@@ -744,8 +795,18 @@ export const fdCalls: Table = {
     const target = t.files.get(fd | 0);
     if (!target.pollable) fail(EPERM);
     if (!(files instanceof EpollFile) || files === target) return fail(EINVAL);
-    files.control(t, op, fd | 0, target, event ? { events: event.u32() | 0, data: event.at(8).big() } : null);
-    return 0;
+    const wanted = event ? { events: event.u32() | 0, data: event.at(8).big() } : null;
+    const inquiry = files.control(t, op, fd | 0, target, wanted);
+    if (!inquiry) return 0;
+    files.hold();
+    return (function* () {
+      try {
+        yield* inquiry;
+      } finally {
+        files.drop();
+      }
+      return 0;
+    })();
   },
   epoll_pwait: (t, fd, addr, max, timeout, mask, size) => {
     const ms = timeout | 0;

@@ -19,7 +19,9 @@ import { RLIMIT_NOFILE, RLIMIT_STACK } from './limits.ts';
 import { SI_KERNEL, SIG_DFL, SIG_IGN, SIGKILL } from './signals.ts';
 import { SignalHandlers } from './task.ts';
 import type { Task } from './task.ts';
-import type { Blocking } from './wait.ts';
+import { KernelBuf } from './iobuf.ts';
+import { settle } from './wait.ts';
+import type { Blocking, Maybe } from './wait.ts';
 import { readFileCaps } from '../fs/filecaps.ts';
 
 /** Longest single argument, and all of them together, see execve(2). */
@@ -90,7 +92,10 @@ export interface ExecRequest {
 
 export class Exec {
   /** Open and check a file that is to be run. */
-  private *open(t: Task, place: Place): Blocking<Program> {
+  private open(t: Task, find: () => Place): Blocking<Program> {
+    return t.kernel.patiently(t, () => this.opening(t, find()));
+  }
+  private *opening(t: Task, place: Place): Blocking<Program> {
     const { inode } = place.dentry;
     if (isDir(inode.mode) || !isReg(inode.mode)) fail(EACCES);
     if (place.mount.flags & MS_NOEXEC) fail(EACCES);
@@ -105,6 +110,10 @@ export class Exec {
       const asked = files.guard(t, program.file, true, at, length);
       if (asked) yield* asked;
       filesystems.touched(program.file, false);
+    }
+    if (program.inode.sb.remote) {
+      // Read like a program would, so that whoever serves it is not asked page by page.
+      yield* settle(program.file.read(t, new KernelBuf(new Uint8Array(length)), at, false));
     }
     return reader(program.inode);
   }
@@ -126,18 +135,19 @@ export class Exec {
     const kernel = t.kernel;
     let { argv } = request;
     const { envp } = request;
-    let place: Place;
+    const { file } = request;
+    // Files may belong to a filesystem that a program serves, so each step can take a while.
+    const step = <T>(work: () => Maybe<T>): Blocking<T> => kernel.patiently(t, work);
     let execName = request.path;
-    if (request.file) {
-      place = kernel.filesystems.placeOfFile(request.file) as Place;
-      const fd = [...t.files].find(([, f]) => f === request.file)?.[0] ?? 0;
-      execName = `/dev/fd/${fd}`;
-    } else {
-      place = walk(t, request.path, { base: request.base, follow: request.follow ?? true });
-      if (request.follow === false && (place.dentry.inode.mode & 0o170000) === 0o120000) fail(ELOOP);
-    }
+    if (file) execName = `/dev/fd/${[...t.files].find(([, f]) => f === file)?.[0] ?? 0}`;
 
-    let program = yield* this.open(t, place);
+    let program = yield* this.open(t, () => {
+      if (file) return kernel.filesystems.placeOfFile(file) as Place;
+      const place = walk(t, request.path, { base: request.base, follow: request.follow ?? true });
+      if (request.follow === false && (place.dentry.inode.mode & 0o170000) === 0o120000) fail(ELOOP);
+      return place;
+    });
+    const ownName = program.place.dentry.name;
     if (request.checkOnly) {
       program.file.drop();
       return 0;
@@ -149,11 +159,11 @@ export class Exec {
       // Follow #! lines until there is a real program.
       for (let depth = 0; ; depth++) {
         const read = yield* this.readable(t, program, 0, SHEBANG_MAX);
-        const head = read(0, SHEBANG_MAX);
+        const head = yield* step(() => read(0, SHEBANG_MAX));
         const misc = kernel.filesystems.miscFormat(head, interpreterName);
         if (!misc && !(head[0] === 0x23 && head[1] === 0x21)) break;
         if (depth >= MAX_SCRIPTS) fail(ELOOP);
-        if (request.file && request.file.flags & O_CLOEXEC && !request.path) fail(ENOENT);
+        if (file && file.flags & O_CLOEXEC && !request.path) fail(ENOENT);
         let interpreter: string;
         let extra: string[] = [];
         if (misc) {
@@ -165,7 +175,7 @@ export class Exec {
         }
         argv = [interpreter, ...extra, interpreterName, ...argv.slice(1)];
         interpreterName = interpreter;
-        const next = yield* this.open(t, walk(t, interpreter));
+        const next = yield* this.open(t, () => walk(t, interpreter));
         script?.file.drop();
         script = program;
         program = next;
@@ -174,36 +184,39 @@ export class Exec {
       const read = yield* this.readable(t, program, 64, 56);
       script?.file.drop();
       script = null;
-      const elf = parseElf(read);
+      const elf = yield* step(() => parseElf(read));
       const interp = elf.segments.find((s) => s.type === PT_INTERP);
       let loader: Program | null = null;
       let loaderElf: ElfHeader | null = null;
       if (interp) {
         if (interp.fileSize < 2 || interp.fileSize > 4096) fail(ENOEXEC);
         yield* this.readable(t, program, interp.offset, interp.fileSize);
-        const name = cString(read(interp.offset, interp.fileSize));
-        loader = yield* this.open(t, walk(t, name));
+        const name = cString(yield* step(() => read(interp.offset, interp.fileSize)));
+        loader = yield* this.open(t, () => walk(t, name));
         try {
-          loaderElf = parseElf(yield* this.readable(t, loader, 0, 64));
+          const readLoader = yield* this.readable(t, loader, 0, 64);
+          loaderElf = yield* step(() => parseElf(readLoader));
         } catch (e) {
           loader.file.drop();
           throw e instanceof Errno && e.errno === ENOEXEC ? new Errno(ELIBBAD) : e;
         }
       }
       try {
-        const cred = this.credentials(t, program);
+        const cred = yield* step(() => this.credentials(t, program));
         this.checkSize(t, argv, envp, execName);
         yield* this.mappable(t, program, elf);
         if (loader) yield* this.mappable(t, loader, loaderElf!);
-        const space = new AddressSpace(kernel);
         const personality = cred.secure ? t.personality & ~PER_CLEAR_ON_SETID : t.personality;
-        let start: { entry: number; sp: number };
-        try {
-          start = this.load(t, space, program, elf, loader, loaderElf, argv, envp, execName, cred, personality);
-        } catch (e) {
-          space.drop();
-          throw e;
-        }
+        const { space, start } = yield* step(() => {
+          const made = new AddressSpace(kernel);
+          try {
+            return { space: made, start: this.load(t, made, program, elf, loader, loaderElf, argv, envp, execName, cred, personality) };
+          } catch (e) {
+            made.drop();
+            throw e;
+          }
+        });
+        const readable = yield* step(() => permittedAt(t, program.place, MAY_READ));
         // From here on there is no way back.
         if (t.tracing) t.tracing.beforeExec(t);
         yield* this.becomeOnlyThread(t);
@@ -211,7 +224,9 @@ export class Exec {
           space.drop();
           return 0;
         }
-        this.commit(t, space, cred, personality, program, start, request.path.split('/').pop() || place.dentry.name);
+        this.commit(t, space, cred, personality, program, start, request.path.split('/').pop() || ownName, readable);
+        if (kernel.servedByPrograms > 0) yield* t.files.closeSlowly(t, t.files.closing);
+        else t.files.execClose();
       } finally {
         loader?.file.drop();
       }
@@ -486,7 +501,7 @@ export class Exec {
     }
   }
 
-  private commit(t: Task, space: AddressSpace, cred: Cred & { secure: boolean }, personality: number, program: Program, start: { entry: number; sp: number }, comm: string): void {
+  private commit(t: Task, space: AddressSpace, cred: Cred & { secure: boolean }, personality: number, program: Program, start: { entry: number; sp: number }, comm: string, readable: boolean): void {
     const kernel = t.kernel;
     const p = t.process;
     const old = t.space!;
@@ -516,7 +531,6 @@ export class Exec {
     t.altStack = { sp: 0, size: 0, flags: 2 };
     if (cred.secure || cred.euid !== t.cred.euid || cred.egid !== t.cred.egid) t.parentDeathSignal = 0;
     const { secure, ...plain } = cred;
-    const readable = permittedAt(t, program.place, MAY_READ);
     space.dumpable = secure || !readable ? kernel.settings.suidDumpable : 1;
     t.cred = t.cred.with(plain);
     t.keepCaps = false;
@@ -529,7 +543,6 @@ export class Exec {
     space.exe = program.file.hold();
     t.setName(comm);
     p.execed = true;
-    t.files.execClose();
 
     t.resetRegisters();
     t.pc = start.entry;

@@ -47,3 +47,21 @@ test('openat2 stays where it is told to', { skip: !(await online()) && 'Docker H
   }
   await p.end();
 });
+
+test('two names change places, and those who are below them move along', { skip: !(await online()) && 'Docker Hub cannot be reached' }, async (t) => {
+  const { linux } = await inside();
+  t.after(() => linux.shutdown());
+  await linux.exec('mkdir -p /e/a/below /e/b; touch /e/a/in-a /e/b/in-b');
+  const p = await Puppet.start(linux, { cwd: '/e/a/below' });
+  const cwd = async (): Promise<string> => {
+    const name = new Uint8Array(100);
+    return new TextDecoder().decode(name.subarray(0, (await p.call(17, [name, name.length])) - 1));
+  };
+  const EXCHANGE = 2;
+  assert.equal(await cwd(), '/e/a/below');
+  assert.equal(await p.call(276, [-100, '/e/a', -100, '/e/b', EXCHANGE]), 0);
+  assert.equal(await cwd(), '/e/b/below');
+  assert.equal((await linux.exec('ls /e/a /e/b')).stdout, '/e/a:\nin-b\n\n/e/b:\nbelow\nin-a\n');
+  assert.equal(await p.call(276, [-100, '/e/a', -100, '/e/none', EXCHANGE]), -2);
+  await p.end();
+});

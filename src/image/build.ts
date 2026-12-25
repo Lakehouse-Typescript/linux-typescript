@@ -22,7 +22,7 @@ export const DISK_SIZE = 16 * 2 ** 30;
 function openFileSystem(host: Host, disk: BlockDevice, readOnly: boolean): [Kernel, SuperBlock] {
   const kernel = createKernel({ host, memoryMB: 96, interpretOnly: true });
   const type = kernel.filesystems.types.get('ext4')!;
-  const sb = type.mount({ task: null as unknown as Task, source: disk.name, readOnly, options: '', settings: null, blockDevice: () => disk });
+  const sb = type.mount({ task: null as unknown as Task, typeName: 'ext4', source: disk.name, readOnly, options: '', settings: null, blockDevice: () => disk });
   kernel.filesystems.adopt(sb);
   return [kernel, sb];
 }

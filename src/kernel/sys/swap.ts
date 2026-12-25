@@ -63,7 +63,7 @@ function prepare(t: Task, file: OpenFile, flags: number): void {
   const { swap } = kernel.phys;
   const regular = isReg(inode.mode);
   const disk = diskOf(kernel, file);
-  if (!disk) return fail(EINVAL);
+  if (!disk || inode.sb.remote) return fail(EINVAL);
   if (inode.swapping) fail(EBUSY);
   // From here on the content is only what is on the disk.
   file.sync(false);

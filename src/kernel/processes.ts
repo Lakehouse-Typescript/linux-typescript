@@ -93,7 +93,7 @@ export class Processes {
   pidOfDirectory: (file: OpenFile) => Pid | null = () => null;
   /** The first process ended. Decides what happens to the machine. */
   onInitExit: ((status: number) => void) | null = null;
-  writeCore: ((t: Task, info: SigInfo) => boolean) | null = null;
+  writeCore: ((t: Task, info: SigInfo) => Blocking<boolean>) | null = null;
 
   constructor(kernel: Kernel) {
     this.kernel = kernel;
@@ -379,6 +379,7 @@ export class Processes {
     const space = t.space!;
     p.pastUsage.minorFaults += last ? space.minorFaults : 0;
     p.pastUsage.majorFaults += last ? space.majorFaults : 0;
+    if (this.kernel.servedByPrograms > 0 && t.files.users === 1) yield* t.files.closeSlowly(t, [...t.files].map(([fd]) => fd), true);
     t.files.drop();
     t.fs.drop();
     t.space = null;
@@ -577,7 +578,7 @@ export class Processes {
   *dumpCore(t: Task, info: SigInfo): Blocking<boolean> {
     if (!this.writeCore || !t.space || t.process.coreDumping) return false;
     t.process.coreDumping = true;
-    return this.writeCore(t, info);
+    return yield* this.writeCore(t, info);
   }
 
   /** No frame is left. The process that uses the most memory has to go, see /proc/PID/oom_score in proc(5). */

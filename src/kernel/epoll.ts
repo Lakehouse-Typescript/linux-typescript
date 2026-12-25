@@ -89,7 +89,8 @@ export class EpollFile extends AnonFile {
     return false;
   }
 
-  control(t: Task, op: number, fd: number, file: OpenFile, event: { events: number; data: bigint } | null): void {
+  /** epoll_ctl(2). Not null when a file has to ask first whether it is ready. */
+  control(t: Task, op: number, fd: number, file: OpenFile, event: { events: number; data: bigint } | null): Blocking<void> | null {
     if (file === this) fail(EINVAL);
     if (!file.pollable) fail(EPERM);
     const have = this.interests.get(fd)?.get(file);
@@ -112,8 +113,7 @@ export class EpollFile extends AnonFile {
         ((file as Watched)[watchers] ??= new Set()).add(i);
         i.queues = file.pollQueues(t);
         for (const q of i.queues) q.add(i, (events & EPOLLEXCLUSIVE) !== 0);
-        this.check(t, i);
-        return;
+        return this.check(t, i);
       }
       case EPOLL_CTL_MOD: {
         const i = have ?? fail(ENOENT);
@@ -121,18 +121,47 @@ export class EpollFile extends AnonFile {
         if (events & EPOLLEXCLUSIVE || i.events & EPOLLEXCLUSIVE) fail(EINVAL);
         i.events = events;
         i.data = data;
-        this.check(t, i);
-        return;
+        return this.check(t, i);
       }
       case EPOLL_CTL_DEL:
         this.forget(have ?? fail(ENOENT));
-        return;
+        return null;
       default:
-        fail(EINVAL);
+        return fail(EINVAL);
     }
   }
-  private check(t: Task, i: Interest): void {
-    if (i.file.poll(t) & (i.events | ALWAYS) & EVENTS && (i.events & EVENTS) !== 0) this.mark(i);
+  private check(t: Task, i: Interest): Blocking<void> | null {
+    const look = (): void => {
+      if (i.file.poll(t) & (i.events | ALWAYS) & EVENTS && (i.events & EVENTS) !== 0) this.mark(i);
+    };
+    const inquiry = this.inquiry(t, i);
+    if (!inquiry) {
+      look();
+      return null;
+    }
+    return (function* () {
+      yield* inquiry;
+      look();
+    })();
+  }
+  private inquiry(t: Task, i: Interest): Blocking<unknown> | null {
+    return i.file.askReady?.(t, (i.events | ALWAYS) & EVENTS, true) ?? null;
+  }
+  /** Some files have to ask others before they know whether they are ready. */
+  private *inquire(t: Task, most: number): Blocking<void> {
+    for (const i of this.ready.slice(0, most)) {
+      const inquiry = i.listed ? this.inquiry(t, i) : null;
+      if (!inquiry) continue;
+      i.file.hold();
+      try {
+        yield* inquiry;
+      } finally {
+        i.file.drop();
+      }
+    }
+  }
+  override askReady(task: TaskContext): Blocking<void> | null {
+    return this.kernel.servedByPrograms > 0 && this.ready.length > 0 ? this.inquire(task as Task, this.ready.length) : null;
   }
   forget(i: Interest): void {
     for (const q of i.queues) q.remove(i);
@@ -190,6 +219,7 @@ export class EpollFile extends AnonFile {
 
   *wait(t: Task, addr: number, max: number, deadline: number): Blocking<number> {
     for (;;) {
+      if (this.kernel.servedByPrograms > 0) yield* this.inquire(t, max);
       const n = this.collect(t, addr, max);
       if (n > 0) return n;
       if (deadline <= this.kernel.now()) return 0;

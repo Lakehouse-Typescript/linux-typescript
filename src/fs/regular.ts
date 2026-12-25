@@ -31,6 +31,7 @@ export function writersOf(inode: Inode): number {
   return (inode.attached.get(writerCount) as number | undefined) ?? 0;
 }
 export function countWriter(inode: Inode, by: number): void {
+  if (by === 0) return;
   const n = writersOf(inode) + by;
   if (n === 0) inode.attached.delete(writerCount);
   else inode.attached.set(writerCount, n);
@@ -123,6 +124,21 @@ export function checkSeek(position: number, limit: number): number {
   return position;
 }
 
+/** What of a write fits below the largest size, of any file and of files of this process. */
+export function withinLimits(task: TaskContext, inode: Inode, buf: IoBuf, at: number): IoBuf {
+  let room = inode.sb.maxFileSize - at;
+  const limit = task.limit(RLIMIT_FSIZE);
+  if (limit < Infinity && at + buf.left > limit) {
+    if (at >= limit) {
+      task.raise(SIGXFSZ);
+      fail(EFBIG);
+    }
+    room = Math.min(room, limit - at);
+  }
+  if (room <= 0) fail(EFBIG);
+  return buf.left > room ? new Limited(buf, room) : buf;
+}
+
 export class RegularFile extends OpenFile {
   /** Shown in /proc/PID/maps and fd for files without a path. */
   title = '';
@@ -143,6 +159,9 @@ export class RegularFile extends OpenFile {
   override get direct(): boolean {
     return this.path !== null;
   }
+  override get cached(): boolean {
+    return (this.flags & O_DIRECT) === 0;
+  }
 
   override read(task: TaskContext, buf: IoBuf, at: number): Maybe<number> {
     if (this.flags & O_DIRECT && at < this.inode.size) this.checkDirect(buf, at);
@@ -162,17 +181,7 @@ export class RegularFile extends OpenFile {
     if (this.flags & O_APPEND) at = inode.size;
     if (this.flags & O_DIRECT) this.checkDirect(buf, at);
     if (buf.left === 0) return 0;
-    let room = inode.sb.maxFileSize - at;
-    const limit = task.limit(RLIMIT_FSIZE);
-    if (limit < Infinity && at + buf.left > limit) {
-      if (at >= limit) {
-        task.raise(SIGXFSZ);
-        fail(EFBIG);
-      }
-      room = Math.min(room, limit - at);
-    }
-    if (room <= 0) fail(EFBIG);
-    const target = buf.left > room ? new Limited(buf, room) : buf;
+    const target = withinLimits(task, inode, buf, at);
     (task as Task).kernel.files.beforeWrite(task as Task, inode, ownerOfFile(this));
     const n = writePages(inode, target, at);
     if (n > 0) {
@@ -284,8 +293,11 @@ export class DirectoryFile extends OpenFile {
   protected get end(): number | null {
     return this.inode.sb.directoryEnd;
   }
-  /** Entries from the current position on. Positions 0 and 1 are '.' and '..'. */
-  list(parentIno: number, emit: EntryEmit): void {
+  /**
+   * Entries from the current position on. Positions 0 and 1 are '.' and '..'.
+   * `room` is how many bytes the caller has for them, for those who ask others for the entries.
+   */
+  list(parentIno: number, emit: EntryEmit, room?: number): void {
     this.each(this.inode.ino, parentIno, emit, (give) => this.inode.iterate(this.pos, give));
   }
   /** Give '.' and '..', then let `rest` go on from the current position. */

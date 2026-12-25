@@ -16,6 +16,7 @@ import { NO_QUEUES, POLLIN, POLLOUT, POLLRDNORM, POLLWRNORM } from '../kernel/wa
 import type { Blocking, Maybe, WaitQueue } from '../kernel/wait.ts';
 import type { ByteString } from '../lib/bytes.ts';
 import { StructReader, StructWriter } from '../lib/struct.ts';
+import type { DentryNode } from './dentry.ts';
 import type { PageCache } from './pagecache.ts';
 
 // File types and mode bits, see inode(7).
@@ -67,6 +68,11 @@ export const FS_IMMUTABLE_FL = 0x10;
 export const FS_APPEND_FL = 0x20;
 export const FS_NODUMP_FL = 0x40;
 export const FS_COMPR_FL = 0x4;
+
+export const FS_IOC_GETFLAGS = 0x80086601;
+export const FS_IOC_SETFLAGS = 0x40086602;
+export const FS_IOC_FSGETXATTR = 0x801c581f;
+export const FS_IOC_FSSETXATTR = 0x401c5820;
 export const FS_NOATIME_FL = 0x80;
 export const FS_DAX_FL = 0x2000000;
 export const FS_PROJINHERIT_FL = 0x20000000;
@@ -92,6 +98,9 @@ export interface AttrChange {
   atime?: bigint;
   mtime?: bigint;
   ctime?: bigint;
+  /** The times are those of the moment and not chosen by somebody. */
+  atimeNow?: boolean;
+  mtimeNow?: boolean;
 }
 
 export const XATTR_CREATE = 1;
@@ -142,7 +151,7 @@ export interface FileHandle {
 /** A file, directory, device, ... independent of its names. */
 export abstract class Inode {
   readonly sb: SuperBlock;
-  readonly ino: number;
+  ino: number;
   /** Open files that refer to it. */
   opens = 0;
   /** State that common code attaches: file locks, watches, a bound socket, a FIFO's pipe. */
@@ -173,6 +182,10 @@ export abstract class Inode {
   /** st_dev */
   get dev(): number {
     return this.sb.dev;
+  }
+  /** st_blksize */
+  get blockSize(): number {
+    return this.sb.blockSize;
   }
   /**
    * A name for this file that lasts, or null. With `onlyToCompare` it need not
@@ -211,8 +224,12 @@ export abstract class Inode {
   lookup(name: ByteString): Inode | null {
     return fail(ENOTDIR);
   }
-  /** Make a new entry. `mode` includes the file type: regular, FIFO, socket or device. The name does not exist yet. */
-  create(name: ByteString, mode: number, owner: Owner, rdev: number): Inode {
+  /**
+   * Make a new entry. `mode` includes the file type: regular, FIFO, socket or
+   * device. The name does not exist yet. `opening` are the flags when the file
+   * is about to be opened as well.
+   */
+  create(name: ByteString, mode: number, owner: Owner, rdev: number, opening?: number): Inode {
     return fail(EPERM);
   }
   mkdir(name: ByteString, mode: number, owner: Owner): Inode {
@@ -234,13 +251,14 @@ export abstract class Inode {
   /**
    * Move `source`, called `name` here, to `newName` in `newDir`. `replaced` is
    * what is called that now (already checked to be a legal replacement, except
-   * that a directory must be empty). With `exchange` both trade places.
+   * that a directory must be empty). With `exchange` both trade places, with
+   * `onlyNew` the caller insists that there was nothing.
    */
-  rename(name: ByteString, source: Inode, newDir: Inode, newName: ByteString, replaced: Inode | null, exchange: boolean): void {
+  rename(name: ByteString, source: Inode, newDir: Inode, newName: ByteString, replaced: Inode | null, exchange: boolean, onlyNew?: boolean): void {
     fail(EPERM);
   }
   /** A regular file without a name (O_TMPFILE). nlink is 0 until it is linked. */
-  tmpfile(mode: number, owner: Owner): Inode {
+  tmpfile(mode: number, owner: Owner, opening?: number): Inode {
     return fail(EOPNOTSUPP);
   }
   /**
@@ -257,8 +275,16 @@ export abstract class Inode {
 
   // ---- attributes
 
-  /** Somebody is about to look at the attributes. For filesystems whose files change by themselves. */
-  examine(): void {}
+  /**
+   * Somebody is about to look at the attributes. For filesystems whose files
+   * change by themselves. `mask` says which of them, `sync` how fresh they have
+   * to be, both as in statx(2).
+   */
+  examine(mask?: number, sync?: number): void {}
+  /** FS_IOC_GETFLAGS and its relatives, where somebody else keeps the attributes. `room` is the length of the answer. */
+  attributeCall?(request: number, room: number, input?: Uint8Array): Uint8Array;
+  /** Before the owner changes: what else changes with it, such as set-user-ID bits. */
+  beforeOwner?(change: AttrChange): void;
   /** Store changed attributes. The default keeps them in memory. */
   setAttributes(change: AttrChange): void {
     if (change.mode !== undefined) this.mode = (this.mode & S_IFMT) | (change.mode & 0o7777);
@@ -272,7 +298,8 @@ export abstract class Inode {
   /** Fields of this object changed (times, size, nlink, ...) and need to reach the storage at some point. */
   markDirty(): void {}
 
-  getXattr(name: ByteString): Uint8Array {
+  /** `room` is how much the caller takes. Files that others keep only tell the length when it is 0. */
+  getXattr(name: ByteString, room?: number): Uint8Array {
     return fail(ENODATA);
   }
   /** flags: XATTR_CREATE fails with EEXIST, XATTR_REPLACE with ENODATA. */
@@ -282,9 +309,11 @@ export abstract class Inode {
   removeXattr(name: ByteString): void {
     fail(EOPNOTSUPP);
   }
-  listXattr(): ByteString[] {
+  listXattr(room?: number): ByteString[] {
     return [];
   }
+  /** Length of the list, for files that others keep. */
+  xattrListLength?(): number;
   /** For quotas by project, see file_getattr(2). */
   get project(): number {
     return 0;
@@ -300,7 +329,7 @@ export abstract class Inode {
   // ---- content of a regular file that uses the page cache
 
   /** Fill a page with the stored content. Holes and the part after the end are zeros. */
-  readPage(index: number, dst: Uint8Array): void {
+  readPage(index: number, dst: Uint8Array, order?: number): void {
     dst.fill(0);
   }
   /** Store a page. Only the part below `size` matters. Space was reserved before by prepareWrite. */
@@ -314,13 +343,13 @@ export abstract class Inode {
   extents?(from: number, to: number, most?: number): StoredExtent[];
   /** The same for its extended attributes. */
   attributeExtents?(): StoredExtent[];
-  /** Change the length. Cached pages beyond the new end are gone already. Sets `size`. */
-  resize(size: number): void {
+  /** Change the length. Cached pages beyond the new end are gone already. Sets `size`. `via` is the file it was done with. */
+  resize(size: number, via?: OpenFile): void {
     this.size = size;
     this.markDirty();
   }
   /** fallocate(2). `mode` holds FALLOC_FL_* bits. Cached pages in the range were written out and dropped where needed. */
-  allocate(mode: number, offset: number, length: number): void {
+  allocate(mode: number, offset: number, length: number, via?: OpenFile): void {
     fail(EOPNOTSUPP);
   }
   /** Next position >= offset that is data (hole = false) or a hole (hole = true). Only called below `size`. -1 when there is no more data. */
@@ -348,8 +377,14 @@ export abstract class Inode {
   openContent(path: Path, flags: number): OpenFile | null {
     return null;
   }
+  /** A program got to a page that has a mark, see PageCache. */
+  passMark(index: number): void {}
   /** Overrides the permission bits: return true or false to decide, null for the usual check. */
   permission(task: TaskContext, mask: number): boolean | null {
+    return null;
+  }
+  /** The same for access(2) and chdir(2). */
+  mayAccess(task: TaskContext, mask: number): boolean | null {
     return null;
   }
   /** Links such as /proc/PID/cwd that lead straight to an object. */
@@ -428,12 +463,29 @@ export abstract class SuperBlock {
   mounts = 0;
   /** Set by the registry when it takes the filesystem in. */
   keeper: Keeper | null = null;
+  /** Somebody else keeps the files: they look after times, owners of new files and access lists, and names may change. */
+  remote = false;
+  /** Only owners may change attributes. */
+  checksOwners = true;
+  /** Access lists count for permissions. */
+  usesAcls = true;
 
   constructor(type: FileSystemType) {
     this.type = type;
   }
 
-  abstract statfs(): StatFs;
+  /** What /proc/mounts calls the type. */
+  get typeName(): string {
+    return this.type.name;
+  }
+  /** `inode` is the file that somebody asks about. Without it only the type counts. */
+  abstract statfs(inode?: Inode): StatFs;
+  /** Finds names in remote filesystems. `creating` when it is about to be made. */
+  findName?(dir: DentryNode, name: ByteString, creating: boolean): DentryNode | null;
+  /** A name was found or made, or got its place. */
+  named?(dentry: DentryNode): void;
+  /** Give up on a filesystem that does not answer, see MNT_FORCE in umount2(2). */
+  abort?(): void;
 
   /** Nobody uses this inode any more. Free its storage if nlink is 0, else write back what is dirty. */
   release(inode: Inode): void {}
@@ -473,6 +525,8 @@ export abstract class SuperBlock {
 
 export interface MountRequest {
   task: TaskContext;
+  /** The type as it was given, with what follows a dot. */
+  typeName: string;
   /** First argument of mount(2). */
   source: ByteString;
   readOnly: boolean;
@@ -510,6 +564,8 @@ export interface FileSystemType {
   readonly userMountable: boolean;
   /** Its mounts can be ID-mapped, see mount_setattr(2). */
   readonly idMappable?: boolean;
+  /** The name may go on after a dot. */
+  readonly subtypes?: boolean;
   /** `complain` tells the caller what is wrong with a setting. */
   configure?(complain: (text: string) => void): MountSettings;
   mount(request: MountRequest): SuperBlock;
@@ -548,6 +604,20 @@ export interface Mappable {
   mayWrite?: boolean;
   /** The offset that the mapping has in them, if not the one that was asked for. */
   offset?: number;
+}
+
+/** A lock that another program keeps. */
+export interface ForeignLock {
+  /** A process (its descriptors) or an open file. */
+  owner: object;
+  /** F_RDLCK, F_WRLCK or F_UNLCK. */
+  type: number;
+  start: number;
+  /** First byte that is not locked any more, or Infinity. */
+  end: number;
+  pid: number;
+  /** It is for flock(2). */
+  whole: boolean;
 }
 
 /**
@@ -593,6 +663,14 @@ export abstract class OpenFile {
   /** Whether a message can carry it to another process. */
   get travels(): boolean {
     return true;
+  }
+  /** One read or write moves one message, whatever its length. */
+  get wholeMessages(): boolean {
+    return false;
+  }
+  /** Whether what it reads are the pages of the inode, and not a copy. */
+  get cached(): boolean {
+    return false;
   }
   /** Whether it can be opened with O_DIRECT. */
   get direct(): boolean {
@@ -642,15 +720,20 @@ export abstract class OpenFile {
   pollQueues(task?: TaskContext): readonly WaitQueue[] {
     return NO_QUEUES;
   }
-  /** Works with splice(2). Files that move whole messages do not. */
+  /** Whether splice(2) can read from it. */
   get spliceable(): boolean {
+    return true;
+  }
+  /** Whether splice(2) can write to it. */
+  get takesSplices(): boolean {
     return true;
   }
   /** Regular files are always ready and cannot be added to epoll. */
   get pollable(): boolean {
     return true;
   }
-  seek(task: TaskContext, offset: number, whence: number): number {
+  /** `exact` is the offset for those who use all 64 bits of it. */
+  seek(task: TaskContext, offset: number, whence: number, exact?: bigint): number {
     return fail(ESPIPE);
   }
   ioctl(task: TaskContext, request: number, arg: number): Maybe<number> {
@@ -665,6 +748,24 @@ export abstract class OpenFile {
   }
   /** One descriptor was closed (not necessarily the last). */
   flush(task: TaskContext): void {}
+  /** What every close(2) waits for, however many descriptors are left. Its result is that of the call. `ending` when the process ends. */
+  flushing(task: TaskContext, ending?: boolean): Blocking<number> | null {
+    return null;
+  }
+  /** Files that have to ask before `poll` knows the answer. `waits` when the caller will sleep until something happens. */
+  askReady?(task: TaskContext, events: number, waits: boolean): Blocking<unknown> | null;
+  /** Pages of the file will be needed soon. For files that others keep. */
+  expect?(task: TaskContext, first: number, last: number): void;
+  /** copy_file_range(2) without the bytes coming by. Null when they have to. */
+  copyTo?(task: TaskContext, at: number, to: OpenFile, toAt: number, length: number): Blocking<number | null>;
+  /** posix_fadvise(2) */
+  advise?(advice: number): void;
+  /** Something happened since `askReady` asked. */
+  news?: boolean;
+  /** Set, take away or look for a lock that somebody else keeps. Null when this kernel keeps it. A look finds the lock in the way. */
+  lockElsewhere(task: TaskContext, how: 'get' | 'set' | 'wait', want: ForeignLock): Blocking<ForeignLock | null> | null {
+    return null;
+  }
   /** What close(2) waits for when it closes the last descriptor. */
   lingering(task: TaskContext): Blocking<void> | null {
     return null;

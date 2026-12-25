@@ -25,6 +25,8 @@ export class PageCache {
   swappable = false;
   /** Control groups that pay for pages in memory, and how many. */
   readonly payers = new Map<number, number>();
+  /** Pages that tell the filesystem when a program gets to them through a mapping. */
+  marks: Map<number, number> | null = null;
   private hand: Iterator<[index: number, frame: number]> | null = null;
   /** Pages in swap by index, as entries of a page table. */
   private away: Map<number, number> | null = null;
@@ -88,13 +90,13 @@ export class PageCache {
   }
 
   /** The frame of a page, read from the filesystem if needed. */
-  load(index: number): number {
+  load(index: number, order = 0): number {
     const have = this.frames.get(index);
     if (have !== undefined) return have;
     if (this.isSwapped(index)) return this.comeBack(index);
     const frame = this.phys.alloc(false);
     try {
-      this.inode.readPage(index, this.phys.page(frame));
+      this.inode.readPage(index, this.phys.page(frame), order);
     } catch (e) {
       this.phys.put(frame);
       throw e;

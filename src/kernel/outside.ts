@@ -29,7 +29,7 @@ import { exitedStatus } from './processes.ts';
 import { SI_USER, SIGCONT, SIGKILL } from './signals.ts';
 import type { FsContext, Process, Task } from './task.ts';
 import { POLLERR, POLLHUP, settle, WaitQueue } from './wait.ts';
-import type { Blocking } from './wait.ts';
+import type { Blocking, Maybe } from './wait.ts';
 
 /** Bytes that move in one go. */
 const PIECE = 65536;
@@ -249,7 +249,7 @@ export class Outside {
       if (what === '') fail(ENOENT);
       if (spec.cwd !== '/') {
         what = spec.cwd;
-        makeDirectories(t, spec.cwd);
+        yield* makeDirectories(t, spec.cwd);
         what = spec.argv[0]!;
       }
       const env = new Map(spec.env.map((e) => [e.split('=', 1)[0]!, e]));
@@ -259,9 +259,9 @@ export class Outside {
       if (!env.has('HOME')) env.set('HOME', `HOME=${home}`);
       if (spec.terminal && !env.has('TERM')) env.set('TERM', 'TERM=xterm');
       what = spec.cwd;
-      t.fs.setCwd(walk(t, spec.cwd));
+      yield* patiently(t, () => t.fs.setCwd(walk(t, spec.cwd)));
       what = spec.argv[0]!;
-      const path = findProgram(t, what, env.get('PATH')!.slice(5));
+      const path = yield* patiently(t, () => findProgram(t, what, env.get('PATH')!.slice(5)));
       if (spec.terminal) this.giveTerminal(t, spec.terminal, program);
       else this.givePipes(t, program);
       yield* new Exec().run(t, { path, argv: spec.argv, envp: [...env.values()] });
@@ -455,36 +455,42 @@ function findProgram(t: Task, name: ByteString, path: ByteString): ByteString {
   return fail(denied ? EACCES : ENOENT);
 }
 
+/** A single step with files. When a program serves them, that can take a while. */
+export function patiently<T>(t: Task, work: () => Maybe<T>): Blocking<T> {
+  return t.kernel.patiently(t, work);
+}
+
 /** A directory and all that lead to it. No error if it is there already. */
-export function makeDirectories(t: Task, path: ByteString, mode = 0o755): void {
+export function* makeDirectories(t: Task, path: ByteString, mode = 0o755): Blocking<void> {
   let at = path.startsWith('/') ? '/' : '';
   for (const part of path.split('/')) {
     if (part === '') continue;
     at += part;
+    const dir = at;
     try {
-      t.kernel.files.mkdir(t, at, mode, {});
+      yield* patiently(t, () => t.kernel.files.mkdir(t, dir, mode, {}));
     } catch (e) {
       if (!(e instanceof Errno)) throw e;
-      if (e.errno !== EEXIST && !isDir(walkMode(t, at))) throw e;
+      if (e.errno !== EEXIST && !(yield* leadsToDir(t, dir))) throw e;
     }
     at += '/';
   }
-  if (!isDir(walkMode(t, path))) fail(ENOTDIR);
+  if (!(yield* leadsToDir(t, path))) fail(ENOTDIR);
 }
-function walkMode(t: Task, path: ByteString): number {
-  return walk(t, path).dentry.inode.mode;
+function leadsToDir(t: Task, path: ByteString): Blocking<boolean> {
+  return patiently(t, () => isDir(walk(t, path).dentry.inode.mode));
 }
 
 /** The content of a file. */
 export function* readWhole(t: Task, path: ByteString, offset = 0, length = Infinity): Blocking<Uint8Array> {
-  const file = yield* settle(t.kernel.files.open(t, path, O_RDONLY, 0));
+  const file = yield* patiently(t, () => t.kernel.files.open(t, path, O_RDONLY, 0));
   try {
     const parts: Uint8Array[] = [];
     for (let at = offset; length > 0; ) {
       // Files in /proc have no size, so this goes on until nothing comes.
       const known = file.inode.size - at;
       const buf = new KernelBuf(new Uint8Array(Math.min(length, known > 0 ? Math.min(known + 1, 2 ** 24) : PIECE)));
-      const n = yield* settle(file.read(t, buf, at, false));
+      const n = yield* patiently(t, () => file.read(t, buf, at, false));
       if (n <= 0) break;
       parts.push(buf.bytes.subarray(0, n));
       at += n;
@@ -498,12 +504,13 @@ export function* readWhole(t: Task, path: ByteString, offset = 0, length = Infin
 
 /** Replace the content of a file, or add to it. */
 export function* writeWhole(t: Task, path: ByteString, data: Uint8Array, mode = 0o644, append = false): Blocking<void> {
-  const file = yield* settle(t.kernel.files.open(t, path, O_WRONLY | O_CREAT | (append ? 0 : O_TRUNC), mode));
+  const file = yield* patiently(t, () => t.kernel.files.open(t, path, O_WRONLY | O_CREAT | (append ? 0 : O_TRUNC), mode));
   try {
     const buf = new KernelBuf(data);
     let at = append ? file.inode.size : 0;
     while (buf.left > 0) {
-      const n = yield* settle(file.write(t, buf, at, false));
+      const from = at;
+      const n = yield* patiently(t, () => file.write(t, buf, from, false));
       if (n < 0) fail(-n);
       at += n;
     }

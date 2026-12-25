@@ -78,7 +78,7 @@ export function storeFileCaps(value: Uint8Array, mount: MountNode, ns: UserNames
 export function readFileCaps(inode: Inode, mount: MountNode, cred: Cred): FileCaps | null {
   let raw: Uint8Array;
   try {
-    raw = inode.getXattr(FILE_CAPS);
+    raw = inode.getXattr(FILE_CAPS, V3_SIZE);
   } catch (e) {
     if (e instanceof Errno && (e.errno === ENODATA || e.errno === EOPNOTSUPP || e.errno === ENOTDIR)) return null;
     throw e;

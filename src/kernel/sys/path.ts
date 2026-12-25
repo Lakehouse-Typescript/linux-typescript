@@ -7,9 +7,9 @@ import type { TimeChange } from '../../fs/ops.ts';
 import {
   devMajor, devMinor, FS_APPEND_FL, FS_COMPR_FL, FS_IMMUTABLE_FL, FS_NODUMP_FL, isDir, isLink, isReg, O_CLOEXEC, O_CREAT, O_LARGEFILE, O_PATH, O_TMPFILE, O_TRUNC, S_IFBLK, S_IFMT,
 } from '../../fs/vfs.ts';
-import type { Inode, OpenFile, Owner, SuperBlock } from '../../fs/vfs.ts';
+import type { Inode, OpenFile, Owner } from '../../fs/vfs.ts';
 import {
-  demand, MAY_EXEC, PATH_MAX, pathString, permitted, RESOLVE_BENEATH, RESOLVE_CACHED, RESOLVE_IN_ROOT, walk,
+  demandAccess, MAY_EXEC, PATH_MAX, pathString, permitted, RESOLVE_BENEATH, RESOLVE_CACHED, RESOLVE_IN_ROOT, walk,
 } from '../../fs/walk.ts';
 import type { Place, WalkOptions } from '../../fs/walk.ts';
 import { toBytes } from '../../lib/bytes.ts';
@@ -70,7 +70,7 @@ export function statBytes(t: Task, inode: Inode, owner: Owner): Uint8Array {
   const { userns } = t.cred;
   const w = new StructWriter(128);
   w.u64(inode.dev).u64(inode.ino).u32(inode.mode).u32(inode.nlink).u32(userns.showUid(owner.uid)).u32(userns.showGid(owner.gid));
-  w.u64(inode.rdev).u64(0).u64(inode.size).u32(inode.sb.blockSize).u32(0).u64(inode.blocks);
+  w.u64(inode.rdev).u64(0).u64(inode.size).u32(inode.blockSize).u32(0).u64(inode.blocks);
   for (const time of [inode.atime, inode.mtime, inode.ctime]) {
     const seconds = floorDiv(time);
     w.u64(seconds).u64(time - seconds * NS);
@@ -93,12 +93,12 @@ function statx(t: Task, dirfd: number, addr: number, flags: number, mask: number
   if (mask & 0x80000000 || (flags & 0x6000) === 0x6000) fail(EINVAL);
   checkFlags(flags, AT_SYMLINK_NOFOLLOW | AT_NO_AUTOMOUNT | AT_EMPTY_PATH | 0x6000);
   const { inode, place } = inodeAt(t, dirfd, addr, flags);
-  inode.examine();
+  inode.examine(mask, flags & 0x6000);
   const { userns } = t.cred;
   const owner = place ? place.mount.ownerOf(inode) : inode;
   const { sb } = inode;
   // Filesystems that store files only tell the times of changes to who asks for them.
-  const born = sb.birthTimes && (mask & STATX_BTIME) !== 0;
+  const born = (sb.birthTimes || (sb.remote && inode.btime !== 0n)) && (mask & STATX_BTIME) !== 0;
   const changed = !sb.birthTimes || (mask & STATX_CHANGED) !== 0;
   let have = (changed ? STATX_BASIC : STATX_BASIC & ~STATX_CHANGED) | (born ? STATX_BTIME : 0);
   const mount = place?.mount as MountNode | undefined;
@@ -120,7 +120,7 @@ function statx(t: Task, dirfd: number, addr: number, flags: number, mask: number
     known |= STATX_ATTR_WRITE_ATOMIC;
   }
   const w = new StructWriter(256);
-  w.u32(have).u32(inode.sb.blockSize).u64(attributes).u32(inode.nlink).u32(userns.showUid(owner.uid)).u32(userns.showGid(owner.gid));
+  w.u32(have).u32(inode.blockSize).u64(attributes).u32(inode.nlink).u32(userns.showUid(owner.uid)).u32(userns.showGid(owner.gid));
   w.u16(inode.mode).u16(0).u64(inode.ino).u64(inode.size).u64(inode.blocks).u64(known);
   for (const time of [inode.atime, born ? inode.btime : 0n, changed ? inode.ctime : 0n, changed ? inode.mtime : 0n]) {
     const seconds = floorDiv(time);
@@ -133,8 +133,8 @@ function statx(t: Task, dirfd: number, addr: number, flags: number, mask: number
   return 0;
 }
 
-function statfs(t: Task, sb: SuperBlock, mount: MountNode | null, out: number): number {
-  const s = sb.statfs();
+function statfs(t: Task, inode: Inode, mount: MountNode | null, out: number): number {
+  const s = inode.sb.statfs(inode);
   let flags = 0x20;
   if (mount) {
     if (mount.readOnly) flags |= 1;
@@ -163,9 +163,8 @@ function access(t: Task, dirfd: number, addr: number, mode: number, flags: numbe
   try {
     const { inode, place } = inodeAt(t, dirfd, addr, flags);
     if (mode !== 1) demandDevice(t, inode.mode, inode.rdev, (mode & 4 ? READ : 0) | (mode & 2 ? WRITE : 0));
-    if (mode === 0) return 0;
-    if (place) demand(t, place, mode);
-    else if (!permitted(t, inode, mode)) fail(EACCES);
+    if (place) demandAccess(t, place, mode);
+    else if (mode !== 0 && !permitted(t, inode, mode)) fail(EACCES);
     return 0;
   } finally {
     t.cred = own;
@@ -219,7 +218,7 @@ function utimensat(t: Task, dirfd: number, addr: number, times: number, flags: n
 
 function chdir(t: Task, place: Place): number {
   if (!isDir(place.dentry.inode.mode)) fail(ENOTDIR);
-  demand(t, place, MAY_EXEC);
+  demandAccess(t, place, MAY_EXEC);
   t.fs.setCwd(place);
   return 0;
 }
@@ -261,14 +260,16 @@ function setXattr(t: Task, place: Place, name: number, value: number, size: numb
   return 0;
 }
 function getXattr(t: Task, place: Place, name: number, value: number, size: number): number {
-  const data = t.kernel.files.getXattr(t, place, xattrName(t, name));
+  const data = t.kernel.files.getXattr(t, place, xattrName(t, name), size);
   if (size === 0) return data.length;
   if (size < data.length) fail(ERANGE);
   t.mem.write(value, data);
   return data.length;
 }
 function listXattr(t: Task, place: Place, addr: number, size: number): number {
-  const data = toBytes(t.kernel.files.listXattr(t, place).map((n) => n + '\0').join(''));
+  const { inode } = place.dentry;
+  if (size === 0 && inode.xattrListLength) return inode.xattrListLength();
+  const data = toBytes(t.kernel.files.listXattr(t, place, size).map((n) => n + '\0').join(''));
   if (size === 0) return data.length;
   if (size < data.length) fail(ERANGE);
   t.mem.write(addr, data);
@@ -362,12 +363,12 @@ export const pathCalls: Table = {
   },
   statx: (t, dirfd, path, flags, mask, out) => statx(t, dirfd | 0, path, flags, mask, out),
   statfs: (t, path, out) => {
-    const { mount } = walk(t, pathArg(t, path));
-    return statfs(t, mount.sb, mount, out);
+    const { mount, dentry } = walk(t, pathArg(t, path));
+    return statfs(t, dentry.inode, mount, out);
   },
   fstatfs: (t, fd, out) => {
     const f = t.files.get(fd | 0, true);
-    return statfs(t, f.inode.sb, (f.path?.mount as MountNode | undefined) ?? null, out);
+    return statfs(t, f.inode, (f.path?.mount as MountNode | undefined) ?? null, out);
   },
   faccessat: (t, dirfd, path, mode) => access(t, dirfd | 0, path, mode, 0),
   faccessat2: (t, dirfd, path, mode, flags) => access(t, dirfd | 0, path, mode, flags),
@@ -466,7 +467,7 @@ export const pathCalls: Table = {
   chroot: (t, path) => {
     const place = walk(t, pathArg(t, path));
     if (!isDir(place.dentry.inode.mode)) fail(ENOTDIR);
-    demand(t, place, MAY_EXEC);
+    demandAccess(t, place, MAY_EXEC);
     if (!t.capable(CAP_SYS_CHROOT, t.cred.userns)) fail(EPERM);
     t.fs.setRoot(place);
     return 0;

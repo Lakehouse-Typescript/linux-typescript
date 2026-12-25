@@ -203,7 +203,8 @@ export class Machine implements Backend {
             start,
           );
           this.connect(t);
-          for (const s of options.shares) this.share(t, s);
+          // Nothing has to wait yet.
+          for (const s of options.shares) this.share(t, s).next();
           resolve(null);
         } catch (e) {
           resolve(e);
@@ -227,16 +228,16 @@ export class Machine implements Backend {
     this.gateway.configureGuest();
   }
   /** Show a directory or a file of the host. */
-  private share(t: Task, { guest, readOnly, folder, owner }: Share): void {
+  private *share(t: Task, { guest, readOnly, folder, owner }: Share): Blocking<void> {
     const { filesystems, files } = this.kernel;
     const path = encodeText(guest);
     const stat = folder.lstat([]);
     if (!stat || isLink(stat.mode)) throw new LinuxError('ENOENT', `what should appear as ${guest} does not exist`);
     const type = hostFsType(this.kernel, folder, owner);
-    const sb = type.mount({ task: t, source: 'host', readOnly, options: '', settings: null, blockDevice: () => fail(ENXIO) });
+    const sb = type.mount({ task: t, typeName: type.name, source: 'host', readOnly, options: '', settings: null, blockDevice: () => fail(ENXIO) });
     filesystems.adopt(sb);
     try {
-      makeDirectories(t, isDir(stat.mode) ? path : path.replace(/[^/]*$/, ''));
+      yield* makeDirectories(t, isDir(stat.mode) ? path : path.replace(/[^/]*$/, ''));
       if (!isDir(stat.mode)) (files.open(t, path, O_WRONLY | O_CREAT, 0o644) as OpenFile).drop();
       const at = walk(t, path);
       if (isDir(at.dentry.inode.mode) !== isDir(stat.mode)) throw new LinuxError('ENOTDIR', `cannot put a ${isDir(stat.mode) ? 'directory' : 'file'} at ${guest}`);
@@ -271,7 +272,7 @@ export class Machine implements Backend {
       }
     };
     try {
-      makeDirectories(t, '/etc');
+      yield* makeDirectories(t, '/etc');
     } catch (e) {
       if (e instanceof Errno) return;
       throw e;

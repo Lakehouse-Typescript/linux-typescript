@@ -1,3 +1,4 @@
+import type { Talk } from '../kernel/talk.ts';
 import type { AddressSpace } from './address-space.ts';
 
 /** Faults on pages that are nowhere yet. */
@@ -52,4 +53,11 @@ export interface LateStore {
   readonly space: AddressSpace;
   readonly addr: number;
   readonly bytes: Uint8Array;
+}
+
+/** Set while the kernel does something that can wait for a program in the middle, and start again. */
+export interface Patience {
+  /** Collects what is stored into pages that are not there yet. Null when that has to wait as well. */
+  readonly late: LateStore[] | null;
+  readonly talk: Talk;
 }

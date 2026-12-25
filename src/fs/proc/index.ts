@@ -42,7 +42,7 @@ export class ProcFs extends VirtualFs {
       fillRoot(this, root);
       root.add('sys', sysctlTree(this));
       const ipc = root.dir('sysvipc');
-      for (const [name, read] of Object.entries(sysvFiles)) ipc.add(name, new TextInode(this, 0o444, { read }));
+      for (const [name, read] of Object.entries(sysvFiles)) ipc.add(name, new TextInode(this, 0o444, { read, spliceable: false }));
       root.add('mounts', new LinkInode(this, () => 'self/mounts'));
       root.add('net', new LinkInode(this, () => 'self/net'));
     }
@@ -163,7 +163,7 @@ class NetDir extends VirtualDir {
     if (!inode) {
       const { net } = ns;
       inode = isFile
-        ? new TextInode(this.sb, 0o444, { read: () => procNetFiles(net)[path]?.() ?? fail(ENOENT) })
+        ? new TextInode(this.sb, 0o444, { read: () => procNetFiles(net)[path]?.() ?? fail(ENOENT), spliceable: false })
         : new NetDir(this.sb as ProcFs, this.who, `${path}/`);
       made.set(path, inode);
     }

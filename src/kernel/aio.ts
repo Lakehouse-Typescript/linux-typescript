@@ -19,7 +19,7 @@ import type { Table } from './sys/common.ts';
 import { transfer } from './sys/rw.ts';
 import type { Task } from './task.ts';
 import { POLLERR, POLLHUP, settle, WaitQueue } from './wait.ts';
-import type { Blocking, Waiter } from './wait.ts';
+import type { Blocking, Maybe, Waiter } from './wait.ts';
 
 const [PREAD, PWRITE, FSYNC, FDSYNC, POLL, NOOP, PREADV, PWRITEV] = [0, 1, 2, 3, 5, 6, 7, 8];
 const FLAG_RESFD = 1;
@@ -51,6 +51,12 @@ class PollRequest implements Waiter {
     this.queues = file.pollQueues(t);
     for (const q of this.queues) q.add(this);
   }
+  /** Some files have to ask others whether they are ready. */
+  *ask(t: Task): Blocking<void> {
+    const asked = this.file.askReady?.(t, this.events, true);
+    if (asked) yield* asked;
+    if (this.context.polls.has(this)) this.check();
+  }
   /** Finish when the file is ready. */
   check(): boolean {
     const now = this.file.poll(this.task) & this.events;
@@ -66,8 +72,11 @@ class PollRequest implements Waiter {
     this.context.kernel.defer(() => this.file.drop());
   }
   notify(): boolean {
-    this.context.kernel.defer(() => {
-      if (this.context.polls.has(this)) this.check();
+    const { kernel, polls } = this.context;
+    kernel.defer(() => {
+      if (!polls.has(this)) return;
+      if (this.file.askReady) kernel.outside.work('aio', (t) => this.ask(t));
+      else this.check();
     });
     return false;
   }
@@ -192,13 +201,13 @@ function* submitOne(t: Task, c: AioContext, at: number): Blocking<void> {
         if (write ? !file.writable : !file.readable) fail(EBADF);
         if (offset < 0) fail(EINVAL);
         const user = op === PREADV || op === PWRITEV ? new UserBuf(t.mem, readVecs(t.mem, buf, length)) : UserBuf.of(t.mem, buf, length);
-        result = yield* outcome(() => transfer(t, file, user, file.seekable ? offset : null, rwFlags, write));
+        result = yield* outcome(t, () => transfer(t, file, user, file.seekable ? offset : null, rwFlags, write));
         break;
       }
       case FSYNC:
       case FDSYNC:
         if (buf !== 0 || length !== 0 || offset !== 0 || rwFlags !== 0) fail(EINVAL);
-        result = yield* outcome(() => {
+        result = yield* outcome(t, () => {
           file.sync(op === FDSYNC);
           return 0;
         });
@@ -207,7 +216,7 @@ function* submitOne(t: Task, c: AioContext, at: number): Blocking<void> {
         if (buf > 0xffff || length !== 0 || offset !== 0 || rwFlags !== 0) fail(EINVAL);
         const p = new PollRequest(t, c, request, file, buf);
         c.polls.add(p);
-        p.check();
+        yield* p.ask(t);
         return;
       }
       case NOOP:
@@ -224,9 +233,9 @@ function* submitOne(t: Task, c: AioContext, at: number): Blocking<void> {
 }
 
 /** What a read or write came to, errors included. */
-function* outcome(fn: () => ReturnType<typeof transfer>): Blocking<number> {
+function* outcome(t: Task, fn: () => Maybe<number>): Blocking<number> {
   try {
-    const n = yield* settle(fn());
+    const n = yield* settle(t.kernel.servedByPrograms > 0 ? t.kernel.patiently(t, fn) : fn());
     return n <= -512 ? -EINTR : n;
   } catch (e) {
     if (e instanceof Errno) return -e.errno;

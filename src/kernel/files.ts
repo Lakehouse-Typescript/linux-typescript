@@ -1,6 +1,6 @@
 import type { OpenFile } from '../fs/vfs.ts';
 import { O_PATH } from '../fs/vfs.ts';
-import type { FileTable } from './context.ts';
+import type { FileTable, TaskContext } from './context.ts';
 import { EBADF, EBUSY, EINVAL, EMFILE, fail } from './errno.ts';
 import type { Blocking } from './wait.ts';
 
@@ -119,6 +119,26 @@ export class FdTable implements FileTable {
       else this.close(fd);
     }
   }
+  /**
+   * Close descriptors one after the other and let their files say what they have
+   * to say to others before the next one. The last use of a file ends when all
+   * are closed, the newest first.
+   */
+  *closeSlowly(t: TaskContext, fds: Iterable<number>, ending = false): Blocking<void> {
+    const held: OpenFile[] = [];
+    try {
+      for (const fd of fds) {
+        const f = this.slots[fd];
+        if (f === undefined) continue;
+        held.push(f.hold());
+        const last = f.flushing(t, ending);
+        this.close(fd);
+        if (last) yield* last;
+      }
+    } finally {
+      for (const f of held.reverse()) f.drop();
+    }
+  }
   /** An own copy, for fork and unshare. Descriptors from `except` on can be left out. */
   copy(except = Infinity, exceptEnd = Infinity): FdTable {
     const t = new FdTable();
@@ -132,6 +152,10 @@ export class FdTable implements FileTable {
   }
   execClose(): void {
     for (const fd of [...this.closeOnExec]) this.close(fd);
+  }
+  /** What `execClose` is going to close. */
+  get closing(): number[] {
+    return [...this.closeOnExec].sort((a, b) => a - b);
   }
   hold(): this {
     this.users++;

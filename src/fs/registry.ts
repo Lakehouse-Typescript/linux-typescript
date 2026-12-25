@@ -16,6 +16,8 @@ import { HiddenFs, HiddenInode } from './anon.ts';
 import type { Disk } from './devices.ts';
 import { DentryNode } from './dentry.ts';
 import { ext4FileSystem } from './ext4/index.ts';
+import { fuseControl } from './fuse/control.ts';
+import { fuseFileSystem } from './fuse/filesystem.ts';
 import { IN_ACCESS, IN_CLOSE_NOWRITE, IN_CLOSE_WRITE, IN_MODIFY, IN_UNMOUNT } from './inotify.ts';
 import { FileLocks } from './locks.ts';
 import { MountNode, MS_NODEV, PathRef } from './mount.ts';
@@ -96,6 +98,9 @@ export class FileSystems implements Keeper {
     this.register(new TmpFsType(kernel));
     this.register(new TmpFsType(kernel, 'ramfs'));
     this.register(new OverlayType(kernel));
+    this.register(fuseFileSystem('fuse'));
+    this.register(fuseFileSystem('fuseblk'));
+    this.register(fuseControl(kernel));
     for (const name of ['ext4', 'ext3', 'ext2'] as const) this.register(ext4FileSystem(kernel, name));
     kernel.phys.reclaim = () => this.reclaim();
     this.planWriteback();
@@ -143,7 +148,13 @@ export class FileSystems implements Keeper {
 
   /** Make or find the instance that mount(2) asks for. `from` is the device when there is no path to it yet. */
   open(t: Task, typeName: string, source: ByteString | null, options: ByteString, readOnly: boolean, settings: MountSettings | null = null, from: Disk | null = null): SuperBlock {
-    const type = this.types.get(typeName.split('.')[0]!) ?? fail(ENODEV);
+    const [name, ...subtype] = typeName.split('.');
+    const type = this.types.get(name!) ?? fail(ENODEV);
+    // Programs that serve files may add a name of their own.
+    if (subtype.length > 0) {
+      if (!type.subtypes) fail(ENODEV);
+      if (subtype.join('') === '') fail(EINVAL);
+    }
     const { userns } = t.cred;
     if (userns !== this.kernel.initUserns && !type.userMountable) fail(EPERM);
     // Without storage it is only a name for the list of mounts.
@@ -160,6 +171,7 @@ export class FileSystems implements Keeper {
     }
     const request: MountRequest = {
       task: t,
+      typeName,
       source,
       readOnly,
       options,

@@ -278,8 +278,10 @@ export class Request implements Waiter {
   start(): void {
     this.started = true;
     let result: Maybe<number>;
+    const { kernel } = this.ring;
+    const run = (): Maybe<number> => this.op!.run(this);
     try {
-      result = this.op!.run(this);
+      result = kernel.servedByPrograms > 0 ? kernel.patiently(this.task, run) : run();
     } catch (e) {
       result = this.failure(e);
     }

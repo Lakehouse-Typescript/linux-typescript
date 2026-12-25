@@ -146,7 +146,7 @@ export function fillRoot(fs: ProcFs, root: VirtualDir): void {
   const { filesystems, devices } = kernel;
   const file = (name: string, read: (t: Task) => string | Uint8Array, mode = 0o444, more: Partial<TextSpec> = {}, at = root): void =>
     void at.add(name, new TextInode(fs, mode, { read, ...more }));
-  const empty = (name: string, mode = 0o444): void => file(name, () => '', mode);
+  const empty = (name: string, mode = 0o444): void => file(name, () => '', mode, { spliceable: name !== 'kallsyms' });
 
   file('buddyinfo', () => {
     // One zone, in blocks as large as possible.
@@ -168,7 +168,7 @@ export function fillRoot(fs: ProcFs, root: VirtualDir): void {
   empty('ioports', 0o400);
   empty('kallsyms');
   root.add('kmsg', new KmsgInode(fs, 0o100400));
-  root.add('config.gz', new TextInode(fs, 0o444, { read: configFile, positions: Infinity })).size = configFile().length;
+  root.add('config.gz', new TextInode(fs, 0o444, { read: configFile, positions: Infinity, spliceable: false })).size = configFile().length;
   for (const [name, inode] of frameFiles(fs)) root.add(name, inode);
   file('keys', (t) => kernel.keys.list(t));
   file('key-users', (t) => kernel.keys.listUsers(t));
@@ -186,7 +186,7 @@ export function fillRoot(fs: ProcFs, root: VirtualDir): void {
       `${String(devMajor(d.dev)).padStart(4)} ${String(devMinor(d.dev)).padStart(8)} ${String(d.size / 1024).padStart(10)} ${d.name}\n`).join(''));
   file('softirqs', () => '                    CPU0       \n');
   file('stat', () => stat(kernel));
-  file('swaps', (t) => swaps(kernel, t));
+  file('swaps', (t) => swaps(kernel, t), 0o444, { spliceable: false });
   root.add('sysrq-trigger', new TextInode(fs, 0o200, { write: (_t, v) => sysrq(kernel, v) }));
   file('uptime', (t) => `${two(kernel.now() + t.ns.time.boottime)} ${two(kernel.idleTime)}\n`);
   file('version', () => `Linux version ${RELEASE} (linux-typescript) ${VERSION}\n`);
@@ -200,7 +200,7 @@ export function fillRoot(fs: ProcFs, root: VirtualDir): void {
 
   const pressure = root.dir('pressure');
   for (const kind of ['cpu', 'io', 'memory']) {
-    file(kind, () => PRESSURE, 0o666, { write: (t) => (t.capable(CAP_SYS_ADMIN) ? undefined : fail(EPERM)) }, pressure);
+    file(kind, () => PRESSURE, 0o666, { write: (t) => (t.capable(CAP_SYS_ADMIN) ? undefined : fail(EPERM)), spliceable: false }, pressure);
   }
   const tty = root.dir('tty');
   file('drivers', () =>

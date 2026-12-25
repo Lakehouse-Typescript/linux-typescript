@@ -290,7 +290,8 @@ function msync(t: Task, addr: number, length: number, flags: number): number {
     if (v.shared && v.pages && flags & 4) {
       const from = Math.max(v.start, start);
       v.pages.writeOut(v.objectPage(from), v.objectPage(Math.min(v.end, end)));
-      v.pages.inode.sync(true);
+      if (v.pages.inode.sb.remote) (v.file as OpenFile).sync(true);
+      else v.pages.inode.sync(true);
     }
     at = v.end;
   }
@@ -374,10 +375,17 @@ function populate(space: AddressSpace, start: number, end: number, write: boolea
 function adviseOne(t: Task, space: AddressSpace, v: Vma, from: number, to: number, advice: number): void {
   const change = (fn: (v: Vma) => void): void => space.update(from, to, fn);
   switch (advice) {
+    case MADV.NORMAL:
+    case MADV.RANDOM:
+    case MADV.SEQUENTIAL:
+      return change((m) => (m.order = advice));
     case MADV.WILLNEED:
       if (v.pages && !v.pages.permanent) {
-        const last = Math.ceil(v.pages.inode.size / PAGE_SIZE);
-        for (let p = v.objectPage(from); p < Math.min(last, v.objectPage(to)); p++) v.pages.load(p);
+        const first = v.objectPage(from);
+        const last = Math.min(Math.ceil(v.pages.inode.size / PAGE_SIZE), v.objectPage(to));
+        const file = v.file as OpenFile | null;
+        if (file?.expect) file.expect(t, first, last);
+        else for (let p = first; p < last; p++) v.pages.load(p);
       } else space.expectSwapped(from, to);
       return;
     case MADV.DONTNEED:

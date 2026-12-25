@@ -15,7 +15,8 @@ import { readFloatRegisters, readRegisters } from './ptrace.ts';
 import { encodeSigInfo } from './signals.ts';
 import type { SigInfo } from './signals.ts';
 import type { Task } from './task.ts';
-import { isBlocking } from './wait.ts';
+import { settle } from './wait.ts';
+import type { Blocking } from './wait.ts';
 
 const ET_CORE = 4;
 const EM_RISCV = 243;
@@ -102,7 +103,7 @@ function wanted(v: Vma, filter: number): number {
 }
 
 /** Write the core file of the thread that crashed. Returns whether there is one now. */
-export function writeCore(t: Task, info: SigInfo): boolean {
+export function* writeCore(t: Task, info: SigInfo): Blocking<boolean> {
   const { kernel } = t;
   const space = t.space!;
   const limit = t.limit(RLIMIT_CORE);
@@ -114,19 +115,16 @@ export function writeCore(t: Task, info: SigInfo): boolean {
   const path = name(t, info.signo);
   if (path === '') return false;
   try {
-    const file = kernel.files.open(t, path, O_CREAT | O_WRONLY | O_NOFOLLOW | O_NONBLOCK | O_LARGEFILE, 0o600);
-    if (isBlocking(file)) return false;
+    const file = yield* kernel.patiently(t, () => kernel.files.open(t, path, O_CREAT | O_WRONLY | O_NOFOLLOW | O_NONBLOCK | O_LARGEFILE, 0o600));
     try {
       const { inode } = file;
       if (!isReg(inode.mode) || inode.nlink !== 1 || ownerOfFile(file).uid !== t.cred.fsuid || (inode.mode & 0o777) !== 0o600) return false;
-      if (inode.size > 0) kernel.files.setSize(t, inode, 0, ownerOfFile(file));
+      const resize = (size: number): Blocking<void> => kernel.patiently(t, () => kernel.files.setSize(t, inode, size, ownerOfFile(file)));
+      if (inode.size > 0) yield* resize(0);
       let at = 0;
-      const put = (data: Uint8Array): void => {
+      const put = function* (data: Uint8Array): Blocking<void> {
         const room = Math.min(data.length, limit - at);
-        if (room > 0) {
-          const n = file.write(t, new KernelBuf(data.subarray(0, room)), at, true);
-          if (isBlocking(n)) throw new Errno(5);
-        }
+        if (room > 0) yield* settle(file.write(t, new KernelBuf(data.subarray(0, room)), at, true));
         at += data.length;
       };
       const filter = parseInt(t.process.notes.get('coredump_filter') ?? '33', 16);
@@ -153,19 +151,19 @@ export function writeCore(t: Task, info: SigInfo): boolean {
         header(PT_LOAD, ((v.prot & 1) << 2) | (v.prot & 2) | ((v.prot & 4) >> 2), next, v.start, size, v.end - v.start, PAGE_SIZE);
         next += size;
       }
-      put(w.bytes);
-      for (const n of notes) put(n);
+      yield* put(w.bytes);
+      for (const n of notes) yield* put(n);
       at = start;
       const page = new Uint8Array(PAGE_SIZE);
       for (const { v, size } of list) {
         for (let va = v.start; va < v.start + size && at < limit; va += PAGE_SIZE) {
           // Pages that were never touched stay a hole.
-          if (space.filled(va) && space.peek(va, page) === PAGE_SIZE) put(page);
+          if (space.filled(va) && space.peek(va, page) === PAGE_SIZE) yield* put(page);
           else at += PAGE_SIZE;
         }
       }
       const end = Math.min(next, limit);
-      if (inode.size < end) kernel.files.setSize(t, inode, end, ownerOfFile(file));
+      if (inode.size < end) yield* resize(end);
       kernel.log(6, `core file ${path} written for ${t.comm}[${t.pid}]`);
       return true;
     } finally {

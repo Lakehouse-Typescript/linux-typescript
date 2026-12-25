@@ -42,6 +42,7 @@ import type { Task } from '../kernel/task.ts';
 import { after, isBlocking, settle } from '../kernel/wait.ts';
 import type { Blocking, Maybe } from '../kernel/wait.ts';
 import type { ByteString } from '../lib/bytes.ts';
+import { StructWriter } from '../lib/struct.ts';
 import { FILE_CAPS, showFileCaps, storeFileCaps } from './filecaps.ts';
 import { isUnmapped } from './owner.ts';
 import { ACL_ACCESS, ACL_DEFAULT, aclMode, chmodAcl, convertAcl, forgetAcl, formatAcl, inheritAcl, isMinimal, parseAcl, validateAcl } from './acl.ts';
@@ -58,6 +59,8 @@ import { countWriter, DirectoryFile, PathFile, RegularFile, writersOf } from './
 import {
   FS_APPEND_FL,
   FS_IMMUTABLE_FL,
+  FS_IOC_FSGETXATTR,
+  FS_IOC_SETFLAGS,
   FS_NOATIME_FL,
   isDir,
   isLink,
@@ -95,6 +98,7 @@ import {
   demand,
   demandDirWrite,
   descend,
+  findIn,
   MAY_READ,
   MAY_WRITE,
   mayRemove,
@@ -114,6 +118,9 @@ export const RENAME_WHITEOUT = 4;
 
 /** Times for utimensat(2): a value, now, or leave it alone. */
 export type TimeChange = bigint | 'now' | null;
+
+/** What programs are opened with. The number says that they are going to run. */
+const O_RUN = O_RDONLY | 0x20;
 
 const isPlace = (s: Slot | Place): s is Place => 'dentry' in s;
 
@@ -150,7 +157,17 @@ export class FileOps {
     }
     if (!provided && writersOf(inode) > 0) fail(ETXTBSY);
     const path = new PathRef(place.mount, place.dentry);
-    const file = provided ? new RegularFile(inode, path, O_RDONLY) : new ExecFile(inode, path, O_RDONLY);
+    let file: OpenFile;
+    if (inode.sb.remote) {
+      try {
+        file = yield* t.kernel.patiently(t, () => inode.open(t, path, O_RUN) as OpenFile);
+      } catch (e) {
+        path.release();
+        throw e;
+      }
+    } else {
+      file = provided ? new RegularFile(inode, path, O_RDONLY) : new ExecFile(inode, path, O_RDONLY);
+    }
     this.notifier.event(place.dentry, IN_OPEN | FAN_OPEN_EXEC, place.mount);
     return file;
   }
@@ -232,7 +249,7 @@ export class FileOps {
           fail(EISDIR);
         }
         if (!slot.found) {
-          const d = this.create(t, slot, S_IFREG | (mode & 0o7777), 0);
+          const d = this.create(t, slot, S_IFREG | (mode & 0o7777), 0, flags);
           // The creator may write to it even when the mode forbids it.
           return after(this.openPlace(t, { mount: slot.dir.mount, dentry: d }, flags & ~O_TRUNC, true), (file) => {
             file.created = true;
@@ -301,7 +318,8 @@ export class FileOps {
         return (function* () {
           try {
             yield* asked;
-            return yield* settle(go());
+            // The listener has answered, so the rest starts again from here if it has to.
+            return yield* dentry.inode.sb.remote ? t.kernel.patiently(t, go) : settle(go());
           } finally {
             held.release();
           }
@@ -347,7 +365,7 @@ export class FileOps {
   private openInode(t: Task, path: PathRef, flags: number): Maybe<OpenFile> {
     const { inode } = path.dentry;
     const keep = flags & ~(O_CREAT | O_EXCL | O_TRUNC | O_NOCTTY | O_CLOEXEC);
-    const own = inode.open(t, path, keep);
+    const own = inode.open(t, path, inode.sb.remote ? keep | (flags & O_TRUNC) : keep);
     if (own !== null) return own;
     switch (inode.mode & S_IFMT) {
       case S_IFREG: {
@@ -382,23 +400,26 @@ export class FileOps {
     }
   }
 
-  private openTmpfile(t: Task, dir: Place, flags: number, mode: number): OpenFile {
+  private openTmpfile(t: Task, dir: Place, flags: number, mode: number): Maybe<OpenFile> {
     const { inode } = dir.dentry;
     if (!isDir(inode.mode)) fail(ENOTDIR);
     if (dir.mount.readOnly) fail(EROFS);
     demandNewFile(t, dir);
     const made = this.ownerAndMode(t, dir, S_IFREG | (mode & 0o7777));
     const denied = t.cred.domain?.demandOpen(dir, flags & O_ACCMODE, S_IFREG) ?? 0;
-    const file = inode.tmpfile(made.mode, made.owner);
+    const file = inode.tmpfile(made.mode, made.owner, flags);
     this.setBirth(file);
     if (flags & O_EXCL) file.attached.set(noLink, true);
     const d = new DentryNode(`#${file.ino}`, dir.dentry, file);
     const ref = new PathRef(dir.mount, d);
     d.forget();
-    const opened = new RegularFile(file, ref, flags & ~(O_TMPFILE | O_EXCL | O_TRUNC | 0o2000000));
-    opened.denied = denied;
-    this.notifier.event(d, IN_OPEN, dir.mount);
-    return opened;
+    const kept = flags & ~(O_TMPFILE | O_EXCL | O_TRUNC | 0o2000000);
+    const opened = (file.sb.remote && file.open(t, ref, kept)) || new RegularFile(file, ref, kept);
+    return after(opened, (f) => {
+      f.denied = denied;
+      this.notifier.event(d, IN_OPEN, dir.mount);
+      return f;
+    });
   }
 
   // -------------------------------------------------------------------------
@@ -406,11 +427,13 @@ export class FileOps {
   // -------------------------------------------------------------------------
 
   private setBirth(inode: Inode): void {
+    if (inode.sb.remote) return;
     inode.atime = inode.mtime = inode.ctime = inode.btime = this.kernel.realtime();
     inode.markDirty();
   }
   /** A change in a directory or of a file's content. */
   touchTimes(inode: Inode, content: boolean): void {
+    if (inode.sb.remote) return;
     inode.ctime = this.kernel.realtime();
     if (content) inode.mtime = inode.ctime;
     inode.markDirty();
@@ -422,6 +445,7 @@ export class FileOps {
     const { mount } = place;
     const dir = place.dentry.inode;
     const owner = { uid: mount.storedUid(cred.fsuid), gid: mount.storedGid(cred.fsgid) };
+    if (dir.sb.remote) return { owner, mode, acl: null };
     if (dir.mode & S_ISGID) {
       owner.gid = dir.gid;
       if (isDir(mode)) mode |= S_ISGID;
@@ -453,18 +477,18 @@ export class FileOps {
   }
 
   /** A new regular file, FIFO, socket or device. */
-  create(t: Task, slot: Slot, mode: number, rdev: number): DentryNode {
+  create(t: Task, slot: Slot, mode: number, rdev: number, opening?: number): DentryNode {
     this.mayCreate(t, slot, mode);
     const dir = slot.dir.dentry;
     const made = this.ownerAndMode(t, slot.dir, mode);
-    return this.addFile(dir, slot.name, made.mode, made.owner, rdev, made.acl);
+    return this.addFile(dir, slot.name, made.mode, made.owner, rdev, made.acl, opening);
   }
 
   mknod(t: Task, path: ByteString, mode: number, rdev: number, options: WalkOptions): void {
     const type = mode & S_IFMT || S_IFREG;
     if (type === 0o040000) fail(EPERM);
     if (![S_IFREG, S_IFCHR, S_IFBLK, S_IFIFO, S_IFSOCK].includes(type)) fail(EINVAL);
-    const slot = walkSlot(t, path, options);
+    const slot = walkSlot(t, path, { ...options, creating: true });
     if (slot.found || slot.special) fail(EEXIST);
     if (slot.mustBeDir) fail(ENOENT);
     if (slot.dir.mount.readOnly) fail(EROFS);
@@ -476,7 +500,7 @@ export class FileOps {
   }
 
   mkdir(t: Task, path: ByteString, mode: number, options: WalkOptions): void {
-    const slot = walkSlot(t, path, options);
+    const slot = walkSlot(t, path, { ...options, creating: true });
     this.mayCreate(t, slot, 0o040000);
     const dir = slot.dir.dentry;
     const made = this.ownerAndMode(t, slot.dir, 0o040000 | (mode & 0o1777));
@@ -485,7 +509,7 @@ export class FileOps {
 
   symlink(t: Task, target: ByteString, path: ByteString, options: WalkOptions): void {
     if (target === '') fail(ENOENT);
-    const slot = walkSlot(t, path, options);
+    const slot = walkSlot(t, path, { ...options, creating: true });
     if (slot.mustBeDir && !slot.found) fail(ENOENT);
     this.mayCreate(t, slot, 0o120000);
     const dir = slot.dir.dentry;
@@ -495,7 +519,7 @@ export class FileOps {
 
   link(t: Task, source: Place, path: ByteString, options: WalkOptions): void {
     const { inode } = source.dentry;
-    const slot = walkSlot(t, path, options);
+    const slot = walkSlot(t, path, { ...options, creating: true });
     if (slot.found || slot.special) fail(EEXIST);
     if (slot.mustBeDir) fail(ENOENT);
     if (slot.dir.mount.readOnly) fail(EROFS);
@@ -565,14 +589,13 @@ export class FileOps {
 
   rename(t: Task, from: ByteString, to: ByteString, fromOptions: WalkOptions, toOptions: WalkOptions, flags: number): void {
     if (flags & ~7 || (flags & RENAME_EXCHANGE && flags & (RENAME_NOREPLACE | RENAME_WHITEOUT))) fail(EINVAL);
-    const a = walkSlot(t, from, fromOptions);
-    const b = walkSlot(t, to, toOptions);
+    const a = walkSlot(t, from, { ...fromOptions, later: true });
+    const b = walkSlot(t, to, { ...toOptions, later: true });
     if (a.dir.mount !== b.dir.mount) fail(EXDEV);
-    if (flags & RENAME_WHITEOUT && !a.dir.mount.sb.storesWhiteouts) fail(EINVAL);
     if (a.special || b.special) fail(flags & RENAME_NOREPLACE && b.special ? EEXIST : EBUSY);
     if (a.dir.mount.readOnly) fail(EROFS);
-    const source = a.found ?? fail(ENOENT);
-    const target = b.found;
+    const source = findIn(a) ?? fail(ENOENT);
+    const target = findIn(b, true);
     if (flags & RENAME_NOREPLACE && target) fail(EEXIST);
     if (flags & RENAME_EXCHANGE && !target) fail(ENOENT);
     const sourceIsDir = isDir(source.inode.mode);
@@ -595,8 +618,9 @@ export class FileOps {
     if (flags & RENAME_EXCHANGE && a.dir.dentry !== b.dir.dentry && isDir(target!.inode.mode) && !permittedAt(t, { mount: b.dir.mount, dentry: target! }, MAY_WRITE)) fail(EACCES);
 
     const { mount } = a.dir;
+    if (flags & RENAME_WHITEOUT && !mount.sb.storesWhiteouts) fail(EINVAL);
     const whiteout = flags & RENAME_WHITEOUT ? { uid: mount.storedUid(t.cred.fsuid), gid: mount.storedGid(t.cred.fsgid) } : null;
-    this.move(source, b.dir.dentry, b.name, target, (flags & RENAME_EXCHANGE) !== 0, whiteout);
+    this.move(source, b.dir.dentry, b.name, target, (flags & RENAME_EXCHANGE) !== 0, whiteout, (flags & RENAME_NOREPLACE) !== 0);
   }
 
   // -------------------------------------------------------------------------
@@ -610,11 +634,18 @@ export class FileOps {
     this.applyAcl(inode, acl);
     const d = dir.adopt(name, inode);
     this.touchTimes(dir.inode, true);
-    this.notifier.event(d, IN_CREATE);
+    const tell = (): null => {
+      this.notifier.event(d, IN_CREATE);
+      return null;
+    };
+    // When it is opened next, the call may have to start again.
+    const talk = dir.inode.sb.remote ? this.kernel.patience?.talk : null;
+    if (talk) talk.once(`made ${name}`, tell);
+    else tell();
     return d;
   }
-  addFile(dir: DentryNode, name: ByteString, mode: number, owner: Owner, rdev = 0, acl: ReturnType<typeof inheritAcl> = null): DentryNode {
-    return this.enter(dir, name, dir.inode.create(name, mode, owner, rdev), acl);
+  addFile(dir: DentryNode, name: ByteString, mode: number, owner: Owner, rdev = 0, acl: ReturnType<typeof inheritAcl> = null, opening?: number): DentryNode {
+    return this.enter(dir, name, dir.inode.create(name, mode, owner, rdev, opening), acl);
   }
   addDirectory(dir: DentryNode, name: ByteString, mode: number, owner: Owner, acl: ReturnType<typeof inheritAcl> = null): DentryNode {
     return this.enter(dir, name, dir.inode.mkdir(name, mode, owner), acl);
@@ -646,23 +677,27 @@ export class FileOps {
     victim.forget();
   }
 
+  /** A name is gone, and no call of ours did that. */
+  nameLost(victim: DentryNode): void {
+    this.notifier.event(victim, isDir(victim.inode.mode) ? IN_DELETE | IN_ISDIR : IN_DELETE);
+  }
+
   /**
    * Give a file another name. `target` is what is called that now: it goes away,
    * or trades places with `exchange`. With `whiteout` a whiteout of that owner
    * takes the old name.
    */
-  move(source: DentryNode, to: DentryNode, name: ByteString, target: DentryNode | null, exchange = false, whiteout: Owner | null = null): void {
+  move(source: DentryNode, to: DentryNode, name: ByteString, target: DentryNode | null, exchange = false, whiteout: Owner | null = null, onlyNew = false): void {
     const from = source.parent!;
     const old = source.name;
-    from.inode.rename(old, source.inode, to.inode, name, target?.inode ?? null, exchange);
+    from.inode.rename(old, source.inode, to.inode, name, target?.inode ?? null, exchange, onlyNew);
     if (whiteout) from.inode.create(old, S_IFCHR, whiteout, 0);
     const cookie = this.notifier.newCookie();
     const inPlace = from === to ? IN_SAME_DIR : 0;
     this.notifier.renamed(from, old, to, name, source.inode);
     this.notifier.nameEvent(from, old, source.inode, IN_MOVED_FROM | inPlace, cookie);
     if (exchange) {
-      target!.moveTo(from, old);
-      source.moveTo(to, name);
+      source.trade(target!);
       this.touchTimes(target!.inode, false);
     } else {
       if (target) {
@@ -693,6 +728,10 @@ export class FileOps {
   private frozen(inode: Inode): boolean {
     return (inode.attributes & (FS_IMMUTABLE_FL | FS_APPEND_FL)) !== 0;
   }
+  /** Whether attributes are for the caller to change, or for somebody else to decide about. */
+  private mayManage(t: Task, inode: Inode, owner: Owner): boolean {
+    return !inode.sb.checksOwners || ownsOrMay(t, owner);
+  }
 
   chmod(t: Task, place: Place, mode: number): void {
     const { inode } = place.dentry;
@@ -701,11 +740,11 @@ export class FileOps {
     if (isLink(inode.mode)) fail(EOPNOTSUPP);
     const owner = place.mount.ownerOf(inode);
     if (isUnmapped(owner)) fail(EOVERFLOW);
-    if (!ownsOrMay(t, owner)) fail(EPERM);
+    if (!this.mayManage(t, inode, owner)) fail(EPERM);
     mode &= 0o7777;
-    if (mode & S_ISGID && !t.cred.inGroup(owner.gid) && !t.capableOver(CAP_FSETID, owner)) mode &= ~S_ISGID;
+    if (mode & S_ISGID && inode.sb.checksOwners && !t.cred.inGroup(owner.gid) && !t.capableOver(CAP_FSETID, owner)) mode &= ~S_ISGID;
     inode.setAttributes({ mode, ctime: this.kernel.realtime() });
-    chmodAcl(inode, mode);
+    if (!inode.sb.remote) chmodAcl(inode, mode);
     this.notifier.event(place.dentry, IN_ATTRIB);
   }
 
@@ -724,9 +763,13 @@ export class FileOps {
     if ((change.uid ?? owner.uid) < 0 || (change.gid ?? owner.gid) < 0) fail(EOVERFLOW);
     // A file of nobody can be given to somebody by who runs the filesystem.
     const may = (id: number): boolean => (id < 0 ? t.capable(CAP_CHOWN, inode.sb.userns ?? undefined) : t.capableOver(CAP_CHOWN, owner));
-    if (uid !== -1 && !(cred.fsuid === owner.uid && uid === owner.uid) && !may(owner.uid)) fail(EPERM);
-    if (gid !== -1 && !(cred.fsuid === owner.uid && (gid === owner.gid || cred.inGroup(gid))) && !may(owner.gid)) fail(EPERM);
-    if (!isDir(inode.mode)) {
+    if (inode.sb.checksOwners) {
+      if (uid !== -1 && !(cred.fsuid === owner.uid && uid === owner.uid) && !may(owner.uid)) fail(EPERM);
+      if (gid !== -1 && !(cred.fsuid === owner.uid && (gid === owner.gid || cred.inGroup(gid))) && !may(owner.gid)) fail(EPERM);
+    }
+    if (inode.beforeOwner) {
+      inode.beforeOwner(change);
+    } else if (!isDir(inode.mode)) {
       let mode = inode.mode & 0o7777;
       if (mode & S_ISUID) mode &= ~S_ISUID;
       if (mode & 0o010) mode &= ~S_ISGID;
@@ -747,6 +790,7 @@ export class FileOps {
 
   /** Writing to a program takes its special rights away. */
   beforeWrite(t: Task, inode: Inode, owner: Owner): void {
+    if (inode.sb.remote) return;
     if (!(inode.mode & (S_ISUID | S_ISGID)) || !isReg(inode.mode)) return;
     if (t.capableOver(CAP_FSETID, owner)) return;
     let mode = inode.mode & 0o7777 & ~S_ISUID;
@@ -759,7 +803,7 @@ export class FileOps {
     if (atime === null && mtime === null) return;
     if (place.mount.readOnly) fail(EROFS);
     const owner = place.mount.ownerOf(inode);
-    const mine = ownsOrMay(t, owner);
+    const mine = this.mayManage(t, inode, owner);
     if (atime === 'now' && mtime === 'now') {
       if (inode.attributes & FS_IMMUTABLE_FL) fail(EPERM);
       if (!mine && !permitted(t, inode, MAY_WRITE, owner)) fail(EACCES);
@@ -772,6 +816,7 @@ export class FileOps {
     const change: AttrChange = { ctime: now };
     if (atime !== null) change.atime = atime === 'now' ? now : atime;
     if (mtime !== null) change.mtime = mtime === 'now' ? now : mtime;
+    if (inode.sb.remote) [change.atimeNow, change.mtimeNow] = [atime === 'now', mtime === 'now'];
     inode.setAttributes(change);
     this.notifier.event(place.dentry, IN_ATTRIB);
   }
@@ -780,6 +825,7 @@ export class FileOps {
   touchAtime(t: Task, place: { mount: { flags: number; readOnly?: boolean }; dentry: { inode: Inode } }): void {
     const { inode } = place.dentry;
     const { flags } = place.mount;
+    if (inode.sb.remote) return;
     if (flags & MS_NOATIME || (place.mount as MountNode).readOnly || inode.attributes & FS_NOATIME_FL) return;
     if (flags & MS_NODIRATIME && isDir(inode.mode)) return;
     const now = this.kernel.realtime();
@@ -790,14 +836,15 @@ export class FileOps {
     inode.markDirty();
   }
 
-  /** The new length of a file, after all checks. */
-  setSize(t: Task, inode: Inode, size: number, owner: Owner): void {
+  /** The new length of a file, after all checks. `via` is the open file it is done with. */
+  setSize(t: Task, inode: Inode, size: number, owner: Owner, via?: OpenFile): void {
     if (inode.swapping) fail(ETXTBSY);
     if (size > inode.sb.maxFileSize) fail(EFBIG);
     if (size > inode.size && size > t.limit(RLIMIT_FSIZE)) {
       t.raise(SIGXFSZ);
       fail(EFBIG);
     }
+    if (inode.sb.remote) return inode.resize(size, via);
     this.beforeWrite(t, inode, owner);
     const old = inode.size;
     if (size < old) {
@@ -853,7 +900,7 @@ export class FileOps {
     if (name.startsWith('user.')) {
       const type = inode.mode & S_IFMT;
       if (type !== S_IFREG && type !== 0o040000) fail(write ? EPERM : ENODATA);
-      if (type === 0o040000 && inode.mode & S_ISVTX && write && !ownsOrMay(t, owner)) fail(EPERM);
+      if (type === 0o040000 && inode.mode & S_ISVTX && write && !this.mayManage(t, inode, owner)) fail(EPERM);
       if (!permitted(t, inode, mask, owner)) fail(EACCES);
     } else if (name.startsWith('trusted.')) {
       if (!t.capable(CAP_SYS_ADMIN)) fail(write ? EPERM : ENODATA);
@@ -864,19 +911,22 @@ export class FileOps {
       } else if (!t.capable(CAP_SYS_ADMIN)) fail(EPERM);
     } else if (name === ACL_ACCESS || name === ACL_DEFAULT) {
       if (!write) return;
-      if (!ownsOrMay(t, owner)) fail(EPERM);
+      if (!this.mayManage(t, inode, owner)) fail(EPERM);
       if (isLink(inode.mode)) fail(EOPNOTSUPP);
-    } else {
+    } else if (!inode.sb.remote) {
       fail(EOPNOTSUPP);
     }
   }
 
-  getXattr(t: Task, place: Place, name: ByteString): Uint8Array {
+  /** `room` is how much the caller takes, 0 when only the length counts. */
+  getXattr(t: Task, place: Place, name: ByteString, room: number): Uint8Array {
     this.xattrAccess(t, place, name, MAY_READ);
-    const value = place.dentry.inode.getXattr(name);
+    const { inode } = place.dentry;
+    const isAcl = name === ACL_ACCESS || name === ACL_DEFAULT;
+    const value = inode.getXattr(name, isAcl ? PAGE_SIZE : room);
     const { userns } = t.cred;
-    if (name === FILE_CAPS) return showFileCaps(value, place.mount, userns);
-    if (name !== ACL_ACCESS && name !== ACL_DEFAULT) return value;
+    if (name === FILE_CAPS && !inode.sb.remote) return showFileCaps(value, place.mount, userns);
+    if (!isAcl) return value;
     const { ids } = place.mount;
     return convertAcl(value, (id) => userns.uidFromHost(ids ? ids.seenUid(id) : id), (id) => userns.gidFromHost(ids ? ids.seenGid(id) : id));
   }
@@ -895,7 +945,7 @@ export class FileOps {
       if (acl.length === 0) return this.removeXattr(t, place, name);
       validateAcl(acl);
       forgetAcl(inode);
-      if (name === ACL_ACCESS) {
+      if (name === ACL_ACCESS && !inode.sb.remote) {
         inode.setAttributes({ mode: (inode.mode & 0o7000) | aclMode(acl) });
         if (isMinimal(acl)) {
           try {
@@ -922,19 +972,25 @@ export class FileOps {
     this.notifier.event(place.dentry, IN_ATTRIB);
   }
 
-  listXattr(t: Task, place: Place): ByteString[] {
+  listXattr(t: Task, place: Place, room: number): ByteString[] {
+    if (place.dentry.inode.sb.remote) return place.dentry.inode.listXattr(room);
     return place.dentry.inode.listXattr().filter((n) => !n.startsWith('trusted.') || t.cred.capable(CAP_SYS_ADMIN, this.kernel.initUserns));
   }
 
   mayChangeFlags(t: Task, place: Place): void {
     const { inode } = place.dentry;
     if (place.mount.readOnly) fail(EROFS);
-    if (!ownsOrMay(t, place.mount.ownerOf(inode))) fail(EPERM);
+    if (!this.mayManage(t, inode, place.mount.ownerOf(inode))) fail(EPERM);
   }
   /** chattr(1) */
   setFlags(t: Task, place: Place, flags: number): void {
     const { inode } = place.dentry;
     this.mayChangeFlags(t, place);
+    if (inode.attributeCall) {
+      inode.attributeCall(FS_IOC_FSGETXATTR, 28);
+      inode.attributeCall(FS_IOC_SETFLAGS, 0, new StructWriter(4).u32(flags).bytes);
+      return;
+    }
     const special = FS_IMMUTABLE_FL | FS_APPEND_FL;
     if ((flags ^ inode.attributes) & special && !t.capable(CAP_LINUX_IMMUTABLE)) fail(EPERM);
     inode.setFlags(flags);
@@ -946,7 +1002,7 @@ export class FileOps {
   // -------------------------------------------------------------------------
 
   createSocket(t: Task, path: ByteString): Inode {
-    const slot = walkSlot(t, path);
+    const slot = walkSlot(t, path, { creating: true });
     if (slot.found || slot.special) fail(EADDRINUSE);
     return this.create(t, slot, S_IFSOCK | 0o777, 0).inode;
   }

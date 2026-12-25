@@ -43,6 +43,8 @@ export class Vma implements PageUser {
   droppable = false;
   /** madvise(MADV_HUGEPAGE / NOHUGEPAGE): 1 or -1. Only shown, there are no huge pages. */
   huge = 0;
+  /** madvise(MADV_RANDOM / SEQUENTIAL): 1 or 2. */
+  order = 0;
   /** Label in /proc/PID/maps: [heap], [stack], [vdso] or [anon:NAME]. */
   label = '';
   policy: MemoryPolicy | null = null;
@@ -119,6 +121,7 @@ export class Vma implements PageUser {
     v.sealed = this.sealed;
     v.droppable = this.droppable;
     v.huge = this.huge;
+    v.order = this.order;
     v.label = this.label;
     v.segment = this.segment;
     v.watcher = this.watcher;
@@ -159,6 +162,7 @@ export class Vma implements PageUser {
       this.sealed === next.sealed &&
       this.droppable === next.droppable &&
       this.huge === next.huge &&
+      this.order === next.order &&
       this.label === next.label &&
       this.watcher === next.watcher &&
       this.watched === next.watched &&

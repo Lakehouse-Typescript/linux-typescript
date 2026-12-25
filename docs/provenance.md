@@ -83,6 +83,8 @@ This table names the document behind each part.
 | Which pages go when memory runs short | the clock algorithm of textbooks: pages that were used since the last round stay for one more |
 | Process accounting | acct(2), acct(5), proc(5), records of a real 6.18 system |
 | io_uring | io_uring(7), io_uring_setup(2), io_uring_enter(2), io_uring_register(2) and the manual pages of the library liburing, numbers and layouts from github.com/tokio-rs/io-uring (MIT), about 900 results of small programs on a real 6.18 system; checked with the tests of liburing |
+| FUSE | fuse(4), `Documentation/filesystems/fuse/fuse.rst`, `fuse-io.rst` and `fuse-passthrough.rst`, numbers and layouts from the library part of github.com/cberner/fuser (MIT), 16 small programs that record what a real 6.18 system asks its server; tried with sshfs, fuse-overlayfs, squashfuse and bindfs |
+| Pipes that refer to pages: vmsplice, splice, tee, sendfile | splice(2), vmsplice(2), tee(2), pipe(7), six small programs on a real 6.18 system, one of them with 4800 random steps |
 | mseal and droppable mappings | `Documentation/userspace-api/mseal.rst`, programs run on a real 6.18 system |
 
 Results that the documents leave open, mostly which error comes first, were also

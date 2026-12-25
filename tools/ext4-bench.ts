@@ -28,7 +28,7 @@ kernel.phys.reclaim = () => {
   return freed > 0;
 };
 const mount = (): SuperBlock =>
-  ext4FileSystem(kernel).mount({ task: new FakeTask(kernel), source: 'bench', readOnly: false, options: '', settings: null, blockDevice: () => disk });
+  ext4FileSystem(kernel).mount({ task: new FakeTask(kernel), typeName: 'ext4', source: 'bench', readOnly: false, options: '', settings: null, blockDevice: () => disk });
 let fs = mount();
 
 const files = 50_000;

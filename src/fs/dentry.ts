@@ -14,6 +14,8 @@ export class DentryNode implements Dentry {
   gone = false;
   /** Number of mounts, in any namespace, that sit on top of it. */
   covered = 0;
+  /** In remote filesystems: how long nobody has to be asked about it. */
+  until = 0;
 
   constructor(name: ByteString, parent: DentryNode | null, inode: Inode) {
     this.name = name;
@@ -22,9 +24,18 @@ export class DentryNode implements Dentry {
     inode.pin();
   }
 
-  /** The entry called `name`, from the cache or the filesystem. */
-  child(name: ByteString): DentryNode | null {
-    if (this.gone) return null;
+  /**
+   * It has no names in it any more, and gets none. A remote directory can be
+   * alive while its own name is not known.
+   */
+  get lost(): boolean {
+    return this.inode.sb.remote ? this.inode.removed : this.gone;
+  }
+
+  /** The entry called `name`, from the cache or the filesystem. `creating` when the caller wants to make it. */
+  child(name: ByteString, creating = false): DentryNode | null {
+    if (this.lost) return null;
+    if (this.inode.sb.findName) return this.inode.sb.findName(this, name, creating);
     const have = this.children?.get(name);
     if (have !== undefined) {
       if (!this.inode.sb.volatile || this.inode.sb.revalidate(this.inode, name, have.inode)) return have;
@@ -36,9 +47,14 @@ export class DentryNode implements Dentry {
 
   /** Remember a name that the filesystem just created or found. */
   adopt(name: ByteString, inode: Inode): DentryNode {
-    if (this.gone) fail(ENOENT);
-    const d = new DentryNode(name, this, inode);
-    (this.children ??= new Map()).set(name, d);
+    if (this.lost) fail(ENOENT);
+    let d = this.children?.get(name);
+    if (d && d.inode !== inode) d.forget();
+    if (!d || d.gone) {
+      d = new DentryNode(name, this, inode);
+      (this.children ??= new Map()).set(name, d);
+    }
+    inode.sb.named?.(d);
     return d;
   }
 
@@ -53,10 +69,22 @@ export class DentryNode implements Dentry {
 
   /** Follow a rename. */
   moveTo(parent: DentryNode, name: ByteString): void {
+    if (this.gone) return;
     if (this.parent?.children?.get(this.name) === this) this.parent.children.delete(this.name);
     this.parent = parent;
     this.name = name;
+    const other = parent.children?.get(name);
     (parent.children ??= new Map()).set(name, this);
+    // Somebody may have found it in the meantime.
+    if (other && other !== this && other.parent === parent && other.name === name) other.forget();
+  }
+
+  /** Two names change places. */
+  trade(other: DentryNode): void {
+    const [a, b] = [this, other].map(({ parent, name }) => ({ parent: parent!, name }));
+    for (const d of [this, other]) if (d.parent!.children?.get(d.name) === d) d.parent!.children.delete(d.name);
+    this.moveTo(b!.parent, b!.name);
+    other.moveTo(a!.parent, a!.name);
   }
 
   pin(): this {
@@ -64,7 +92,9 @@ export class DentryNode implements Dentry {
     return this;
   }
   unpin(): void {
-    if (--this.pins === 0 && this.gone) this.inode.unpin();
+    if (--this.pins > 0 || !this.gone) return;
+    if (this.children) for (const c of [...this.children.values()]) c.forget();
+    this.inode.unpin();
   }
   get used(): boolean {
     return this.pins > 0 || this.covered > 0;

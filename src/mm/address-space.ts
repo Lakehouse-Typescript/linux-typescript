@@ -28,8 +28,9 @@ import { PageSet } from './page-set.ts';
 import type { PhysMem } from './phys.ts';
 import { areaOf, isSwapped, PTE_HIDDEN } from './swap.ts';
 import { PROT_EXEC, PROT_READ, PROT_WRITE, Vma } from './vma.ts';
+import { AnswerNeeded } from '../kernel/talk.ts';
 import { FAULT_IS_WRITE, FAULT_MINOR, FAULT_WRITE_PROTECTED, PageNeeded, WATCH_MINOR, WATCH_MISSING, WATCH_WRITES } from './watch.ts';
-import type { LateStore, PageWatcher, WatchedChange, WatchedFault } from './watch.ts';
+import type { PageWatcher, Patience, WatchedChange, WatchedFault } from './watch.ts';
 
 /** The frame belongs to a page cache, not to this program alone. */
 const PTE_FILE = PTE_SOFT1;
@@ -107,7 +108,7 @@ export interface Machine {
    * it stores into such pages is collected in `late`, or refused with
    * PageNeeded when that is null.
    */
-  readonly patience: { readonly late: LateStore[] | null } | null;
+  readonly patience: Patience | null;
   /** About how many mappings a program may have. */
   readonly settings: { readonly maxMapCount: number };
 }
@@ -205,7 +206,7 @@ export class AddressSpace implements UserMemory {
   /** Details of the last refused fault. */
   faultSignal = 0;
   faultCode = 0;
-  waitsFor: WatchedFault | null = null;
+  waitsFor: WatchedFault | AnswerNeeded | null = null;
 
   constructor(machine: Machine) {
     this.machine = machine;
@@ -749,7 +750,7 @@ export class AddressSpace implements UserMemory {
         if (i >= 0 && (this.phys.u32[i]! & need) === need) continue;
         if (!this.fault(va, access)) {
           if (!strict) break;
-          if (this.faultSignal === FAULT_WATCHED && this.waitsFor!.watcher.servesKernel) throw new PageNeeded(this.waitsFor!);
+          if (this.faultSignal === FAULT_WATCHED) this.demandPage();
           fail(this.faultSignal === FAULT_OOM ? ENOMEM : this.poisoned?.has(va) ? EHWPOISON : EFAULT);
         }
       }
@@ -976,6 +977,10 @@ export class AddressSpace implements UserMemory {
       if (this.majorFaults === major) this.minorFaults++;
       return true;
     } catch (e) {
+      if (e instanceof AnswerNeeded) {
+        this.waitsFor = e;
+        return this.refuse(FAULT_WATCHED, 0);
+      }
       if (!(e instanceof Errno)) throw e;
       return e.errno === ENOMEM ? this.refuse(FAULT_OOM, 0) : this.refuse(SIGBUS, BUS_ADRERR);
     }
@@ -1024,8 +1029,9 @@ export class AddressSpace implements UserMemory {
     const index = vma.objectPage(page);
     if (index < 0 || index * PAGE_SIZE >= cache.inode.size) fail(EFAULT);
     if (cache.isSwapped(index) || (cache.peek(index) === undefined && !cache.permanent)) this.majorFaults++;
+    if (cache.marks?.has(index)) cache.inode.passMark(index);
     if (write && !vma.shared) {
-      const source = cache.load(index);
+      const source = cache.load(index, vma.order);
       phys.get(source); // the allocation below may shrink the cache
       try {
         const copy = phys.alloc(false);
@@ -1036,11 +1042,18 @@ export class AddressSpace implements UserMemory {
       }
       return;
     }
-    if (write) this.announceStore(vma, index);
     const kind = cache.permanent ? PTE_SHMEM : PTE_FILE;
     const direct = write || (vma.shared && cache.permanent && (vma.prot & PROT_WRITE) !== 0 && !this.writeProtected?.has(page));
-    const frame = cache.load(index);
+    const frame = cache.load(index, vma.order);
     phys.get(frame);
+    if (write) {
+      try {
+        this.announceStore(vma, index);
+      } catch (e) {
+        phys.put(frame);
+        throw e;
+      }
+    }
     this.fill(i, page, frame, base | kind | (direct ? PTE_WRITE : 0) | (write ? PTE_DIRTY : 0));
     if (!write && !(vma.watched & (WATCH_WRITES | WATCH_MINOR))) this.mapAround(vma, page, base | kind | (direct ? PTE_WRITE : 0));
   }
@@ -1069,7 +1082,7 @@ export class AddressSpace implements UserMemory {
       const index = vma.objectPage(va);
       if (index >= lastPage) break;
       const frame = cache.peek(index);
-      if (frame === undefined) continue;
+      if (frame === undefined || cache.marks?.has(index)) continue;
       const i = this.makeEntry(va);
       if (phys.u32[i] !== 0) continue;
       phys.get(frame);
@@ -1407,12 +1420,29 @@ export class AddressSpace implements UserMemory {
     }
     return -1;
   }
+  /** The frame behind an address, or -1 when the program cannot read there. */
+  frameAt(va: number): number {
+    const p = this.locate(va, false);
+    return p < 0 ? -1 : Math.floor(p / PAGE_SIZE);
+  }
   /** Only system calls can wait for a page from user space. */
   private waitForPage(write: boolean): number {
     const { patience } = this.machine;
-    if (!patience || !this.waitsFor!.watcher.servesKernel) return -1;
-    if (write && patience.late) return LATER;
-    throw new PageNeeded(this.waitsFor!);
+    if (!patience) return -1;
+    if (write && patience.late && this.canCome) return LATER;
+    this.demandPage();
+    return -1;
+  }
+  /** Whether the kernel may wait for the page at all. */
+  private get canCome(): boolean {
+    const missing = this.waitsFor!;
+    return missing instanceof AnswerNeeded || missing.watcher.servesKernel;
+  }
+  /** Stop here until the page is there, if the kernel may wait for it. */
+  private demandPage(): void {
+    const missing = this.waitsFor!;
+    if (missing instanceof AnswerNeeded) throw missing;
+    if (missing.watcher.servesKernel) throw new PageNeeded(missing);
   }
   private storeLater(addr: number, bytes: Uint8Array): void {
     this.machine.patience!.late!.push({ space: this, addr, bytes });

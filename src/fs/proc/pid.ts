@@ -96,7 +96,7 @@ export class Subject {
 class PidText extends TextInode {
   private readonly who: Subject;
   constructor(who: Subject, mode: number, spec: TextSpec) {
-    super(who.fs, mode, spec);
+    super(who.fs, mode, { spliceable: false, ...spec });
     this.who = who;
     who.own(this);
   }
@@ -480,6 +480,7 @@ function vmFlags(space: AddressSpace, v: Vma): string {
   if (v.growsDown) out.push('gd');
   if (v.locked) out.push('lo');
   if (v.lockOnFault) out.push('lf');
+  if (v.order > 0) out.push(v.order === 1 ? 'rr' : 'sr');
   if (v.dontFork) out.push('dc');
   if (v.watched & WATCH_MISSING) out.push('um');
   if (v.watched & WATCH_WRITES) out.push('uw');
@@ -527,6 +528,9 @@ class MemoryFile extends OpenFile {
   constructor(inode: Inode, path: Path, flags: number, space: AddressSpace | null) {
     super(inode, path, flags);
     this.space = space?.hold() ?? null;
+  }
+  override get spliceable(): boolean {
+    return false;
   }
   override get seekable(): boolean {
     return true;
@@ -811,6 +815,7 @@ const mountTable = (mode: number, make: (root: Place) => string): Maker =>
   text(mode, (who) => ({
     read: () => (who.task.space ? make(who.task.fs.root) : fail(EINVAL)),
     watch: { queue: who.task.ns.mount.queue, version: () => who.find()?.ns.mount.version ?? 0 },
+    spliceable: true,
   }));
 
 /** More of a write is not looked at. */

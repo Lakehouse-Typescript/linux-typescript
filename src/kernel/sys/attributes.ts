@@ -1,8 +1,10 @@
 /** The attributes of chattr(1) and their wider form: file_getattr(2), file_setattr(2) and the FS_IOC_FS*XATTR ioctls. */
-import { FS_APPEND_FL, FS_DAX_FL, FS_IMMUTABLE_FL, FS_NOATIME_FL, FS_NODUMP_FL, FS_PROJINHERIT_FL, FS_SYNC_FL, isDir, isReg } from '../../fs/vfs.ts';
+import {
+  FS_APPEND_FL, FS_DAX_FL, FS_IMMUTABLE_FL, FS_IOC_FSGETXATTR, FS_IOC_FSSETXATTR, FS_NOATIME_FL, FS_NODUMP_FL, FS_PROJINHERIT_FL, FS_SYNC_FL, isDir, isReg,
+} from '../../fs/vfs.ts';
 import type { Inode } from '../../fs/vfs.ts';
 import type { Place } from '../../fs/walk.ts';
-import { StructWriter } from '../../lib/struct.ts';
+import { StructReader, StructWriter } from '../../lib/struct.ts';
 import { E2BIG, EFAULT, EINVAL, EOPNOTSUPP, fail } from '../errno.ts';
 import type { Task } from '../task.ts';
 import { AT_EMPTY_PATH, AT_FDCWD, AT_SYMLINK_NOFOLLOW, checkFlags, inodeAt, readGrowing } from './common.ts';
@@ -29,9 +31,18 @@ const COMMON: [chattr: number, wide: number][] = [
 ];
 const COMMON_WIDE = COMMON.reduce((n, [, wide]) => n | wide, 0);
 
+/** struct fsxattr */
+const WIDE = 28;
+export const wideBytes = (a: FileAttributes): Uint8Array =>
+  new StructWriter(WIDE).u32(a.flags).u32(a.extentSize).u32(a.extents).u32(a.project).u32(a.copyExtentSize).bytes;
+
 export const hasAttributes = (inode: Inode): boolean => (isReg(inode.mode) || isDir(inode.mode)) && !inode.sb.volatile;
 
 export function readAttributes(inode: Inode): FileAttributes {
+  if (inode.attributeCall) {
+    const r = new StructReader(inode.attributeCall(FS_IOC_FSGETXATTR, WIDE));
+    return { flags: r.u32(), extentSize: r.u32(), extents: r.u32(), project: r.u32(), copyExtentSize: r.u32() };
+  }
   const flags = COMMON.reduce((n, [chattr, wide]) => (inode.attributes & chattr ? n | wide : n), 0);
   return { flags, extentSize: 0, extents: 0, project: inode.project, copyExtentSize: 0 };
 }
@@ -39,6 +50,11 @@ export function readAttributes(inode: Inode): FileAttributes {
 export function changeAttributes(t: Task, place: Place, want: FileAttributes): void {
   const { inode } = place.dentry;
   t.kernel.files.mayChangeFlags(t, place);
+  if (inode.attributeCall) {
+    readAttributes(inode);
+    inode.attributeCall(FS_IOC_FSSETXATTR, 0, wideBytes(want));
+    return;
+  }
   let flags = (want.flags & ~TOLD) >>> 0;
   if (want.project !== inode.project && t.cred.userns !== t.kernel.initUserns) fail(EINVAL);
   if (flags & EXTENT_SIZE && !isReg(inode.mode)) fail(EINVAL);

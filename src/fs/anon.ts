@@ -60,6 +60,9 @@ export abstract class AnonFile extends OpenFile {
   override get spliceable(): boolean {
     return false;
   }
+  override get takesSplices(): boolean {
+    return false;
+  }
   /** There is no position, but asking for one is no error. */
   override seek(_task: TaskContext, _offset: number, _whence: number): number {
     return 0;

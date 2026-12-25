@@ -503,6 +503,11 @@ class Watch implements Waiter {
     this.wakes = 0;
     return (wakes === 1 && key !== 0 ? key : this.r.file!.poll(this.r.task)) & this.wanted;
   }
+  /** Some files have to ask others whether they are ready. */
+  *ask(): Blocking<void> {
+    const asked = this.r.file!.askReady?.(this.r.task, this.wanted, true);
+    if (asked) yield* asked;
+  }
   stop(): void {
     for (const q of this.queues) q.remove(this);
   }
@@ -512,6 +517,7 @@ function* runPoll(r: Request): Blocking<number> {
   const plan = r.plan as PollPlan;
   const watch = new Watch(r, plan);
   try {
+    yield* watch.ask();
     watch.look();
     if (plan.many && r.ring.setup & SETUP_DEFER_TASKRUN) yield* r.pass();
     for (;;) {
@@ -519,6 +525,7 @@ function* runPoll(r: Request): Blocking<number> {
       plan.updated = false;
       if (watch.woken) {
         const { many: goesOn } = plan;
+        yield* watch.ask();
         const now = watch.events();
         if (now !== 0 && (!goesOn || !r.more(now, 0))) return now;
         continue;

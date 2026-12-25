@@ -17,11 +17,11 @@ import type { Devices } from '../fs/devices.ts';
 import type { FileOps } from '../fs/ops.ts';
 import type { FileSystems } from '../fs/registry.ts';
 import { getU64 } from '../lib/struct.ts';
-import { FAULT_LATER, FAULT_OOM, FAULT_WATCHED, SIGBUS as FAULT_BUS } from '../mm/address-space.ts';
+import { BUS_ADRERR, FAULT_LATER, FAULT_OOM, FAULT_WATCHED, SIGBUS as FAULT_BUS } from '../mm/address-space.ts';
 import type { AddressSpace, Machine } from '../mm/address-space.ts';
 import { PhysMem } from '../mm/phys.ts';
 import { PageNeeded } from '../mm/watch.ts';
-import type { LateStore, WatchedChange } from '../mm/watch.ts';
+import type { LateStore, Patience, WatchedChange } from '../mm/watch.ts';
 import { Accounting } from './acct.ts';
 import type { Bpf } from './bpf/programs.ts';
 import type { CgroupTree } from './cgroup.ts';
@@ -52,6 +52,8 @@ import {
   TRAP_TRACE,
 } from './signals.ts';
 import type { SyscallHandler } from './syscall.ts';
+import { AnswerNeeded, Talk } from './talk.ts';
+import type { Question } from './talk.ts';
 import type { Task } from './task.ts';
 import { reportChanges } from './userfaultfd.ts';
 import type { Userfault } from './userfaultfd.ts';
@@ -122,9 +124,15 @@ export class Kernel implements KernelServices, Machine, CpuHost {
   activeSpace: AddressSpace | null = null;
   readonly zeroFrame: number;
   committed = 0;
-  /** Everybody who answers page faults from user space. System calls take a slower path while there is one. */
+  /** Everybody who answers page faults from user space. */
   readonly watchers = new Set<Userfault>();
-  patience: { readonly late: LateStore[] | null } | null = null;
+  /** How many open devices and mounts there are for filesystems that programs serve. */
+  servedByPrograms = 0;
+  patience: Patience | null = null;
+  /** Kernel work may have to wait for a program in the middle, and takes a slower path for that. */
+  private get mayHaveToWait(): boolean {
+    return this.servedByPrograms > 0 || this.watchers.size > 0;
+  }
 
   /** By number. */
   readonly syscalls: (SyscallHandler<Task> | undefined)[] = [];
@@ -258,7 +266,9 @@ export class Kernel implements KernelServices, Machine, CpuHost {
 
   pageFault(va: number, access: Access): boolean {
     const space = this.activeSpace;
-    if (!space?.fault(va, access)) return false;
+    if (!space) return false;
+    const there = this.servedByPrograms > 0 ? this.withPatience({ late: null, talk: new Talk(this.scheduler.current!) }, () => space.fault(va, access)) : space.fault(va, access);
+    if (!there) return false;
     // Page after page could take a whole time slice, far above the limits of the group.
     if (!this.scheduler.current?.burdened) return true;
     space.faultSignal = FAULT_LATER;
@@ -397,7 +407,7 @@ export class Kernel implements KernelServices, Machine, CpuHost {
         if (!done || t.state === 'dead') return chargeSystem();
       }
       if (t.attention) {
-        const r = this.watchers.size > 0 ? this.patiently(t, () => this.signals.work(t)) : this.signals.work(t);
+        const r = this.mayHaveToWait ? this.patiently(t, () => this.signals.work(t), []) : this.signals.work(t);
         if (isBlocking(r)) {
           t.routine = r;
           continue;
@@ -458,7 +468,7 @@ export class Kernel implements KernelServices, Machine, CpuHost {
     const space = t.space!;
     if (space.faultSignal === FAULT_WATCHED) {
       const fault = space.waitsFor!;
-      t.routine = (fault.watcher as Userfault).wait(t, fault, false);
+      t.routine = fault instanceof AnswerNeeded ? this.awaitPage(t, fault.question) : (fault.watcher as Userfault).wait(t, fault, false);
       return;
     }
     if (space.faultSignal === FAULT_LATER) return;
@@ -474,6 +484,14 @@ export class Kernel implements KernelServices, Machine, CpuHost {
       return;
     }
     t.forceSignal({ signo: space.faultSignal === FAULT_BUS ? SIGBUS : SIGSEGV, code: space.faultCode, addr });
+  }
+
+  /** A page of a file has to come from a program. The instruction runs again when it is there. */
+  private *awaitPage(t: Task, question: Question): Blocking<void> {
+    const addr = this.phys.view.getBigUint64(STATE_FAULT_ADDR, true);
+    yield* question.wait(t);
+    if (question.errno !== 0 && !t.dying) t.forceSignal({ signo: SIGBUS, code: BUS_ADRERR, addr });
+    question.release();
   }
 
   // -------------------------------------------------------------------------
@@ -501,14 +519,14 @@ export class Kernel implements KernelServices, Machine, CpuHost {
     const handler = this.syscalls[nr];
     this.tracer?.(t, nr, null);
     if (handler === undefined) return -ENOSYS;
-    if (this.watchers.size > 0) return this.patientCall(t, handler);
+    if (this.mayHaveToWait) return this.patientCall(t, handler);
     try {
       return handler(t, t.x(10), t.x(11), t.x(12), t.x(13), t.x(14), t.x(15));
     } catch (e) {
       return this.errorResult(e);
     }
   }
-  /** A call while somebody watches memory: it may have to wait for pages, and watchers want to know what it changed. */
+  /** A call that may have to wait for others in the middle. Those who watch memory want to know what it changed. */
   private *patientCall(t: Task, handler: SyscallHandler<Task>): Blocking<number> {
     const changes: WatchedChange[] = [];
     let result: number;
@@ -522,60 +540,77 @@ export class Kernel implements KernelServices, Machine, CpuHost {
   }
 
   /**
-   * Do kernel work that uses pages which a watcher has to provide first. What
-   * it reads is needed at the beginning, so the work simply starts again when
-   * the page is there. What it writes comes at the end and is stored after it.
+   * Do kernel work that uses pages which a watcher has to provide first, or
+   * files that a program serves. What it reads is needed at the beginning, so
+   * the work simply starts again when the page or the answer is there. What it
+   * writes comes at the end and is stored after it.
+   *
+   * A routine that cannot begin again itself does single steps this way. What
+   * changes in memory is then left for whoever called it (`changes` null).
    */
-  private *patiently<T>(t: Task, work: () => Maybe<T>, changes: WatchedChange[] = []): Blocking<T> {
+  *patiently<T>(t: Task, work: () => Maybe<T>, changes: WatchedChange[] | null = null): Blocking<T> {
     const space = t.space;
+    const talk = new Talk(t);
     // Another thread may be the one that reads the news, so it must never find ours and wait for itself.
     const step = <R>(late: LateStore[], run: () => R): R => {
       try {
-        return this.withPatience(late, run);
+        return this.withPatience({ late, talk }, run);
       } finally {
-        if (space && space.changes.length > 0) changes.push(...space.changes.splice(0));
+        if (changes && space && space.changes.length > 0) changes.push(...space.changes.splice(0));
       }
     };
-    for (;;) {
-      const late: LateStore[] = [];
-      try {
-        let r = step(late, work);
-        if (isBlocking(r)) {
-          const routine = r;
-          let s = step(late, () => routine.next());
-          for (; !s.done; s = step(late, () => routine.next())) yield;
-          r = s.value;
+    try {
+      for (;;) {
+        const late: LateStore[] = [];
+        try {
+          let r = step(late, work);
+          if (isBlocking(r)) {
+            const routine = r;
+            let s = step(late, () => routine.next());
+            for (; !s.done; s = step(late, () => routine.next())) yield;
+            r = s.value;
+          }
+          const value = r as T;
+          for (const s of late) yield* this.storeLate(t, s, talk);
+          return value;
+        } catch (e) {
+          yield* this.provide(t, talk, e);
         }
-        const value = r as T;
-        for (const s of late) yield* this.storeLate(t, s);
-        return value;
-      } catch (e) {
-        if (!(e instanceof PageNeeded)) throw e;
-        yield* this.waitForPage(t, e);
       }
+    } finally {
+      talk.end();
     }
   }
-  private withPatience<T>(late: LateStore[] | null, work: () => T): T {
-    this.patience = { late };
+  private withPatience<T>(patience: Patience, work: () => T): T {
+    const before = this.patience;
+    this.patience = patience;
     try {
       return work();
     } finally {
-      this.patience = null;
+      this.patience = before;
     }
   }
-  private *storeLate(t: Task, s: LateStore): Blocking<void> {
+  private *storeLate(t: Task, s: LateStore, talk: Talk): Blocking<void> {
     while (s.space.users > 0) {
       try {
-        return this.withPatience(null, () => s.space.write(s.addr, s.bytes));
+        return this.withPatience({ late: null, talk }, () => s.space.write(s.addr, s.bytes));
       } catch (e) {
-        if (!(e instanceof PageNeeded)) throw e;
-        yield* this.waitForPage(t, e);
+        yield* this.provide(t, talk, e);
       }
     }
   }
-  private *waitForPage(t: Task, e: PageNeeded): Blocking<void> {
-    yield* (e.fault.watcher as Userfault).wait(t, e.fault, true);
-    if (t.dying) fail(EINTR);
+  /** Get what the work stopped for. Real errors go on. */
+  private *provide(t: Task, talk: Talk, e: unknown): Blocking<void> {
+    if (e instanceof AnswerNeeded) {
+      yield* e.question.wait(t);
+      talk.answered(e.question);
+    } else if (e instanceof PageNeeded) {
+      yield* (e.fault.watcher as Userfault).wait(t, e.fault, true);
+      if (t.dying) fail(EINTR);
+    } else {
+      throw e;
+    }
+    talk.again();
   }
 
   private errorResult(e: unknown): number {

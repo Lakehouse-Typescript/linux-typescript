@@ -6,6 +6,7 @@ import type { IoBuf } from '../kernel/iobuf.ts';
 import { SIGPIPE } from '../kernel/signals.ts';
 import { POLLERR, POLLHUP, POLLIN, POLLOUT, POLLRDNORM, POLLWRNORM, WaitQueue } from '../kernel/wait.ts';
 import type { Blocking, Maybe } from '../kernel/wait.ts';
+import type { PhysMem } from '../mm/phys.ts';
 import { HiddenInode } from './anon.ts';
 import type { HiddenFs } from './anon.ts';
 import { O_ACCMODE, O_DIRECT, O_RDONLY, O_RDWR, O_WRONLY, OpenFile, S_IFIFO } from './vfs.ts';
@@ -22,6 +23,11 @@ interface Slot {
   end: number;
   /** Packet mode: a read never goes past it. */
   packet: boolean;
+  /** Writes do not add to it. */
+  closed: boolean;
+  /** Whose page it is, when it belongs to a program or a file that may still change it. */
+  lender: PhysMem | null;
+  frame: number;
 }
 
 const spare: Uint8Array[] = [];
@@ -50,6 +56,7 @@ export class Pipe {
   }
   /** Both ends are closed. */
   end(): void {
+    while (this.slots.length > 0) this.dropFirst();
     this.quota.add(this.owner, -this.limit);
   }
   get size(): number {
@@ -67,52 +74,113 @@ export class Pipe {
     return this.slots.length >= this.limit;
   }
 
-  /** Bytes that fit right now without waiting. */
-  private room(packet: boolean): number {
-    let n = (this.limit - this.slots.length) * SLOT;
-    const last = this.slots[this.slots.length - 1];
-    if (last && !packet && !last.packet) n += SLOT - last.end;
-    return Math.max(0, n);
-  }
-  fits(n: number, packet: boolean): boolean {
-    return this.room(packet) >= n;
+  /** Places for pages. */
+  get free(): number {
+    return Math.max(0, this.limit - this.slots.length);
   }
 
-  /** Move as much as fits. */
-  push(buf: IoBuf, packet: boolean): number {
+  /** The last page, if it has room for what a write of n bytes leaves after whole pages. */
+  private tail(n: number): Slot | null {
+    const last = this.slots[this.slots.length - 1];
+    const rest = n % SLOT;
+    return last && rest > 0 && !last.closed && last.end + rest <= SLOT ? last : null;
+  }
+  /** Whether some of a write of n bytes can be done now. */
+  fits(n: number): boolean {
+    return !this.full || this.tail(n) !== null;
+  }
+
+  /** Move as much as fits. What does not fill a page goes to the last one, at the begin of a write. */
+  push(buf: IoBuf, packet: boolean, begins = true): number {
     let done = 0;
+    let slot = begins ? this.tail(buf.left) : null;
     while (buf.left > 0) {
-      let slot = this.slots[this.slots.length - 1];
-      const fresh = !slot || packet || slot.packet || slot.end === SLOT;
-      if (fresh) {
-        if (this.full) break;
-        slot = { bytes: spare.pop() ?? new Uint8Array(SLOT), start: 0, end: 0, packet };
-      }
-      const want = Math.min(buf.left, SLOT - slot!.end);
-      let got: number;
+      const fresh = slot === null;
+      if (fresh && this.full) break;
+      const s: Slot = slot ?? { bytes: spare.pop() ?? new Uint8Array(SLOT), start: 0, end: 0, packet, closed: packet, lender: null, frame: 0 };
+      const want = fresh ? Math.min(buf.left, SLOT) : buf.left % SLOT;
       try {
-        got = buf.take(slot!.bytes.subarray(slot!.end, slot!.end + want));
         // A chunk that ends in bad memory does not count at all.
-        if (got < want) fail(EFAULT);
+        if (buf.take(s.bytes.subarray(s.end, s.end + want)) < want) fail(EFAULT);
       } catch (e) {
-        if (fresh) spare.push(slot!.bytes);
+        if (fresh) spare.push(s.bytes);
         if (done > 0) break;
         throw e;
       }
-      slot!.end += got;
-      if (fresh) this.slots.push(slot!);
-      done += got;
+      s.end += want;
+      if (fresh) this.slots.push(s);
+      done += want;
+      slot = null;
     }
-    if (done > 0) this.dataQueue.wake(POLLIN | POLLRDNORM);
+    if (done > 0) this.hasMore();
     return done;
+  }
+  private hasMore(): void {
+    this.dataQueue.wake(POLLIN | POLLRDNORM);
+  }
+  private hasRoom(): void {
+    if (!this.full) this.roomQueue.wake(POLLOUT | POLLWRNORM);
+  }
+
+  /** Take a page as it is. One use of the frame comes with it. */
+  lend(lender: PhysMem, frame: number, start: number, end: number): void {
+    this.slots.push({ bytes: lender.page(frame), start, end, packet: false, closed: true, lender, frame });
+    this.hasMore();
+  }
+  /** Take bytes of something that has no pages, at most one page of them. */
+  add(bytes: Uint8Array): void {
+    const own = spare.pop() ?? new Uint8Array(SLOT);
+    own.set(bytes);
+    this.slots.push({ bytes: own, start: 0, end: bytes.length, packet: false, closed: true, lender: null, frame: 0 });
+    this.hasMore();
+  }
+  /** Move or copy up to `length` bytes to another pipe, without looking at them. */
+  give(to: Pipe, length: number, keep: boolean): number {
+    let done = 0;
+    for (let i = 0; done < length && i < this.slots.length && !to.full; ) {
+      const s = this.slots[i]!;
+      const n = Math.min(length - done, s.end - s.start);
+      done += n;
+      if (!keep && s.end - s.start === n) {
+        this.slots.shift();
+        to.slots.push(s);
+        continue;
+      }
+      if (s.lender) {
+        s.lender.get(s.frame);
+        to.slots.push({ ...s, end: s.start + n });
+      } else {
+        const bytes = spare.pop() ?? new Uint8Array(SLOT);
+        bytes.set(s.bytes.subarray(s.start, s.start + n));
+        to.slots.push({ ...s, bytes, start: 0, end: n, closed: true });
+      }
+      if (keep) i++;
+      else s.start += n;
+    }
+    if (done > 0) to.hasMore();
+    if (done > 0 && !keep) this.hasRoom();
+    return done;
+  }
+  /** Give back what was taken but could not be passed on. */
+  putBack(bytes: Uint8Array): void {
+    for (let end = bytes.length; end > 0; ) {
+      const start = Math.max(0, end - SLOT);
+      const own = new Uint8Array(SLOT);
+      own.set(bytes.subarray(start, end));
+      this.slots.unshift({ bytes: own, start: 0, end: end - start, packet: false, closed: true, lender: null, frame: 0 });
+      end = start;
+    }
+    this.hasMore();
   }
 
   private dropFirst(): void {
     const s = this.slots.shift()!;
-    if (spare.length < 64) spare.push(s.bytes);
+    if (s.lender) s.lender.put(s.frame);
+    else if (spare.length < 64) spare.push(s.bytes);
   }
 
-  pull(buf: IoBuf): number {
+  /** `packets`: a packet ends the read, and what is left of it is lost. */
+  pull(buf: IoBuf, packets = true): number {
     let done = 0;
     while (buf.left > 0 && this.slots.length > 0) {
       const s = this.slots[0]!;
@@ -127,26 +195,12 @@ export class Pipe {
       }
       s.start += got;
       done += got;
-      if (s.start === s.end || s.packet) {
-        const { packet } = s;
-        this.dropFirst();
-        if (packet) break;
-      }
+      const packet = packets && s.packet;
+      if (s.start === s.end || packet) this.dropFirst();
+      if (packet) break;
     }
-    if (done > 0 && !this.full) this.roomQueue.wake(POLLOUT | POLLWRNORM);
+    if (done > 0) this.hasRoom();
     return done;
-  }
-
-  /** Copy without taking, for tee(2). */
-  peek(length: number): Uint8Array[] {
-    const out: Uint8Array[] = [];
-    for (const s of this.slots) {
-      if (length <= 0) break;
-      const n = Math.min(length, s.end - s.start);
-      out.push(s.bytes.slice(s.start, s.start + n));
-      length -= n;
-    }
-    return out;
   }
 
   /** F_SETPIPE_SZ */
@@ -222,24 +276,28 @@ export class PipeFile extends OpenFile {
   }
 
   override read(task: TaskContext, buf: IoBuf, _at: number, nonBlocking: boolean): Maybe<number> {
+    return this.receive(task, buf, nonBlocking || this.nonBlocking, true);
+  }
+  /** See Pipe.pull for `packets`. */
+  receive(task: TaskContext, buf: IoBuf, nonBlocking: boolean, packets: boolean): Maybe<number> {
     const { pipe } = this;
     if (buf.left === 0) return 0;
-    if (!pipe.empty) return this.took(task, pipe.pull(buf));
+    if (!pipe.empty) return this.took(task, pipe.pull(buf, packets));
     if (pipe.writers === 0) return 0;
-    if (nonBlocking || this.nonBlocking) return fail(EAGAIN);
-    return this.waitForData(task, buf);
+    if (nonBlocking) return fail(EAGAIN);
+    return this.waitForData(task, buf, packets);
   }
   private took(task: TaskContext, n: number): number {
     this.inode.atime = task.kernel.realtime();
     return n;
   }
-  private *waitForData(task: TaskContext, buf: IoBuf): Blocking<number> {
+  private *waitForData(task: TaskContext, buf: IoBuf, packets: boolean): Blocking<number> {
     const { pipe } = this;
     while (pipe.empty) {
       if (pipe.writers === 0) return 0;
-      if ((yield* task.sleep(pipe.dataQueue)) === 'signal') return pipe.empty ? -RESTART_IF_ALLOWED : this.took(task, pipe.pull(buf));
+      if ((yield* task.sleep(pipe.dataQueue)) === 'signal') return pipe.empty ? -RESTART_IF_ALLOWED : this.took(task, pipe.pull(buf, packets));
     }
-    return this.took(task, pipe.pull(buf));
+    return this.took(task, pipe.pull(buf, packets));
   }
 
   override write(task: TaskContext, buf: IoBuf, _at: number, nonBlocking: boolean): Maybe<number> {
@@ -250,14 +308,10 @@ export class PipeFile extends OpenFile {
     const packet = (this.flags & O_DIRECT) !== 0;
     this.inode.mtime = this.inode.ctime = task.kernel.realtime();
     const wait = !(nonBlocking || this.nonBlocking);
-    if (total <= PIPE_BUF) {
-      if (pipe.fits(total, packet)) return pipe.push(buf, packet);
-      return wait ? this.waitForRoom(task, buf, total, packet) : fail(EAGAIN);
-    }
     let n = 0;
-    if (pipe.fits(1, packet)) {
+    if (pipe.fits(total)) {
       n = pipe.push(buf, packet);
-      if (n === total || !wait || (n > 0 && pipe.fits(1, packet))) return n;
+      if (n === total || !wait || !pipe.full) return n;
     } else if (!wait) {
       return fail(EAGAIN);
     }
@@ -267,15 +321,13 @@ export class PipeFile extends OpenFile {
     task.raise(SIGPIPE);
     return fail(EPIPE);
   }
-  private *waitForRoom(task: TaskContext, buf: IoBuf, total: number, packet: boolean, done = 0): Blocking<number> {
+  private *waitForRoom(task: TaskContext, buf: IoBuf, total: number, packet: boolean, done: number): Blocking<number> {
     const { pipe } = this;
     while (done < total) {
       if (pipe.readers === 0) return done > 0 ? done : this.broken(task);
-      // Small writes stay in one piece.
-      const need = total <= PIPE_BUF ? total : 1;
-      if (pipe.fits(need, packet)) {
+      if (!pipe.full) {
         try {
-          done += pipe.push(buf, packet);
+          done += pipe.push(buf, packet, false);
         } catch (e) {
           if (done === 0) throw e;
           break;

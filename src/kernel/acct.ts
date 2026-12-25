@@ -72,7 +72,7 @@ export class Accounting {
       try {
         if (isDir(file.inode.mode)) fail(EISDIR);
         if (!isReg(file.inode.mode)) fail(EACCES);
-        if (!file.inode.pages) fail(EINVAL);
+        if (!file.inode.pages || file.inode.sb.remote) fail(EINVAL);
       } catch (e) {
         file.drop();
         throw e;

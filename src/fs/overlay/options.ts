@@ -188,6 +188,7 @@ export class OverlaySettings implements MountSettings {
       }
     }
     if (!isDir(at.dentry.inode.mode)) this.bad(`${name} is not a directory`);
+    if (at.mount.sb.remote) this.bad(`${name} is served by a program`);
     return { path: new PathRef(at.mount, at.dentry), name };
   }
 

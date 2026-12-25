@@ -223,6 +223,7 @@ function umount(t: Task, target: number, flags: number): number {
       return fail(EAGAIN);
     }
   }
+  if (flags & MNT_FORCE) m.sb.abort?.();
   if (samePlace(place, t.fs.root) && !(flags & MNT_DETACH)) {
     // The root stays. Unmounting it means read-only from now on.
     if (!m.sb.readOnly) reconfigure(t, m, true, '');

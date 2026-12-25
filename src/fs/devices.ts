@@ -27,6 +27,7 @@ import { broadcastUevent } from '../net/netlink/uevent.ts';
 import { NetStack } from '../net/stack.ts';
 import { openTun } from '../net/tun.ts';
 import { PageCache } from './pagecache.ts';
+import { FuseDevice } from './fuse/connection.ts';
 import { readPartitions } from './partitions.ts';
 import type { PartitionEntry } from './partitions.ts';
 import { checkSeek, readPages, writePages } from './regular.ts';
@@ -49,6 +50,12 @@ class MemoryDevice extends OpenFile {
   }
   override get seekable(): boolean {
     return true;
+  }
+  override get spliceable(): boolean {
+    return this.minor !== 3;
+  }
+  override get takesSplices(): boolean {
+    return this.minor !== 7;
   }
   override seek(): number {
     return (this.pos = 0);
@@ -603,6 +610,7 @@ export class Devices {
       return openSlave(t, pty ?? fail(EIO), path, flags);
     });
     this.addMisc('net/tun', 200, 0o666, (t, inode, path, flags) => openTun(t, inode, path, flags));
+    this.addMisc('fuse', 229, 0o666, (t, inode, path, flags) => new FuseDevice(t, inode, path, flags));
     this.addMisc('userfaultfd', 257, 0o600, (_t, inode, path, flags) => new UserfaultDevice(inode, path, flags));
     this.addMisc('loop-control', 237, 0o660, (_t, inode, path, flags) => new LoopControl(this, inode, path, flags));
     for (let i = 0; i < 8; i++) this.addLoop(i);
@@ -819,7 +827,7 @@ export class Devices {
   private bind(t: Task, loop: LoopDisk, fd: number, via: OpenFile): void {
     if (loop.file) fail(EBUSY);
     const f = t.files.get(fd);
-    if (!f.inode.pages) fail(EINVAL);
+    if (!f.inode.pages || f.inode.sb.remote) fail(EINVAL);
     loop.file = f.hold();
     if (!f.writable || !via.writable) loop.flags |= LO_FLAGS_READ_ONLY;
     if (f.flags & O_DIRECT) loop.flags |= LO_FLAGS_DIRECT_IO;
@@ -895,7 +903,7 @@ export class Devices {
         bound();
         if (!loop.readOnly) fail(EINVAL);
         const f = t.files.get(arg | 0);
-        if (!f.inode.pages || f.inode.size !== loop.file!.inode.size) fail(EINVAL);
+        if (!f.inode.pages || f.inode.sb.remote || f.inode.size !== loop.file!.inode.size) fail(EINVAL);
         this.syncBlockDevice(loop, true);
         loop.file!.drop();
         loop.file = f.hold();

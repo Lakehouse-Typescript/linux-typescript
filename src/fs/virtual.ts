@@ -100,6 +100,8 @@ export interface TextSpec {
   ioctl?(t: Task, request: number, arg: number): number;
   /** The largest position, for files where lseek(2) knows an end. Most of /proc has none. */
   positions?: number;
+  /** false for files that splice(2) and sendfile(2) refuse. */
+  spliceable?: boolean;
 }
 export const POSITIONS = 2 ** 31 - 1;
 
@@ -128,6 +130,9 @@ export class TextFile extends OpenFile {
   }
   override get seekable(): boolean {
     return true;
+  }
+  override get spliceable(): boolean {
+    return this.spec.spliceable ?? true;
   }
   override read(task: TaskContext, buf: IoBuf, at: number): number {
     if (!this.spec.read) return fail(EINVAL);

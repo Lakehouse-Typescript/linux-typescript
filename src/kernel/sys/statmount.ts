@@ -135,7 +135,7 @@ function statmount(t: Task, request: number, buf: number, size: number, flags: n
     mask |= bit;
     return strings.add(s);
   };
-  const type = text(FS_TYPE, () => sb.type.name);
+  const type = text(FS_TYPE, () => sb.typeName);
   const top = text(MNT_ROOT, () => mountRootPath(m));
   const point = text(MNT_POINT, () => pointOf(m, q.root));
   const shown = want & (MNT_OPTS | OPT_ARRAY) ? sb.showOptions().slice(1) : '';

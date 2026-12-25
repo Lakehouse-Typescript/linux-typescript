@@ -34,7 +34,7 @@ function* visible(root: Place): Generator<[MountNode, ByteString]> {
 export function mounts(root: Place): string {
   let out = '';
   for (const [m, at] of visible(root)) {
-    out += `${escapeName(m.source)} ${escapeName(at)} ${m.sb.type.name} ${m.readOnly ? 'ro' : 'rw'}${syncOptions(m.sb)}${mountOptions(m)}${m.sb.showOptions()} 0 0\n`;
+    out += `${escapeName(m.source)} ${escapeName(at)} ${m.sb.typeName} ${m.readOnly ? 'ro' : 'rw'}${syncOptions(m.sb)}${mountOptions(m)}${m.sb.showOptions()} 0 0\n`;
   }
   return out;
 }
@@ -73,7 +73,7 @@ export function mountInfo(root: Place): string {
     if (m.unbindable) tags += ' unbindable';
     out +=
       `${m.id} ${m.parent?.id ?? m.id} ${devMajor(sb.dev)}:${devMinor(sb.dev)} ${escapeName(mountRootPath(m))} ${escapeName(at)} ` +
-      `${m.flags & MS_RDONLY ? 'ro' : 'rw'}${mountOptions(m)}${tags} - ${sb.type.name} ${escapeName(m.source)} ` +
+      `${m.flags & MS_RDONLY ? 'ro' : 'rw'}${mountOptions(m)}${tags} - ${sb.typeName} ${escapeName(m.source)} ` +
       `${sb.readOnly ? 'ro' : 'rw'}${syncOptions(sb)}${sb.showOptions()}\n`;
   }
   return out;
@@ -81,7 +81,7 @@ export function mountInfo(root: Place): string {
 
 export function mountStats(root: Place): string {
   let out = '';
-  for (const [m, at] of visible(root)) out += `device ${escapeName(m.source)} mounted on ${escapeName(at)} with fstype ${m.sb.type.name}\n`;
+  for (const [m, at] of visible(root)) out += `device ${escapeName(m.source)} mounted on ${escapeName(at)} with fstype ${m.sb.typeName}\n`;
   return out;
 }
 

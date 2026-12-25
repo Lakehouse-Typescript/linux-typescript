@@ -54,6 +54,7 @@ export function validateAcl(entries: readonly AclEntry[]): void {
 }
 
 function load(inode: Inode, name: string): AclEntry[] | null {
+  if (!inode.sb.usesAcls) return null;
   try {
     return parseAcl(inode.getXattr(name));
   } catch (e) {

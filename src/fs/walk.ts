@@ -76,16 +76,19 @@ export function permittedFor(cred: Cred, inode: Inode, mask: number, owner: Owne
 }
 
 /** Fail unless `mask` is allowed. */
-export function demand(task: Task, place: Place, mask: number): void {
+export function demand(task: Task, place: Place, mask: number, may = permittedAt): void {
   const { inode } = place.dentry;
   // Pipes, sockets and devices store nothing in the filesystem.
   const stored = (mask & MAY_WRITE) !== 0 && (isReg(inode.mode) || isDir(inode.mode) || isLink(inode.mode));
   if (stored && place.mount.sb.readOnly) fail(EROFS);
   if (mask & MAY_WRITE && inode.attributes & FS_IMMUTABLE_FL) fail(EPERM);
   if (mask & MAY_EXEC && !isDir(inode.mode) && (place.mount.flags & MS_NOEXEC) !== 0) fail(EACCES);
-  if (!permittedAt(task, place, mask)) fail(EACCES);
+  if (!may(task, place, mask)) fail(EACCES);
   if (stored && place.mount.readOnly) fail(EROFS);
 }
+/** The same for access(2) and chdir(2). Where somebody else decides, they get asked. */
+export const demandAccess = (task: Task, place: Place, mask: number): void =>
+  demand(task, place, mask, (t, p, m) => p.dentry.inode.mayAccess(t, m) ?? (m === 0 || permittedAt(t, p, m)));
 
 /** The top mount on a directory. */
 export function descend(place: Place): Place {
@@ -120,6 +123,10 @@ export interface WalkOptions {
   stayBelowMount?: boolean;
   /** Does not count as a use of the mounts on the way, see umount2(2) on MNT_EXPIRE. */
   unnoticed?: boolean;
+  /** The last component is about to be made, so what is known about it may be too old. */
+  creating?: boolean;
+  /** Do not look up the last component yet: `findIn` does that. */
+  later?: boolean;
 }
 
 /** Where a new or existing name lives: its directory, and what is there now. */
@@ -134,8 +141,19 @@ export interface Slot {
   found: DentryNode | null;
 }
 
+/** Look up the name of a slot. */
+export function findIn(slot: Slot, creating = false): DentryNode | null {
+  if (slot.special) return slot.found;
+  const { dentry } = slot.dir;
+  if (slot.name.length > dentry.inode.sb.nameMax) fail(ENAMETOOLONG);
+  return (slot.found = dentry.child(slot.name, creating));
+}
+
 class Walker {
   private readonly task: Task;
+  private readonly options: WalkOptions;
+  /** For open(O_CREAT). */
+  opening = false;
   private readonly flags: number;
   private readonly unnoticed: boolean;
   private readonly top: Place;
@@ -147,6 +165,7 @@ class Walker {
 
   constructor(task: Task, path: ByteString, options: WalkOptions) {
     this.task = task;
+    this.options = options;
     this.flags = options.resolve ?? 0;
     this.unnoticed = options.unnoticed ?? false;
     const base = options.base ?? task.fs.cwd;
@@ -183,12 +202,10 @@ class Walker {
     this.at = inside;
   }
 
-  private look(name: ByteString): DentryNode | null {
-    const { inode } = this.at.dentry;
-    if (!isDir(inode.mode)) fail(ENOTDIR);
+  /** Names can only be found in directories that let us in. */
+  private checkDir(): void {
+    if (!isDir(this.at.dentry.inode.mode)) fail(ENOTDIR);
     if (!permittedAt(this.task, this.at, MAY_EXEC)) fail(EACCES);
-    if (name.length > inode.sb.nameMax) fail(ENAMETOOLONG);
-    return this.at.dentry.child(name);
   }
 
   /** Continue at the target of a link. Returns the slot of its last component when `last`. */
@@ -244,14 +261,19 @@ class Walker {
       const final = i === last;
       if (name === '.' || name === '..') {
         if (final && wantSlot) return { dir: this.at, name, special: true, mustBeDir: true, found: this.at.dentry };
-        const { inode } = this.at.dentry;
-        if (!isDir(inode.mode)) fail(ENOTDIR);
-        if (!permittedAt(this.task, this.at, MAY_EXEC)) fail(EACCES);
+        this.checkDir();
         if (name === '..') this.up();
         continue;
       }
-      const found = this.look(name);
-      if (final && wantSlot) return { dir: this.at, name, special: false, mustBeDir: slash, found };
+      this.checkDir();
+      const slot: Slot = { dir: this.at, name, special: false, mustBeDir: slash, found: null };
+      if (final && wantSlot) {
+        // No file can be made there, so nobody has to be asked.
+        const pointless = this.opening && slash && this.at.dentry.inode.sb.remote;
+        if (!this.options.later && !pointless) findIn(slot, this.options.creating);
+        return slot;
+      }
+      const found = findIn(slot);
       if (!found) return fail(ENOENT);
       if (isLink(found.inode.mode)) {
         if (!final || followLast || slash) {
@@ -317,6 +339,7 @@ export function walkSlot(task: Task, path: ByteString, options: WalkOptions = {}
 export function walkCreate(task: Task, path: ByteString, options: WalkOptions = {}): Slot | Place {
   checkPath(path);
   const w = new Walker(task, path, options);
+  w.opening = true;
   let slot = w.run(path, true)!;
   while (slot.found && !slot.special && isLink(slot.found.inode.mode) && options.follow !== false) {
     const next = w.followSlot(slot);
@@ -328,13 +351,13 @@ export function walkCreate(task: Task, path: ByteString, options: WalkOptions = 
 
 /** The directory part checks for adding or removing names. */
 export function demandDirWrite(task: Task, dir: Place): void {
-  if (dir.dentry.gone) fail(ENOENT);
+  if (dir.dentry.lost) fail(ENOENT);
   demand(task, dir, MAY_WRITE | MAY_EXEC);
 }
 
 /** Sticky directories: only the owner of the file or the directory may remove a name. */
 export function mayRemove(task: Task, dir: Inode, victim: Inode, mount: MountNode | null = null): boolean {
-  if (!(dir.mode & S_ISVTX)) return true;
+  if (!(dir.mode & S_ISVTX) || !dir.sb.checksOwners) return true;
   const owner = mount ? mount.ownerOf(victim) : victim;
   const { fsuid } = task.cred;
   return owner.uid === fsuid || (mount ? mount.ownerOf(dir) : dir).uid === fsuid || task.capableOver(CAP_FOWNER, owner);
