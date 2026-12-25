@@ -83,6 +83,16 @@ export class Payload implements Expression {
     const start = layer(e, this.base);
     const at = start + this.offset;
     const { length, dreg } = this;
+    if (this.base === LINK && e.p.vlan >= 0 && this.offset + length > 12 && start >= 0) {
+      // Rules know the tag at its place in the frame.
+      if (!e.has(at, length - 4)) {
+        e.code = BREAK;
+        return;
+      }
+      if (length & 3) e.words.setUint32((dreg + length) & ~3, 0);
+      for (let i = 0; i < length; i++) e.regs[dreg + i] = taggedByte(e.p, this.offset + i);
+      return;
+    }
     if (start < 0 || !e.has(at, length)) {
       e.code = BREAK;
       return;
@@ -97,6 +107,12 @@ export class Payload implements Expression {
     writeRegister(w, 1, this.dreg);
     w.be32(2, this.base).be32(3, this.offset).be32(4, this.length);
   }
+}
+
+function taggedByte(p: Packet, i: number): number {
+  if (i < 12) return p.buf[p.mac + i]!;
+  if (i >= 16) return p.buf[p.mac + i - 4]!;
+  return ((i < 14 ? p.vlanType : p.vlan) >> (i & 1 ? 0 : 8)) & 255;
 }
 
 const SUM_INET = 1;
@@ -129,7 +145,23 @@ class PayloadWrite implements Expression {
       return;
     }
     const start = layer(e, base);
-    const at = start + this.offset;
+    let at = start + this.offset;
+    if (base === LINK && e.p.vlan >= 0 && this.offset + length > 12) {
+      if (this.offset < 16) {
+        // The type of the tag, what is in it, or both.
+        if (!(this.offset === 12 && length === 4) && !(length === 2 && (this.offset === 12 || this.offset === 14))) {
+          e.code = BREAK;
+          return;
+        }
+        const tag = new Uint8Array(4);
+        for (let i = 0; i < 4; i++) tag[i] = taggedByte(e.p, 12 + i);
+        tag.set(e.regs.subarray(this.sreg, this.sreg + length), this.offset - 12);
+        e.p.vlanType = get16(tag, 0);
+        e.p.vlan = get16(tag, 2);
+        return;
+      }
+      at -= 4;
+    }
     // The transport checksum covers what is written, so it has to be there.
     writeBytes(e, at, e.regs.subarray(this.sreg, this.sreg + length), this.sumType === SUM_INET && !(e.p.unsummed && base >= TRANSPORT) ? start + this.sumOffset : -1, this.sumFlags === SUM_PSEUDO || (base === INNER && this.sumType === 0));
   }

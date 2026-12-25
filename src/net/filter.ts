@@ -40,7 +40,7 @@ export function contextOf(p: Packet, payload = 0, from = p.off): FilterContext {
   const first = p.mac >= 0 ? p.mac : p.net;
   return {
     data, length: data.length, whole: p.buf.subarray(first, p.end), net: p.net - from, link: first - from, payload,
-    protocol: p.protocol, kind: p.kind, ifindex: p.dev?.index, hatype: p.dev?.type, mark: p.mark, vlan: p.vlan,
+    protocol: p.protocol, kind: p.kind, ifindex: p.dev?.index, hatype: p.dev?.type, mark: p.mark, vlan: p.vlan, vlanType: p.vlanType,
   };
 }
 /** For messages between sockets, which have no headers and no device. */

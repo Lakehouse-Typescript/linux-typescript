@@ -183,7 +183,11 @@ export abstract class NetDevice {
   get link(): { index: number; ns: NetNamespace } | null {
     return null;
   }
-  /** Bytes of the frame header that the statistics leave out. */
+  /** Whether the statistics of what comes in leave the frame header out. */
+  get receivesBare(): boolean {
+    return false;
+  }
+  /** Bytes of the frame header that the statistics of what goes out leave out. */
   protected get uncounted(): number {
     return 0;
   }
@@ -260,7 +264,7 @@ export abstract class NetDevice {
     this.countSent(p);
     this.transmit(p);
   }
-  private countSent(p: Packet): void {
+  protected countSent(p: Packet): void {
     this.stats.txPackets++;
     this.stats.txBytes += p.length - this.uncounted;
   }
@@ -374,6 +378,9 @@ export class Loopback extends NetDevice {
   }
   protected override get uncounted(): number {
     return ETH_HEADER;
+  }
+  override get receivesBare(): boolean {
+    return true;
   }
   protected override transmit(p: Packet): void {
     p.kind = PACKET_HOST;
@@ -499,6 +506,7 @@ export class Ethernet extends NetDevice {
     else this.stats.rxDropped++;
   }
   protected override transmit(p: Packet): void {
+    p.putTag();
     this.onFrame?.(p.view());
   }
 }
@@ -562,24 +570,18 @@ export class Vlan extends NetDevice {
     return { index: this.lower.index, ns: this.lower.ns };
   }
   protected override transmit(p: Packet): void {
-    const type = ethertype(p.buf, p.off);
-    p.push(4);
-    p.buf.copyWithin(p.off, p.off + 4, p.off + 16);
-    put16(p.buf, p.off + 12, this.tag);
-    put16(p.buf, p.off + 14, this.id);
-    put16(p.buf, p.off + 16, type);
-    p.mac = p.off;
+    // One tag at a time can travel outside of the frame.
+    p.putTag();
+    p.vlan = this.id;
+    p.vlanType = this.tag;
     this.lower.send(p);
   }
   /** Finds the VLAN device for a tagged frame and hands it over. */
   static accept(p: Packet, lower: NetDevice): boolean {
-    if (p.length < 4) return false;
-    const id = ((p.buf[p.off]! << 8) | p.buf[p.off + 1]!) & 0xfff;
     for (const u of lower.uppers) {
-      if (!(u instanceof Vlan) || u.id !== id || u.tag !== p.protocol || !u.up) continue;
-      // Move the addresses up over the tag, so that the device sees a plain frame.
-      p.buf.copyWithin(p.mac + 4, p.mac, p.mac + 12);
-      p.off = p.mac + 4;
+      if (!(u instanceof Vlan) || u.id !== (p.vlan & 0xfff) || u.tag !== p.vlanType || !u.up) continue;
+      p.vlan = -1;
+      p.off = p.mac;
       u.receive(p);
       return true;
     }

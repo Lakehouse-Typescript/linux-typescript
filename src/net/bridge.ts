@@ -6,13 +6,12 @@ import { EBUSY, EINVAL, ELOOP, EOPNOTSUPP, fail } from '../kernel/errno.ts';
 import { fromBytes, toBytes } from '../lib/bytes.ts';
 import type { ByteString } from '../lib/bytes.ts';
 import { macKey } from './addr.ts';
-import { put16 } from './checksum.ts';
 import { ARPHRD_ETHER, ETH_P_8021Q, IFF_LOOPBACK, IFF_PROMISC, PACKET_HOST } from './constants.ts';
 import { ETH_HEADER, NetDevice, OPER_DOWN, OPER_UNKNOWN, OPER_UP, randomMac } from './device.ts';
 import type { Master } from './device.ts';
 import type { NetNamespace } from './namespace.ts';
 import { HOOK_FORWARD, HOOK_IN, HOOK_OUT, HOOK_POST, HOOK_PRE } from './nf/hooks.ts';
-import { ethertype } from './packet.ts';
+import { behindTags, ethertype, isTagType } from './packet.ts';
 import type { Packet } from './packet.ts';
 
 export interface VlanEntry {
@@ -96,6 +95,9 @@ export class Bridge extends NetDevice implements Master {
     this.address = randomMac(ns);
     this.addressOrigin = 1;
     this.vlans.set(1, { pvid: true, untagged: true });
+  }
+  override get receivesBare(): boolean {
+    return true;
   }
   override get kind(): string {
     return 'bridge';
@@ -271,18 +273,7 @@ export class Bridge extends NetDevice implements Master {
   /** Which VLAN a frame belongs to: 0 when nobody cares, -1 when it is not allowed in. */
   private vlanOf(p: Packet, vlans: Map<number, VlanEntry>): number {
     if (!this.vlanFiltering) return 0;
-    let id = 0;
-    if (p.protocol === ETH_P_8021Q && p.length >= 4) {
-      id = ((p.buf[p.off]! << 8) | p.buf[p.off + 1]!) & 0xfff;
-      if (id !== 0) {
-        // Inside of the bridge the tag travels next to the frame.
-        p.buf.copyWithin(p.mac + 4, p.mac, p.mac + 12);
-        p.mac += 4;
-        p.off = p.mac + ETH_HEADER;
-        p.net = p.off;
-        p.protocol = ethertype(p.buf, p.mac);
-      }
-    }
+    let id = p.vlan >= 0 && p.vlanType === ETH_P_8021Q ? p.vlan & 0xfff : 0;
     if (id === 0) for (const [v, e] of vlans) if (e.pvid) id = v;
     return id !== 0 && vlans.has(id) ? id : -1;
   }
@@ -338,20 +329,20 @@ export class Bridge extends NetDevice implements Master {
     if (vlan > 0) {
       const e = this.vlans.get(vlan);
       if (!e) return;
-      if (!e.untagged) this.tag(p, vlan);
+      this.tag(p, vlan, e.untagged);
     }
     p.off = p.mac;
     // The filter for bridged packets has seen it. Now it is a packet for this host.
     p.kind = PACKET_HOST;
     this.receive(p);
   }
-  private tag(p: Packet, vlan: number): void {
-    p.off = p.mac;
-    p.push(4);
-    p.buf.copyWithin(p.off, p.off + 4, p.off + 16);
-    put16(p.buf, p.off + 12, ETH_P_8021Q);
-    put16(p.buf, p.off + 14, vlan);
-    p.mac = p.off;
+  /** Give a frame the tag that says to which VLAN it belongs, or none. */
+  private tag(p: Packet, vlan: number, without: boolean): void {
+    const ours = p.vlan >= 0 && p.vlanType === ETH_P_8021Q;
+    // The tag of another kind belongs to the content.
+    if (!ours) p.putTag();
+    p.vlan = without ? -1 : (ours ? p.vlan & 0xf000 : 0) | vlan;
+    p.vlanType = ETH_P_8021Q;
   }
 
   private may(from: BridgePort | null, to: BridgePort, vlan: number): boolean {
@@ -368,7 +359,7 @@ export class Bridge extends NetDevice implements Master {
     let p = this.filtered(from === null ? HOOK_OUT : HOOK_FORWARD, frame, from, to);
     if (p !== null) p = this.filtered(HOOK_POST, p, null, to);
     if (p === null) return;
-    if (vlan > 0 && !to.vlans.get(vlan)!.untagged) this.tag(p, vlan);
+    if (vlan > 0) this.tag(p, vlan, to.vlans.get(vlan)!.untagged);
     p.off = p.mac;
     to.dev.send(p);
   }
@@ -385,8 +376,9 @@ export class Bridge extends NetDevice implements Master {
   /** This host sends through the bridge device. */
   protected override transmit(p: Packet): void {
     p.off = p.mac + ETH_HEADER;
-    p.net = p.off;
     p.protocol = ethertype(p.buf, p.mac);
+    p.net = behindTags(p.buf, p.off, p.end, p.protocol).at;
+    if (this.vlanFiltering && p.vlan < 0 && isTagType(p.protocol) && !p.takeTag()) return;
     const vlan = this.vlanOf(p, this.vlans);
     if (vlan < 0) return;
     if (p.buf[p.mac]! & 1) {

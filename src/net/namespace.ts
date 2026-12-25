@@ -6,7 +6,7 @@ import { Addresses } from './addresses.ts';
 import type { Bridge, FdbEntry } from './bridge.ts';
 import type { Ip } from './addr.ts';
 import { NetSettings } from './conf.ts';
-import { AF_INET, AF_INET6, ETH_P_8021AD, ETH_P_8021Q, ETH_P_ARP, ETH_P_IP, ETH_P_IPV6, IFF_UP, PACKET_MULTICAST } from './constants.ts';
+import { AF_INET, AF_INET6, ETH_P_802_2, ETH_P_ARP, ETH_P_IP, ETH_P_IPV6, IFF_UP, PACKET_MULTICAST, PACKET_OTHERHOST } from './constants.ts';
 import { Loopback, OPER_UP, Vlan } from './device.ts';
 import type { Address, NetDevice } from './device.ts';
 import type { Route, Rule } from './fib.ts';
@@ -18,6 +18,7 @@ import type { Neighbour } from './neighbour.ts';
 import { deviceUevent } from './netlink/uevent.ts';
 import type { NetlinkHub } from './netlink/socket.ts';
 import type { Netfilter } from './nf/hooks.ts';
+import { isTagType } from './packet.ts';
 import type { Packet } from './packet.ts';
 import { PacketTaps } from './packet-socket.ts';
 import { RawSockets } from './raw.ts';
@@ -303,27 +304,36 @@ export class NetNamespace {
     }
     const { stats } = dev;
     stats.rxPackets++;
-    if (dev !== this.lo) stats.rxBytes += p.length;
+    if (!dev.receivesBare) stats.rxBytes += p.length;
     if (!dev.parse(p)) {
       stats.rxErrors++;
       return;
     }
-    // The loopback device has no real frames, so it counts packets without their header.
-    if (dev === this.lo) stats.rxBytes += p.length;
+    if (dev.receivesBare) stats.rxBytes += p.length;
+    if (dev.framed && p.vlan < 0 && isTagType(p.protocol) && !p.takeTag()) return;
     if (p.kind === PACKET_MULTICAST) stats.rxMulticast++;
-    if (this.taps.active) this.taps.received(p, dev, true);
+    // Whoever listens to everything counts as a taker, but not of the inside of a tagged frame.
+    const heard = this.taps.active && this.taps.received(p, dev, true) && p.vlan < 0;
     if (this.filter?.seesDevices) {
       const q = this.filter.passDevice(false, p, dev);
       if (q === null) return;
       p = q;
     }
-    if ((p.protocol === ETH_P_8021Q || p.protocol === ETH_P_8021AD) && dev.uppers.size > 0 && Vlan.accept(p, dev)) return;
+    if (p.vlan >= 0 && Vlan.accept(p, dev)) return;
     if (dev.intercept !== null && dev.intercept(p)) return;
-    if (this.taps.active) this.taps.received(p, dev, false);
+    // The number 0 only gives a priority. Any other belongs to a network that we are not part of.
+    while (p.vlan >= 0) {
+      const foreign = (p.vlan & 0xfff) !== 0;
+      p.vlan = -1;
+      if (foreign) p.kind = PACKET_OTHERHOST;
+      else if (isTagType(p.protocol) && (!p.takeTag() || Vlan.accept(p, dev))) return;
+    }
+    const taken = this.taps.active && this.taps.received(p, dev, false);
     if (p.protocol === ETH_P_IP) this.ip4.receive(p, dev);
     else if (p.protocol === ETH_P_IPV6) this.ip6.receive(p, dev);
     else if (p.protocol === ETH_P_ARP) this.ip4.arp.receive(p, dev);
-    else stats.rxDropped++;
+    // Control frames for bridges are for LLC, which has nothing to say here.
+    else if (!heard && !taken && p.protocol !== ETH_P_802_2) stats.rxDropped++;
   }
 
   // ---- things sockets need

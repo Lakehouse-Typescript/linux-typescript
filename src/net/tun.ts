@@ -128,11 +128,13 @@ export class TunDevice extends NetDevice {
       return;
     }
     leaveHost(p);
-    if (!q.enqueue(p)) {
-      this.stats.txPackets--;
-      this.stats.txBytes -= p.length;
-      this.stats.txDropped++;
-    }
+    p.putTag();
+    if (!q.enqueue(p)) this.stats.txDropped++;
+  }
+  /** What counts as sent is what a program has read. */
+  protected override countSent(): void {}
+  wasRead(p: Packet): void {
+    super.countSent(p);
   }
   override removed(): void {
     for (const f of [...this.queues, ...this.idle]) f.lost();
@@ -235,6 +237,7 @@ export class TunFile extends OpenFile {
     const head = new StructWriter((dev.mode & IFF_NO_PI ? 0 : 4) + (dev.mode & IFF_VNET_HDR ? this.vnetSize : 0));
     if (buf.left < head.bytes.length) return -EINVAL;
     const size = p.length;
+    dev.wasRead(p);
     if (!(dev.mode & IFF_NO_PI)) {
       head.u16(buf.left < head.bytes.length + size ? PI_STRIPPED : 0);
       head.bytes[2] = p.protocol >> 8;

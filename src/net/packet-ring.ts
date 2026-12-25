@@ -160,6 +160,7 @@ export interface Taken {
   header: number;
   from: Uint8Array;
   vlan: number;
+  vlanType: number;
   stamp: bigint;
   hash: number;
 }
@@ -213,7 +214,7 @@ export class SlotRing extends Ring implements ReceiveRing {
     memory.set32(at + 16, old ? Math.floor(fraction / 1000) : fraction);
     if (!old) {
       memory.set16(at + 20, Math.max(p.vlan, 0));
-      memory.set16(at + 22, p.vlan >= 0 ? 0x8100 : 0);
+      memory.set16(at + 22, p.vlan >= 0 ? p.vlanType : 0);
       memory.set32(at + 24, 0);
     }
     // The status goes last. That is what the program waits for.
@@ -313,7 +314,7 @@ export class BlockRing extends Ring implements ReceiveRing {
     memory.set16(at + 26, net);
     memory.set32(at + 28, shape.features & 1 ? p.hash : 0);
     memory.set32(at + 32, Math.max(p.vlan, 0));
-    memory.set32(at + 36, p.vlan >= 0 ? 0x8100 : 0);
+    memory.set32(at + 36, p.vlan >= 0 ? p.vlanType : 0);
     memory.clear(at + 40, 8);
     memory.write(at + HEADER[TPACKET_V3]!, p.from.subarray(0, LINK_ADDRESS));
     memory.write(at + mac, data);

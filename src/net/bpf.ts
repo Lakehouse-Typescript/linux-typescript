@@ -32,6 +32,7 @@ export interface FilterContext {
   hatype?: number;
   mark?: number;
   vlan?: number;
+  vlanType?: number;
 }
 
 const MAX_LENGTH = 4096;
@@ -218,7 +219,7 @@ function ancillary(c: FilterContext, what: number): number {
     case 48: return c.vlan !== undefined && c.vlan >= 0 ? 1 : 0;
     case 52: return c.payload ?? 0;
     case 56: return Math.floor(Math.random() * 2 ** 32);
-    case 60: return c.vlan !== undefined && c.vlan >= 0 ? 0x8100 : 0;
+    case 60: return c.vlan !== undefined && c.vlan >= 0 ? (c.vlanType ?? 0) : 0;
     default: return -1;
   }
 }

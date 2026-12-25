@@ -40,7 +40,7 @@ export class SocketProgram {
     if (c.vlan !== undefined && c.vlan >= 0) {
       view.setUint32(20, 1, true);
       view.setUint32(24, c.vlan, true);
-      view.setUint32(28, 0x0081, true);
+      view.setUint16(28, c.vlanType ?? 0);
     }
     view.setUint32(40, c.ifindex ?? 0, true);
     const bytes = c.whole ?? c.data;

@@ -22,7 +22,7 @@ import type { NetNamespace } from './namespace.ts';
 import { finishAnySum } from './offload.ts';
 import { BlockRing, readShape, RingMemory, SendRing, SlotRing, TPACKET_V3 } from './packet-ring.ts';
 import type { ReceiveRing } from './packet-ring.ts';
-import { Packet } from './packet.ts';
+import { behindTags, ethertype, isTagType, Packet } from './packet.ts';
 import { linkAddress } from './sockaddr.ts';
 import { classicProgram } from './sockopt.ts';
 import type { OptionInput, OptionValue } from './sockopt.ts';
@@ -69,6 +69,7 @@ interface Seen {
   net: number;
   mac: number;
   vlan: number;
+  vlanType: number;
   stamp: bigint;
 }
 
@@ -110,7 +111,7 @@ export class PacketSocket extends Socket {
       if (this.auxdata) {
         const w = new StructWriter(20);
         w.u32(STATUS_USER | (p.vlan >= 0 ? STATUS_VLAN : 0)).u32(p.length).u32(this.inbox.peek()!.data.length);
-        w.u16(p.mac).u16(p.net).u16(Math.max(p.vlan, 0)).u16(p.vlan >= 0 ? C.ETH_P_8021Q : 0);
+        w.u16(p.mac).u16(p.net).u16(Math.max(p.vlan, 0)).u16(p.vlan >= 0 ? p.vlanType : 0);
         m.controls.push(control(C.SOL_PACKET, AUXDATA, w.bytes));
       }
     });
@@ -190,8 +191,9 @@ export class PacketSocket extends Socket {
       p.mac = p.off;
       p.net = p.off + header;
       // What the program says counts, even when the frame says something else.
-      p.protocol = header && (protocol === 0 || protocol === C.ETH_P_ALL) ? get16(p.buf, p.off + 12) : protocol;
-      if (size > dev.mtu + header + (p.protocol === C.ETH_P_8021Q || p.protocol === C.ETH_P_8021AD ? 4 : 0)) return -EMSGSIZE;
+      p.protocol = header && (protocol === 0 || protocol === C.ETH_P_ALL) ? ethertype(p.buf, p.off) : protocol;
+      if (size > dev.mtu + header + (isTagType(p.protocol) ? 4 : 0)) return -EMSGSIZE;
+      if (header) p.net = behindTags(p.buf, p.net, p.end, p.protocol).at;
     } else {
       if (size > dev.mtu) return -EMSGSIZE;
       dev.frame(p, protocol, to ?? new Uint8Array(6));
@@ -207,7 +209,6 @@ export class PacketSocket extends Socket {
 
   /** A frame passed by. */
   offer(p: Packet, dev: NetDevice, kind: number): void {
-    if (this.dev !== null && this.dev !== dev) return;
     if (kind === C.PACKET_OUTGOING && (this.ignoreOutgoing || p.sock === this)) return;
     p.flatten();
     const start = this.type === C.SOCK_RAW && p.mac >= 0 ? p.mac : p.net;
@@ -215,13 +216,19 @@ export class PacketSocket extends Socket {
     let keep = all.length;
     if (this.filter) {
       keep = this.filter.program.run({ ...contextOf(p, 0, start), kind, ifindex: dev.index, hatype: dev.type });
-      if (keep === 0) return;
       keep = Math.min(keep, all.length);
     }
+    if (keep === 0) return;
     this.received++;
-    const from = linkAddress(p.protocol, dev.index, dev.type, kind, dev.framed && p.mac >= 0 ? p.buf.slice(p.mac + 6, p.mac + 12) : new Uint8Array(0));
+    let { protocol, vlan, vlanType } = p;
+    if (this.type !== C.SOCK_RAW && isTagType(protocol) && dev.framed && p.mac >= 0) {
+      // Without the link header the program could not tell what this is.
+      if (vlan < 0) [vlan, vlanType] = [get16(p.buf, p.mac + 14), protocol];
+      protocol = behindTags(p.buf, p.mac + 14, p.end, protocol).type;
+    }
+    const from = linkAddress(protocol, dev.index, dev.type, kind, dev.framed && p.mac >= 0 ? p.buf.slice(p.mac + 6, p.mac + 12) : new Uint8Array(0));
     if (p.stamp === 0n) p.stamp = this.ns.kernel.realtime();
-    const seen: Seen = { from, length: all.length, net: p.net - start, mac: 0, vlan: p.vlan, stamp: p.stamp };
+    const seen: Seen = { from, length: all.length, net: p.net - start, mac: 0, vlan, vlanType, stamp: p.stamp };
     if (this.receiveRing) {
       // The program may ask for a full copy of what does not fit.
       const { receiveRing: ring } = this;
@@ -229,7 +236,7 @@ export class PacketSocket extends Socket {
       const copied = keep > ring.room(header, this.reserve) && (this.settings.get(COPY_THRESH) ?? 0) > 0
         && this.inbox.push(seen, all.slice(0, keep), chargeFor(keep));
       const hash = ring.shape.features & 1 ? flowHash(p) : 0;
-      if (ring.take({ data: all.subarray(0, keep), length: all.length, header, from, vlan: p.vlan, stamp: p.stamp, hash }, this.reserve, this.lost > 0, copied)) {
+      if (ring.take({ data: all.subarray(0, keep), length: all.length, header, from, vlan, vlanType, stamp: p.stamp, hash }, this.reserve, this.lost > 0, copied)) {
         if (ring.shape.version !== TPACKET_V3) this.incoming.wake(POLLIN | POLLRDNORM);
       } else this.lost++;
       return;
@@ -479,27 +486,33 @@ export class PacketTaps {
     if (p.unsummed) finishAnySum(p);
     s.offer(p, dev, kind);
   }
-  private showAll(p: Packet, dev: NetDevice, kind: number, wants: (s: PacketSocket) => boolean): void {
+  /** Returns whether anybody was there. */
+  private showAll(p: Packet, dev: NetDevice, kind: number, wants: (s: PacketSocket) => boolean): boolean {
     let served: Set<Fanout> | null = null;
+    let shown = false;
     for (const s of [...this.sockets]) {
       if (!wants(s)) continue;
       const { fanout } = s;
       if (!fanout) {
+        if (s.dev !== null && s.dev !== dev) continue;
         this.show(s, p, dev, kind);
+        shown = true;
         continue;
       }
       if (served?.has(fanout) || (fanout.dev !== null && fanout.dev !== dev)) continue;
       (served ??= new Set()).add(fanout);
       this.show(fanout.choose(p), p, dev, kind);
+      shown = true;
     }
+    return shown;
   }
   /** A frame leaves. Only sockets for all protocols see those. */
   sent(p: Packet, dev: NetDevice): void {
     this.showAll(p, dev, C.PACKET_OUTGOING, (s) => s.wanted === C.ETH_P_ALL);
   }
   /** A frame came in. Sockets for all protocols see it before bridges and VLANs, the others after them. */
-  received(p: Packet, dev: NetDevice, everything: boolean): void {
-    this.showAll(p, dev, p.kind, (s) => (everything ? s.wanted === C.ETH_P_ALL : s.wanted === p.protocol));
+  received(p: Packet, dev: NetDevice, everything: boolean): boolean {
+    return this.showAll(p, dev, p.kind, (s) => (everything ? s.wanted === C.ETH_P_ALL : s.wanted === p.protocol));
   }
 
   deviceGone(dev: NetDevice): void {

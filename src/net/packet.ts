@@ -1,7 +1,7 @@
 /** A packet on its way through the network. */
 import type { Ip } from './addr.ts';
 import { fold, get16, put16, sum } from './checksum.ts';
-import { ETH_P_IP, IPPROTO_UDPLITE, PACKET_HOST } from './constants.ts';
+import { ETH_P_8021AD, ETH_P_8021Q, ETH_P_802_2, ETH_P_802_3, ETH_P_IP, IPPROTO_UDPLITE, PACKET_HOST } from './constants.ts';
 import type { NetDevice } from './device.ts';
 import type { Flow } from './nf/flow.ts';
 import type { Socket } from './socket.ts';
@@ -39,8 +39,9 @@ export class Packet {
   priority = 0;
   /** Arrival, nanoseconds since 1970. 0 when nobody asked. */
   stamp = 0n;
-  /** VLAN tag that was taken off, or -1. */
+  /** The VLAN tag that travels next to a frame, priority and number, or -1. Its type is in `vlanType`. */
   vlan = -1;
+  vlanType = 0;
   /** Sender on this machine. */
   sock: Socket | null = null;
   /** The connection it belongs to, if it is one of our segments. */
@@ -110,6 +111,33 @@ export class Packet {
     this.off -= n;
   }
 
+  /** Move the VLAN tag of a frame, whose link header was looked at, next to it. Returns false when the frame ends too early. */
+  takeTag(): boolean {
+    // The type that follows it, and at least two bytes more.
+    if (this.end - this.off < 6) this.flatten();
+    if (this.length < 6) return false;
+    this.vlan = get16(this.buf, this.off);
+    this.vlanType = this.protocol;
+    this.buf.copyWithin(this.mac + 4, this.mac, this.mac + 12);
+    this.mac += 4;
+    this.off += 4;
+    this.net = this.off;
+    this.protocol = ethertype(this.buf, this.mac);
+    return true;
+  }
+  /** Write it into the frame again, for somebody who only gets the bytes. */
+  putTag(): void {
+    if (this.vlan < 0) return;
+    this.off = this.mac;
+    this.push(4);
+    this.buf.copyWithin(this.off, this.off + 4, this.off + 16);
+    put16(this.buf, this.off + 12, this.vlanType);
+    put16(this.buf, this.off + 14, this.vlan);
+    this.mac = this.off;
+    this.protocol = this.vlanType;
+    this.vlan = -1;
+  }
+
   /** Put everything into one piece. */
   flatten(): void {
     if (this.tail === null) return;
@@ -155,6 +183,7 @@ export class Packet {
     p.priority = this.priority;
     p.stamp = this.stamp;
     p.vlan = this.vlan;
+    p.vlanType = this.vlanType;
     p.sock = this.sock;
     p.conn = this.conn;
     p.flow = this.flow;
@@ -237,4 +266,19 @@ export function checkSum(p: Packet, protocol: number): boolean {
   return messageSum(p, protocol) === 0xffff;
 }
 
-export const ethertype = (b: Uint8Array, mac: number): number => get16(b, mac + 12);
+export function ethertype(b: Uint8Array, mac: number): number {
+  const type = get16(b, mac + 12);
+  if (type >= 0x600) return type;
+  // Small numbers are the length of a frame as in IEEE 802.3. Novell put nothing in front of its packets, which begin with 0xffff.
+  return b[mac + 14] === 0xff && b[mac + 15] === 0xff ? ETH_P_802_3 : ETH_P_802_2;
+}
+export const isTagType = (type: number): boolean => type === ETH_P_8021Q || type === ETH_P_8021AD;
+/** The type of what the VLAN tags at `at` belong to, and where that begins. 0 when the frame ends before. */
+export function behindTags(b: Uint8Array, at: number, end: number, type: number): { type: number; at: number } {
+  while (isTagType(type)) {
+    if (at + 4 > end) return { type: 0, at };
+    type = get16(b, at + 2);
+    at += 4;
+  }
+  return { type, at };
+}
