@@ -77,7 +77,7 @@ function writersOf(t: Task, sb: SuperBlock): number {
 
 function reconfigure(t: Task, m: MountNode, readOnly: boolean, options: ByteString): void {
   const { sb } = m;
-  if (!t.cred.capable(21, sb.userns ?? t.kernel.initUserns)) fail(EPERM);
+  if (!t.capable(21, sb.userns ?? t.kernel.initUserns)) fail(EPERM);
   if (readOnly && !sb.readOnly) {
     if (writersOf(t, sb) > 0) fail(EBUSY);
     t.kernel.filesystems.writeOut(sb);
@@ -214,7 +214,7 @@ function umount(t: Task, target: number, flags: number): number {
   const m = place.mount;
   if (!isMountPoint(place) || !ours(t, m) || m.locked) fail(EINVAL);
   mayRearrange(t);
-  if (flags & MNT_FORCE && !t.cred.capable(21, t.kernel.initUserns)) fail(EPERM);
+  if (flags & MNT_FORCE && !t.capable(21, t.kernel.initUserns)) fail(EPERM);
   if (flags & MNT_EXPIRE) {
     if (flags & (MNT_FORCE | MNT_DETACH) || samePlace(place, t.fs.root)) fail(EINVAL);
     if (m.busy || m.children.size > 0) fail(EBUSY);
@@ -229,6 +229,7 @@ function umount(t: Task, target: number, flags: number): number {
     return 0;
   }
   if (!m.parent) fail(EINVAL);
+  t.kernel.accounting.unmounting(t, m);
   detachMount(m, (flags & MNT_DETACH) !== 0);
   return 0;
 }
@@ -505,7 +506,7 @@ function configure(t: Task, fd: number, cmd: number, keyAt: number, value: numbe
   const options = c.options.join(',');
   if (cmd === 7) {
     if (!c.target) return fail(EINVAL);
-    if (!t.cred.capable(21, c.target.mount.sb.userns ?? t.kernel.initUserns)) fail(EPERM);
+    if (!t.capable(21, c.target.mount.sb.userns ?? t.kernel.initUserns)) fail(EPERM);
     mayRearrange(t);
     reconfigure(t, c.target.mount, c.readOnly, options);
     c.options.length = 0;

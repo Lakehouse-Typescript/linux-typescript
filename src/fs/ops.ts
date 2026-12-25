@@ -923,7 +923,7 @@ export class FileOps {
   }
 
   listXattr(t: Task, place: Place): ByteString[] {
-    return place.dentry.inode.listXattr().filter((n) => !n.startsWith('trusted.') || t.capable(CAP_SYS_ADMIN));
+    return place.dentry.inode.listXattr().filter((n) => !n.startsWith('trusted.') || t.cred.capable(CAP_SYS_ADMIN, this.kernel.initUserns));
   }
 
   mayChangeFlags(t: Task, place: Place): void {

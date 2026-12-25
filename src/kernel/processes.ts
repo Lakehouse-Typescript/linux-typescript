@@ -29,6 +29,7 @@ import {
   SIGCONT,
   SIGHUP,
   SIGKILL,
+  sigBit,
 } from './signals.ts';
 import type { SigInfo } from './signals.ts';
 import { addUsage, FsContext, Process, SCHED_DEADLINE, SCHED_FIFO, SCHED_OTHER, SCHED_RR, SignalHandlers, Task } from './task.ts';
@@ -356,6 +357,7 @@ export class Processes {
     if (t.tracing) yield* t.tracing.exitStop(t, status);
     t.exited = true;
     t.exitStatus = status;
+    const killed = (status & 0x7f) !== 0 || (t.pending.set & sigBit(SIGKILL)) !== 0n;
     t.pending.clear();
 
     this.kernel.futexes.threadExit(t);
@@ -367,8 +369,12 @@ export class Processes {
       p.exitStatus = status;
     }
     if (last) p.pastUsage.maxRss = Math.max(p.pastUsage.maxRss, (t.space?.peakRss ?? 0) * 4);
+    this.kernel.accounting.ended(t, killed, last);
     // The last process of a pid namespace takes everybody else along.
-    if (last && p.isInit && p.pid.ns.parent) yield* this.emptyNamespace(t, p.pid.ns);
+    if (last && p.isInit && p.pid.ns.parent) {
+      yield* this.emptyNamespace(t, p.pid.ns);
+      this.kernel.accounting.stop(t, p.pid.ns);
+    }
 
     const space = t.space!;
     p.pastUsage.minorFaults += last ? space.minorFaults : 0;

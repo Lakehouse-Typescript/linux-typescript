@@ -181,19 +181,17 @@ export class PipeQuota {
   }
   create(t: TaskContext): Pipe {
     const user = t.cred.uid;
-    let slots = t.capable(CAP_SYS_RESOURCE) ? DEFAULT_SLOTS : Math.min(DEFAULT_SLOTS, Math.floor(this.maxSize / SLOT));
-    if (!PipeQuota.unlimited(t)) {
-      const have = this.pages.get(user) ?? 0;
-      if (this.soft > 0 && have + slots > this.soft) slots = Math.min(slots, 2);
-      if (this.hard > 0 && have + slots > this.hard) fail(ENFILE);
-    }
+    let slots = DEFAULT_SLOTS;
+    if (slots * SLOT > this.maxSize && !t.capable(CAP_SYS_RESOURCE)) slots = Math.floor(this.maxSize / SLOT);
+    const have = this.pages.get(user) ?? 0;
+    if (this.soft > 0 && have + slots > this.soft && !PipeQuota.unlimited(t)) slots = Math.min(slots, 2);
+    if (this.hard > 0 && have + slots > this.hard && !PipeQuota.unlimited(t)) fail(ENFILE);
     return new Pipe(this, user, slots);
   }
   mayGrow(t: TaskContext, user: number, slots: number, more: number): boolean {
     if (slots * SLOT > this.maxSize && !t.capable(CAP_SYS_RESOURCE)) return false;
-    if (PipeQuota.unlimited(t)) return true;
     const all = (this.pages.get(user) ?? 0) + more;
-    return !(this.soft > 0 && all > this.soft) && !(this.hard > 0 && all > this.hard);
+    return !((this.soft > 0 && all > this.soft) || (this.hard > 0 && all > this.hard)) || PipeQuota.unlimited(t);
   }
 }
 

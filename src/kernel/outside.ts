@@ -265,6 +265,7 @@ export class Outside {
       if (spec.terminal) this.giveTerminal(t, spec.terminal, program);
       else this.givePipes(t, program);
       yield* new Exec().run(t, { path, argv: spec.argv, envp: [...env.values()] });
+      t.usedPrivilege = false;
       this.running.set(t.process, program);
       program.events.started(t.process.pid.in(this.host.pidRef.ns), 0, '');
     } catch (e) {

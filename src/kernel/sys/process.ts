@@ -401,7 +401,7 @@ function setSecurebits(t: Task, bits: number): number {
   const locks = 0xaaa;
   if (bits & ~SECURE_ALL) fail(EPERM);
   if (((old & locks) >>> 1) & (old ^ bits) || old & locks & ~bits) fail(EPERM);
-  if (!t.cred.capable(CAP_SETPCAP, t.cred.userns)) fail(EPERM);
+  if (!t.capable(CAP_SETPCAP, t.cred.userns)) fail(EPERM);
   setCred(t, { securebits: bits });
   return 0;
 }
@@ -424,7 +424,7 @@ function setSeccomp(t: Task, mode: number, filter: number, flags: number): numbe
   const length = t.mem.readU16(filter);
   const program = t.mem.readU64(filter + 8);
   if (length === 0 || length > 4096) fail(EINVAL);
-  if (!t.noNewPrivs && !t.cred.capable(CAP_SYS_ADMIN, t.cred.userns)) fail(EACCES);
+  if (!t.noNewPrivs && !t.capable(CAP_SYS_ADMIN, t.cred.userns)) fail(EACCES);
   if (t.seccomp?.strict) fail(EINVAL);
   const raw = t.mem.read(program, length * 8);
   const listener = flags & NEW_LISTENER ? new NotifyFile(t.kernel) : null;
@@ -504,7 +504,7 @@ function prctl(t: Task, option: number, a: number, b: number, c: number, d: numb
       if (a < 0 || a > CAP_LAST) fail(EINVAL);
       return t.cred.bounding & capBit(a) ? 1 : 0;
     case 24:
-      if (!t.cred.capable(CAP_SETPCAP, t.cred.userns)) fail(EPERM);
+      if (!t.capable(CAP_SETPCAP, t.cred.userns)) fail(EPERM);
       if (a < 0 || a > CAP_LAST) fail(EINVAL);
       setCred(t, { bounding: t.cred.bounding & ~capBit(a) });
       return 0;

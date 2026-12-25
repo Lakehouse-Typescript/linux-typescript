@@ -85,7 +85,7 @@ export class Subject {
   /** The files that describe its memory are also there for those who measure the system. */
   survey(t: Task): void {
     const { initUserns } = this.fs.kernel;
-    if (!t.capable(CAP_PERFMON, initUserns) && !t.capable(CAP_SYS_ADMIN, initUserns)) this.inspect(t);
+    if (!mayInspect(t, this.task) && !t.capable(CAP_PERFMON, initUserns) && !t.capable(CAP_SYS_ADMIN, initUserns)) fail(EACCES);
   }
 }
 
@@ -968,7 +968,7 @@ const PER_PROCESS: Record<string, Maker> = {
 /** See "/proc/[pid]/timens_offsets" in time_namespaces(7). */
 function setTimeOffsets(t: Task, who: Subject, v: string): Maybe<void> {
   const time = who.task.ns.timeForChildren;
-  if (!t.cred.capable(25, time.userns)) fail(EPERM);
+  if (!t.capable(25, time.userns)) fail(EPERM);
   if (time.sealed) fail(EACCES);
   const changes: [string, number][] = [];
   for (const line of v.replace(/\n$/, '').split('\n')) {

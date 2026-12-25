@@ -56,13 +56,12 @@ export function mayInspect(t: Task, target: Task, realIds = false): boolean {
   const a = t.cred;
   const b = target.cred;
   if (a.domain && !a.domain.contains(b.domain)) return false;
-  if (t.cred.capable(CAP_SYS_PTRACE, b.userns)) return true;
   const uid = realIds ? a.uid : a.fsuid;
   const gid = realIds ? a.gid : a.fsgid;
-  if (uid !== b.euid || uid !== b.suid || uid !== b.uid || gid !== b.egid || gid !== b.sgid || gid !== b.gid) return false;
-  if ((target.space?.dumpable ?? 0) !== 1) return false;
+  const same = uid === b.euid && uid === b.suid && uid === b.uid && gid === b.egid && gid === b.sgid && gid === b.gid;
   // A program that kept capabilities is out of reach for one that has fewer.
-  return b.userns.isDescendantOf(a.userns) && (a.userns !== b.userns || (b.permitted & ~a.permitted) === 0n);
+  const above = b.userns.isDescendantOf(a.userns) && (a.userns !== b.userns || (b.permitted & ~a.permitted) === 0n);
+  return (same && above && target.space?.dumpable === 1) || t.capable(CAP_SYS_PTRACE, b.userns);
 }
 
 type SyscallWhere = 'none' | 'entry' | 'exit' | 'seccomp';

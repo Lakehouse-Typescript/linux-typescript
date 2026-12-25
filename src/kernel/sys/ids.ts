@@ -41,7 +41,7 @@ function fileCaps(old: Cred, next: Cred, root: number): Cred {
   return next;
 }
 
-const privileged = (t: Task, cap: number): boolean => t.cred.capable(cap, t.cred.userns);
+const privileged = (t: Task, cap: number): boolean => t.capable(cap, t.cred.userns);
 /** -1 keeps the value. */
 const uidArg = (t: Task, id: number): number => ((id | 0) === -1 ? -1 : t.cred.userns.needUid(id));
 const gidArg = (t: Task, id: number): number => ((id | 0) === -1 ? -1 : t.cred.userns.needGid(id));

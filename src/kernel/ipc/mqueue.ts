@@ -204,7 +204,7 @@ class QueueDir extends VirtualDir {
   }
   make(t: Task, name: ByteString, mode: number, owner: Owner, wanted: Attributes | null): QueueInode {
     const { ns } = this.sb;
-    if (this.count >= ns.mqQueuesMax && !t.cred.capable(CAP_SYS_RESOURCE, this.sb.kernel.initUserns)) fail(ENOSPC);
+    if (this.count >= ns.mqQueuesMax && !t.capable(CAP_SYS_RESOURCE, this.sb.kernel.initUserns)) fail(ENOSPC);
     const a = wanted ?? { maxMessages: Math.min(ns.mqMsgMax, ns.mqMsgDefault), messageSize: Math.min(ns.mqMsgSizeMax, ns.mqMsgSizeDefault) };
     const cost = a.maxMessages * (a.messageSize + OVERHEAD) + Math.min(a.maxMessages, PRIORITIES) * OVERHEAD;
     const { charged } = this.sb.kernel.messageQueues;
@@ -288,7 +288,7 @@ function attributesArg(t: Task, addr: number): Attributes | null {
 }
 function checkAttributes(t: Task, a: Attributes): void {
   const { ipc } = t.ns;
-  const free = t.cred.capable(CAP_SYS_RESOURCE, t.kernel.initUserns);
+  const free = t.capable(CAP_SYS_RESOURCE, t.kernel.initUserns);
   if (a.maxMessages <= 0 || a.messageSize <= 0) fail(EINVAL);
   if (a.maxMessages > (free ? HARD_MSGMAX : ipc.mqMsgMax) || a.messageSize > (free ? HARD_MSGSIZEMAX : ipc.mqMsgSizeMax)) fail(EINVAL);
 }

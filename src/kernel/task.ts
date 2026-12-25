@@ -187,6 +187,8 @@ export class Process {
   /** Bytes, for /proc/PID/io. */
   readonly io = { readChars: 0, writeChars: 0, readCalls: 0, writeCalls: 0, readBytes: 0, writeBytes: 0, cancelledWriteBytes: 0 };
   coreDumping = false;
+  /** ac_flag of the threads that are gone, see acct(5). */
+  accountFlags = 0;
 
   constructor(kernel: Kernel, pid: Pid, parent: Process | null, group: Pid, session: Pid, limits: Limit[], exitSignal: number) {
     this.kernel = kernel;
@@ -283,6 +285,8 @@ export class Task implements TaskContext, HeapItem, Waiter {
   deadline = { runtime: 0, deadline: 0, period: 0, flags: 0, left: 0, due: 0 };
   /** Position in the queue of equal real-time priority. */
   queued = false;
+  /** A capability made a difference, for process accounting. */
+  usedPrivilege = false;
   timerSlack = 50000;
   /** What prctl(PR_SET_TIMERSLACK, 0) goes back to: the value of the creating thread. */
   defaultSlack = 50000;
@@ -450,11 +454,11 @@ export class Task implements TaskContext, HeapItem, Waiter {
   // ---- rights and limits
 
   capable(cap: number, ns: UserNamespace = this.kernel.initUserns): boolean {
-    return this.cred.capable(cap, ns);
+    return this.cred.capable(cap, ns) && (this.usedPrivilege = true);
   }
   /** Capability over a file: its owner has to exist in the caller's user namespace. */
   capableOver(cap: number, owner: Owner): boolean {
-    return this.cred.capableOver(cap, owner);
+    return this.cred.capableOver(cap, owner) && (this.usedPrivilege = true);
   }
   limit(resource: number): number {
     return this.process.limits[resource]!.soft;

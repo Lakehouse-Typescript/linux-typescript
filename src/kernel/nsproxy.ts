@@ -42,7 +42,10 @@ export function makeNamespaces(t: Task, flags: number, cred: Cred, fs: FsContext
   const want = (bit: number): boolean => has(flags, bit);
   const { userns } = cred;
   const any = CLONE_NEW_ALL & ~CLONE_NEWUSER;
-  if (((flags % 2 ** 32) & any) !== 0 && !cred.capable(CAP_SYS_ADMIN, userns)) fail(EPERM);
+  if (((flags % 2 ** 32) & any) !== 0) {
+    if (!cred.capable(CAP_SYS_ADMIN, userns)) fail(EPERM);
+    t.usedPrivilege = true;
+  }
   const old = t.ns;
   if (want(CLONE_NEWPID)) {
     if (old.pidForChildren.level >= MAX_LEVEL) fail(ENOSPC);
@@ -141,6 +144,7 @@ function enter(t: Task, list: AnyNamespace[]): void {
   let next: Namespaces = t.ns;
   let place: MountNode | null = null;
   const alone = t.process.tasks.size === 1;
+  t.usedPrivilege = true;
   for (const target of list) {
     if (target.kind === 'user') {
       const { ns } = target;

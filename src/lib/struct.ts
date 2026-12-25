@@ -42,6 +42,11 @@ export class StructWriter {
     this.pos += 8;
     return this;
   }
+  f32(v: number): this {
+    this.dv.setFloat32(this.pos, v, true);
+    this.pos += 4;
+    return this;
+  }
   raw(b: Uint8Array): this {
     this.bytes.set(b, this.pos);
     this.pos += b.length;

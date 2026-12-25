@@ -52,7 +52,7 @@ export abstract class IpcObject {
   }
   /** For IPC_SET and IPC_RMID. */
   demandOwner(t: Task): void {
-    if (t.cred.euid !== this.uid && t.cred.euid !== this.cuid && !t.cred.capable(CAP_SYS_ADMIN, this.owner)) fail(EPERM);
+    if (t.cred.euid !== this.uid && t.cred.euid !== this.cuid && !t.capable(CAP_SYS_ADMIN, this.owner)) fail(EPERM);
   }
   /** struct ipc_perm */
   writePerm(t: Task, w: StructWriter, extraMode = 0): StructWriter {

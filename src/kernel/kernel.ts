@@ -22,6 +22,7 @@ import type { AddressSpace, Machine } from '../mm/address-space.ts';
 import { PhysMem } from '../mm/phys.ts';
 import { PageNeeded } from '../mm/watch.ts';
 import type { LateStore, WatchedChange } from '../mm/watch.ts';
+import { Accounting } from './acct.ts';
 import type { Bpf } from './bpf/programs.ts';
 import type { CgroupTree } from './cgroup.ts';
 import { Keys } from './keys.ts';
@@ -112,6 +113,7 @@ export class Kernel implements KernelServices, Machine, CpuHost {
   bpf!: Bpf;
   messageQueues!: MqFsType;
   readonly keys = new Keys(this);
+  readonly accounting = new Accounting(this);
   vdso!: Vdso;
   initUserns!: UserNamespace;
   initPidns!: PidNamespace;

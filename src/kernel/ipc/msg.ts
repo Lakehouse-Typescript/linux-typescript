@@ -156,7 +156,7 @@ export function msgctl(t: Task, id: number, cmd: number, buf: number): number {
       const q = ns.msgs.get(id);
       q.demandOwner(t);
       const maxBytes = new StructReader(bytes).at(48 + 40).u64();
-      if (maxBytes > ns.msgMnb && !t.cred.capable(CAP_SYS_RESOURCE, ns.userns)) fail(EPERM);
+      if (maxBytes > ns.msgMnb && !t.capable(CAP_SYS_RESOURCE, ns.userns)) fail(EPERM);
       q.setPerm(t, bytes);
       q.maxBytes = maxBytes;
       q.room.wakeAll();

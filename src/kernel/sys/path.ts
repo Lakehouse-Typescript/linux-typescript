@@ -467,7 +467,7 @@ export const pathCalls: Table = {
     const place = walk(t, pathArg(t, path));
     if (!isDir(place.dentry.inode.mode)) fail(ENOTDIR);
     demand(t, place, MAY_EXEC);
-    if (!t.cred.capable(CAP_SYS_CHROOT, t.cred.userns)) fail(EPERM);
+    if (!t.capable(CAP_SYS_CHROOT, t.cred.userns)) fail(EPERM);
     t.fs.setRoot(place);
     return 0;
   },

@@ -13,6 +13,7 @@ import type { Limit } from '../limits.ts';
 import type { Task } from '../task.ts';
 import { ProcessTimers } from '../timers.ts';
 import type { Blocking } from '../wait.ts';
+import { pathArg } from './common.ts';
 import type { Table } from './common.ts';
 import { usageBytes } from './process.ts';
 
@@ -296,7 +297,12 @@ export const systemCalls: Table = {
     return 0;
   },
 
-  acct: refuse(CAP_SYS_PACCT),
+  acct: (t, path) => {
+    if (!t.capable(CAP_SYS_PACCT)) fail(EPERM);
+    if (path !== 0) return t.kernel.accounting.start(t, pathArg(t, path));
+    t.kernel.accounting.stop(t, t.pidRef.ns);
+    return 0;
+  },
   init_module: (t) => (t.capable(CAP_SYS_MODULE) ? fail(ENOEXEC) : fail(EPERM)),
   finit_module: (t) => (t.capable(CAP_SYS_MODULE) ? fail(ENOEXEC) : fail(EPERM)),
   delete_module: (t, name) => {

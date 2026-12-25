@@ -22,7 +22,7 @@ function taskArg(t: Task, pid: number): Task {
 /** May `t` change how `target` is scheduled? */
 function mayChange(t: Task, target: Task): boolean {
   const { euid } = t.cred;
-  return euid === target.cred.uid || euid === target.cred.euid || t.cred.capable(CAP_SYS_NICE, target.cred.userns);
+  return euid === target.cred.uid || euid === target.cred.euid || t.capable(CAP_SYS_NICE, target.cred.userns);
 }
 const mayNice = (t: Task, nice: number): boolean => 20 - nice <= t.limit(RLIMIT_NICE) || t.capable(CAP_SYS_NICE);
 

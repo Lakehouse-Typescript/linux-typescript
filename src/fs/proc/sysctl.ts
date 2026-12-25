@@ -130,7 +130,7 @@ function table(fs: ProcFs): Record<string, Sysctl> {
     words: true,
     read: (t) => `${t.ns.uts[name]}\n`,
     write: (t, text) => {
-      if (!t.cred.capable(CAP_SYS_ADMIN, t.ns.uts.userns)) fail(EPERM);
+      if (!t.capable(CAP_SYS_ADMIN, t.ns.uts.userns)) fail(EPERM);
       t.ns.uts[name] = line(text).slice(0, 64);
     },
   });
@@ -141,6 +141,7 @@ function table(fs: ProcFs): Record<string, Sysctl> {
   let logged = SECCOMP_ACTIONS.replace(' allow', '');
 
   const out: Record<string, Sysctl> = {
+    'kernel/acct': list(() => s.acct, (v) => void (s.acct = v)),
     'kernel/arch': fixed('riscv64'),
     'kernel/cap_last_cap': fixed(40),
     'kernel/cad_pid': { ...kept(1), mode: 0o600 },
@@ -170,7 +171,7 @@ function table(fs: ProcFs): Record<string, Sysctl> {
       read: (t) => `${t.pidRef.ns.last}\n`,
       write: (t, v) => {
         const { ns } = t.pidRef;
-        if (!t.cred.capable(CAP_SYS_ADMIN, ns.userns) && !t.cred.capable(CAP_CHECKPOINT_RESTORE, ns.userns)) fail(EPERM);
+        if (!t.capable(CAP_SYS_ADMIN, ns.userns) && !t.capable(CAP_CHECKPOINT_RESTORE, ns.userns)) fail(EPERM);
         ns.last = parseNumber(v, { min: 0, max: ns.max });
       },
       mode: 0o666,

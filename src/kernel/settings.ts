@@ -40,6 +40,8 @@ export class Settings {
   dirtyWritebackCentisecs = 500;
   leaseBreakTime = 45;
   printk = [4, 4, 1, 7];
+  /** Free space in percent where process accounting goes on and where it pauses, and the seconds between two looks. */
+  acct = [4, 2, 30];
   sysctlWritesStrict = 1;
   dmesgRestrict = 0;
   panicOnOops = 0;

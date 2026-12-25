@@ -218,7 +218,7 @@ export function shmctl(t: Task, id: number, cmd: number, buf: number): number {
     case SHM_UNLOCK: {
       const seg = ns.shm.get(id);
       const { euid } = t.cred;
-      if (!t.cred.capable(CAP_IPC_LOCK, ns.userns)) {
+      if (!t.capable(CAP_IPC_LOCK, ns.userns)) {
         if (euid !== seg.uid && euid !== seg.cuid) fail(EPERM);
         if (cmd === SHM_LOCK && t.limit(RLIMIT_MEMLOCK) === 0) fail(EPERM);
         if (cmd === SHM_LOCK && seg.size > t.limit(RLIMIT_MEMLOCK)) fail(ENOMEM);

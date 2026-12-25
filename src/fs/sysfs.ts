@@ -188,7 +188,7 @@ export class SysFs extends VirtualFs {
   private interfaceDir(d: NetDevice): VirtualDir {
     const dir = new VirtualDir(this, 0o755);
     const admin = (t: Task): void => {
-      if (!t.cred.capable(CAP_NET_ADMIN, d.ns.owner)) fail(EPERM);
+      if (!t.capable(CAP_NET_ADMIN, d.ns.owner)) fail(EPERM);
     };
     const set = (get: () => Value, max: number, put: (n: number) => void): Attribute => [get, (t, text) => {
       admin(t);
