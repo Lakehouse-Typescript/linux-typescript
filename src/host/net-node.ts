@@ -2,6 +2,7 @@
 import dgram from 'node:dgram';
 import dns from 'node:dns';
 import net from 'node:net';
+import os from 'node:os';
 import type { DatagramEvents, HostDatagrams, HostListener, HostNetwork, HostRecord, HostStream, StreamEvents } from '../net/gateway/host.ts';
 
 /** Numbers of Linux for the errors that connections have. Other systems use other numbers, but the same names. */
@@ -68,11 +69,34 @@ function datagrams(socket: dgram.Socket, events: DatagramEvents): HostDatagrams 
   };
 }
 
+/** Addresses that lead to this computer on every computer. Also finds them when written as IPv6, like ::ffff:127.0.0.1. */
+function usualAddresses(): net.BlockList {
+  const list = new net.BlockList();
+  list.addSubnet('127.0.0.0', 8);
+  list.addSubnet('0.0.0.0', 8);
+  list.addAddress('::1', 'ipv6');
+  list.addAddress('::', 'ipv6');
+  return list;
+}
+
 export class NodeNetwork implements HostNetwork {
+  private own = usualAddresses();
+  /** When to ask again, since networks come and go. */
+  private ownUntil = 0;
   /** Both kinds of address come from one question, and programs ask for both. */
   private readonly lookups = new Map<string, Promise<dns.LookupAddress[]>>();
   /** Gives up while whoever asked is still waiting. */
   private readonly resolver = new dns.promises.Resolver({ timeout: 1000, tries: 2 });
+
+  isOwn(address: string): boolean {
+    const now = Date.now();
+    if (now >= this.ownUntil) {
+      this.ownUntil = now + 5000;
+      this.own = usualAddresses();
+      for (const a of Object.values(os.networkInterfaces()).flat()) if (a) this.own.addAddress(a.address, a.family === 'IPv6' ? 'ipv6' : 'ipv4');
+    }
+    return this.own.check(address, net.isIPv6(address) ? 'ipv6' : 'ipv4');
+  }
 
   connectTcp(address: string, port: number, events: StreamEvents): HostStream {
     const socket = net.connect({ host: address, port, noDelay: true, allowHalfOpen: true });

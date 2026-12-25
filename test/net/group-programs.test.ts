@@ -7,7 +7,8 @@ import { test } from 'node:test';
 import { ARRIVING, Attachments, LEAVING } from '../../src/kernel/bpf/cgroup.ts';
 import type { SocketFacts } from '../../src/kernel/bpf/group-packets.ts';
 import type { Bpf, Program as BpfProgram } from '../../src/kernel/bpf/programs.ts';
-import type { Cgroup } from '../../src/kernel/cgroup.ts';
+import { Cgroup } from '../../src/kernel/cgroup.ts';
+import type { CgroupTree } from '../../src/kernel/cgroup.ts';
 import { AF_INET, AF_INET6, IP_RECVERR, SOCK_DGRAM, SOCK_RAW, SOCK_STREAM, SOL_IP } from '../../src/net/constants.ts';
 import { inet, nameOf, World } from './support/program.ts';
 import type { Program } from './support/program.ts';
@@ -24,11 +25,12 @@ type Judge = (ip: Uint8Array, socket: SocketFacts) => number;
 /** A world with one group that has programs. */
 class Watched {
   readonly world = new World();
-  readonly group = { parent: null, programs: undefined, removed: false } as unknown as Cgroup;
-  readonly other = { ...this.group } as Cgroup;
+  readonly top = new Cgroup({ enroll: () => 1, withdraw() {} } as unknown as CgroupTree, null, '');
+  readonly group = this.top.mkdir('watched');
+  readonly other = this.top.mkdir('other');
   /** What programs saw, in short. */
   readonly seen: string[] = [];
-  private readonly bpf: Bpf;
+  readonly bpf: Bpf;
 
   constructor() {
     this.bpf = {
@@ -38,7 +40,7 @@ class Watched {
     } as unknown as Bpf;
     Object.assign(this.world.kernel, { bpf: this.bpf });
   }
-  attach(place: number, judge: Judge): void {
+  attach(place: number, judge: Judge, group = this.group): void {
     const name = place === LEAVING ? 'out' : 'in';
     const program = {
       hold: () => program,
@@ -48,7 +50,7 @@ class Watched {
         return judge(ip, s);
       },
     } as unknown as BpfProgram;
-    Attachments.of(this.bpf, this.group).attach(place, program, null, 0, null, { relative: null, given: false }, 0n);
+    Attachments.of(this.bpf, group).attach(place, program, null, 0, null, { relative: null, given: false }, 0n);
   }
   program(group: Cgroup | null = this.group): Program {
     const p = this.world.program();
@@ -119,6 +121,31 @@ test('a socket belongs to the group where it was made', () => {
   assert.equal(nameOf(p.send(late, 'x', 0, HERE)), 'EPERM');
   Object.assign(p.task, { cgroup: w.other });
   assert.equal(nameOf(p.send(late, 'x', 0, HERE)), 'EPERM');
+});
+
+test('the programs of a removed group stay until its last socket is closed', () => {
+  const w = new Watched();
+  w.attach(LEAVING, () => REFUSE);
+  const inner = w.group.mkdir('inner');
+  const p = w.program();
+  const [outer1, outer2] = [p.socket(AF_INET, SOCK_DGRAM), p.socket(AF_INET, SOCK_DGRAM)];
+  Object.assign(p.task, { cgroup: inner });
+  const last = p.socket(AF_INET, SOCK_DGRAM);
+  Object.assign(p.task, { cgroup: w.other });
+  const judged = (fd: number): boolean => nameOf(p.send(fd, 'x', 0, HERE)) === 'EPERM';
+  w.group.rmdir('inner');
+  w.top.rmdir('watched');
+  assert.deepEqual([outer1, outer2, last].map(judged), [true, true, true]);
+  p.close(outer1);
+  p.close(outer2);
+  assert.ok(judged(last));
+  assert.equal(w.bpf.attached.size, 1);
+  p.close(last);
+  assert.equal(w.bpf.attached.size, 0);
+  // Without sockets they go at once.
+  w.attach(LEAVING, () => REFUSE, w.top.mkdir('empty'));
+  w.top.rmdir('empty');
+  assert.equal(w.bpf.attached.size, 0);
 });
 
 test('an accepted socket belongs to the group of the listener', () => {

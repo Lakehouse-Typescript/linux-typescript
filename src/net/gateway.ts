@@ -47,7 +47,7 @@ export interface GatewayOptions {
   /** Name of the device that the guest sees. */
   name?: string;
   mac?: Uint8Array;
-  /** Whether 10.0.2.2 leads to the loopback device of the host. On unless switched off. */
+  /** Whether 10.0.2.2 leads to the loopback device of the host, and other addresses of the host to it as well. On unless switched off. */
   loopback?: boolean;
   /** Given to the guest over DHCP, and known to the DNS server. */
   hostname?: string;
@@ -165,7 +165,9 @@ export class Gateway {
   private outside(a: Ip): string | null {
     if (a === HOST4) return this.loopback ? '127.0.0.1' : null;
     if (a === HOST6) return this.loopback ? '::1' : null;
-    return isHost(a) ? null : formatIp(a);
+    if (isHost(a)) return null;
+    const address = formatIp(a);
+    return !this.loopback && this.host.isOwn?.(address) ? null : address;
   }
   private get address4(): Ip4 {
     return (this.device.addresses4[0]?.ip as Ip4 | undefined) ?? GUEST4;

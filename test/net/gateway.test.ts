@@ -35,6 +35,9 @@ class PaperHost implements HostNetwork {
     this.udp.push(events);
     return { send: (d: Uint8Array, address: string, port: number) => void this.sent.push(`${address}:${port} ${d.length}`), close: () => void this.sent.push('close') };
   }
+  isOwn(address: string): boolean {
+    return address === '203.0.113.5';
+  }
   readonly asked: string[] = [];
   resolve(name: string, type: string): Promise<HostRecord[]> {
     this.asked.push(`${name} ${type}`);
@@ -469,7 +472,7 @@ test('no spelling of an address leads to the host itself', () => {
   send(me4, Uint8Array.of(192, 0, 2, 1), false);
   assert.equal(host.sent.length, 1);
   for (const tcp of [false, true]) {
-    for (const to of [Uint8Array.of(127, 0, 0, 1), Uint8Array.of(0, 0, 0, 1), Uint8Array.of(10, 0, 2, 2)]) send(me4, to, tcp);
+    for (const to of [Uint8Array.of(127, 0, 0, 1), Uint8Array.of(0, 0, 0, 1), Uint8Array.of(10, 0, 2, 2), Uint8Array.of(203, 0, 113, 5)]) send(me4, to, tcp);
     for (const to of [six(1), six(0), six(0xff, 0xff, 127, 0, 0, 1), six(127, 0, 0, 1), six(0xff, 0xff, 0, 0, 0, 0)]) send(me6, to, tcp);
   }
   assert.deepEqual([host.sent.slice(1), host.streams.map((s) => s.address)], [[], []]);

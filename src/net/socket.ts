@@ -99,7 +99,7 @@ export abstract class Socket extends OpenFile {
   private readonly both = [this.incoming, this.outgoing];
   readonly creator: { uid: number; gid: number };
   /** Whose programs see its packets. */
-  group: Cgroup | null;
+  group: Cgroup | null = null;
   private cookieValue = 0;
   closed = false;
   /** Whatever it sends from now on is no longer on behalf of a program. */
@@ -167,7 +167,7 @@ export abstract class Socket extends OpenFile {
     this.type = type;
     this.protocol = protocol;
     this.creator = { uid, gid };
-    this.group = groupOf(task);
+    this.joinGroup(groupOf(task));
     this.receiveBuffer = ns.sysctl.rmem_default;
     this.sendBuffer = ns.sysctl.wmem_default;
     ns.sockets.add(this);
@@ -176,6 +176,12 @@ export abstract class Socket extends OpenFile {
   /** A number that no other socket ever has, SO_COOKIE. */
   get cookie(): number {
     return (this.cookieValue ||= this.ns.stack.nextCookie());
+  }
+
+  joinGroup(group: Cgroup | null): void {
+    this.group?.countSockets(-1);
+    this.group = group;
+    group?.countSockets(1);
   }
 
   // ---- what the kinds of sockets implement
@@ -296,6 +302,7 @@ export abstract class Socket extends OpenFile {
     this.useFilter(null);
     this.team?.leave(this);
     this.ns.sockets.delete(this);
+    this.joinGroup(null);
     this.ns.drop();
   }
   /** The last file descriptor is gone. */

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import net from 'node:net';
 import type { AddressInfo } from 'node:net';
+import os from 'node:os';
 import { test } from 'node:test';
 import { BrowserNetwork } from '../../src/host/net-browser.ts';
 import { NodeNetwork } from '../../src/host/net-node.ts';
@@ -90,13 +91,14 @@ test('what came along with the request is not lost', () => serve({}, async (port
   assert.deepEqual([...got.subarray(headers.length)], [0x8a, 3, 1, 2, 3]);
 }));
 
-test('the loopback device of the host is out of reach unless allowed', async () => {
+test('the host itself is out of reach unless allowed', async () => {
   const target = net.createServer((c) => void c.on('error', () => {}).end());
-  await new Promise<void>((done) => target.listen(0, '127.0.0.1', done));
+  await new Promise<void>((done) => target.listen(0, '0.0.0.0', done));
+  const mine = Object.values(os.networkInterfaces()).flatMap((all) => all ?? []).map((a) => a.address);
   const { port: open } = target.address() as AddressInfo;
   try {
     await serve({}, async (port) => {
-      for (const to of ['127.0.0.1', '127.1.2.3', '0.0.0.0', '::1', '0:0:0:0:0:0:0:1', '::', '::ffff:127.0.0.1', '::ffff:7f00:1', 'localhost', '127.1', '2130706433']) {
+      for (const to of ['127.0.0.1', '127.1.2.3', '0.0.0.0', '::1', '0:0:0:0:0:0:0:1', '::', '::ffff:127.0.0.1', '::ffff:7f00:1', 'localhost', '127.1', '2130706433', ...mine]) {
         assert.deepEqual(await connect(port, to, open), [OP.CLOSED, 111], to);
       }
     });

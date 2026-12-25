@@ -153,7 +153,7 @@ export class Attachments {
     }
     return out;
   }
-  /** The group is gone, and its programs with it. */
+  /** The group is gone and so are its sockets, and the programs go with them. */
   clear(): void {
     for (const l of this.lists.values()) {
       for (const e of l.entries.splice(0)) {

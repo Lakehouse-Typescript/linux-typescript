@@ -43,7 +43,7 @@ linux-ts run --disk work.img
 
 `--init` makes the program process 1 on the console of the machine. Images whose command is an init system like `/sbin/init` start this way on their own.
 
-`--host-access` lets programs reach services of this computer, under the address 10.0.2.2 or the name `host.internal`.
+`--host-access` lets programs reach services of this computer, under the address 10.0.2.2, the name `host.internal`, or its own addresses.
 
 Pressing Ctrl-] three times ends the machine from any terminal program.
 

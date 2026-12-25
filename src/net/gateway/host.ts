@@ -56,6 +56,8 @@ export interface HostRecord {
 }
 
 export interface HostNetwork {
+  /** Whether an address is one of this computer itself, whatever its spelling. Left out where nobody can tell. */
+  isOwn?(address: string): boolean;
   connectTcp(address: string, port: number, events: StreamEvents): HostStream;
   /** A UDP port of the host from which datagrams go to any address of one family. */
   openUdp(v6: boolean, events: DatagramEvents): HostDatagrams;

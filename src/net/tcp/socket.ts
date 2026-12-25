@@ -439,7 +439,7 @@ export class TcpSocket extends InetSocket {
     const s = new TcpSocket(task, this.ns, this.family);
     Object.assign(s, c.options);
     s.ipOptions = c.ipOptions;
-    s.group = this.group;
+    s.joinGroup(this.group);
     s.filter = this.filter?.hold() ?? null;
     s.filterLocked = this.filterLocked;
     s.idle = { ...s.idle };

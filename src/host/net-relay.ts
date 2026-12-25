@@ -5,18 +5,11 @@
  */
 import { createHash, timingSafeEqual } from 'node:crypto';
 import type { IncomingMessage } from 'node:http';
-import { BlockList, isIP } from 'node:net';
+import { isIP } from 'node:net';
 import type { Duplex } from 'node:stream';
 import type { DatagramEvents, HostDatagrams, HostNetwork, HostStream, StreamEvents } from '../net/gateway/host.ts';
 import { Credit, datagram, Frame, frame, json, OP, PROTOCOL, readJson } from '../net/gateway/relay-protocol.ts';
 import { acceptWebSocket, refuseUpgrade, wantsWebSocket } from './net-websocket.ts';
-
-/** Addresses that lead to this machine itself. Also finds them when written as IPv6, like ::ffff:127.0.0.1. */
-const HERE = new BlockList();
-HERE.addSubnet('127.0.0.0', 8);
-HERE.addSubnet('0.0.0.0', 8);
-HERE.addAddress('::1', 'ipv6');
-HERE.addAddress('::', 'ipv6');
 
 interface Channel {
   take?(f: Frame): void;
@@ -42,8 +35,7 @@ class Session {
   }
   private allowed(address: string): boolean {
     // Only addresses: a name like "localhost" or "127.1" would be looked up after this check.
-    const family = isIP(address);
-    return family !== 0 && (this.loopback || !HERE.check(address, family === 6 ? 'ipv6' : 'ipv4'));
+    return isIP(address) !== 0 && (this.loopback || !this.host.isOwn?.(address));
   }
 
   private stream(id: number, open: (events: StreamEvents) => HostStream): void {
@@ -184,7 +176,7 @@ class Session {
 export interface RelayOptions {
   /** The last part of the path has to be this. Without a secret every page that the browser opens could use the relay. */
   token: string;
-  /** Whether connections to the loopback device of this machine are allowed. Off unless switched on. */
+  /** Whether connections to this machine itself are allowed. Off unless switched on. */
   loopback?: boolean;
   /** Pages that may use the relay, like "http://localhost:8080". All that know the secret when left out. */
   origins?: readonly string[];

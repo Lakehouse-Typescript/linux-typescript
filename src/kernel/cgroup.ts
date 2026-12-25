@@ -129,6 +129,8 @@ export class Cgroup {
   removed = false;
   /** BPF programs that decide for the threads here. */
   programs: Attachments | null = null;
+  /** Open sockets that were made here or below. They keep the programs of a removed group. */
+  private sockets = 0;
   maxDescendants = Infinity;
   maxDepth = Infinity;
   pressure = true;
@@ -244,7 +246,14 @@ export class Cgroup {
     c.refill?.cancel();
     // What it still pays for is the parent's business now, whose numbers include it anyway.
     this.tree.withdraw(c, this);
-    c.programs?.clear();
+    c.countSockets(0);
+  }
+  /** A socket stays with the group it was made in, also when that is removed. */
+  countSockets(change: number): void {
+    for (let at: Cgroup | null = this; at; at = at.parent) {
+      at.sockets += change;
+      if (at.removed && at.sockets === 0) at.programs?.clear();
+    }
   }
 
   // ---- controllers and threaded mode

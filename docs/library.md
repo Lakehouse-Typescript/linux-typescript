@@ -20,7 +20,7 @@ const linux = await boot({
 | `diskSize` | size of a new disk in bytes, 16 GiB by default. It takes the room of its files |
 | `memory` | MiB from 4 to 4096, 512 by default |
 | `hostname`, `env` | name of the machine, environment of all programs |
-| `network` | `true`, `false`, or `{ loopback: true }` to let programs reach services of this computer as 10.0.2.2 |
+| `network` | `true`, `false`, or `{ loopback: true }` to let programs reach services of this computer, as 10.0.2.2 or under its own addresses |
 | `mounts` | directories of this computer, `[{ host: './site', guest: '/www', readOnly: true }]` (Node) |
 | `init` | a program that becomes process 1, like `['/sbin/init']` |
 | `onProgress`, `onLog` | hear about downloads, and messages of the kernel |
