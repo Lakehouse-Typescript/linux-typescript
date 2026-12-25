@@ -490,7 +490,7 @@ export class NetlinkHub {
   remove(s: NetlinkSocket): void {
     if (s.bound) this.sockets.get(s.protocol)?.delete(s.port);
   }
-  /** Called after a socket joined or left groups. Members need no address. */
+  /** Called after a socket joined or left groups. Members only hear something once they have an address. */
   regroup(s: NetlinkSocket): void {
     if (s.groups.size > 0) this.members.add(s);
     else this.members.delete(s);
@@ -503,7 +503,7 @@ export class NetlinkHub {
   publish(protocol: number, group: number, data: Uint8Array, from = 0, except: ((s: NetlinkSocket) => boolean) | null = null): number {
     let reached = 0;
     for (const s of [...this.members]) {
-      if (s.protocol !== protocol || !s.groups.has(group) || except?.(s)) continue;
+      if (!s.bound || s.protocol !== protocol || !s.groups.has(group) || except?.(s)) continue;
       if (s.hear(data, from, group) >= 0) reached++;
     }
     return reached;
