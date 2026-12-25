@@ -9,6 +9,7 @@ import type { Timer } from './services.ts';
 import { lowestSignal, SI_TIMER, UNBLOCKABLE } from './signals.ts';
 import type { SigInfo, SigSet } from './signals.ts';
 import type { Task } from './task.ts';
+import { steadyClock } from './timers.ts';
 import { POLLERR, POLLIN, POLLOUT, POLLRDNORM, POLLWRNORM, WaitQueue } from './wait.ts';
 import type { Blocking, Maybe } from './wait.ts';
 
@@ -159,7 +160,9 @@ export interface NamedClock {
 
 export class TimerFile extends AnonFile {
   private readonly kernel: Kernel;
-  private readonly clock: NamedClock;
+  private readonly named: NamedClock;
+  /** See ClockTimer. */
+  private clock: NamedClock;
   readonly clockId: number;
   private timer: Timer | null = null;
   /** Time of the clock when it goes off next, or null when it is off. */
@@ -181,7 +184,7 @@ export class TimerFile extends AnonFile {
     super(kernel.filesystems.anonFs, kernel.filesystems.anonInode, '[timerfd]', flags);
     this.kernel = kernel;
     this.clockId = clockId;
-    this.clock = clock;
+    this.named = this.clock = clock;
     if (clock.settable) kernel.clock.onSet.add(this.clockSet);
   }
 
@@ -225,6 +228,7 @@ export class TimerFile extends AnonFile {
     this.ticks = 0n;
     this.cancelled = false;
     this.interval = value === 0n ? 0n : interval;
+    this.clock = this.named.settable && !(flags & TFD_TIMER_ABSTIME) ? steadyClock(this.kernel) : this.named;
     this.expires = value === 0n ? null : flags & TFD_TIMER_ABSTIME ? value : this.clock.now() + value;
     this.plan();
     return old;

@@ -49,6 +49,11 @@ export function processCpu(p: Process): number {
   return n;
 }
 
+/** Counts on evenly, whoever sets a clock. */
+export function steadyClock(kernel: Kernel, offset = 0): AnyClock {
+  return { settable: false, now: () => BigInt(kernel.now() + offset), when: (at) => Number(at) - offset };
+}
+
 /** The clock that a program means by `id`, or null if there is none. */
 export function findClock(t: Task, id: number): AnyClock | null {
   const { kernel } = t;
@@ -57,11 +62,6 @@ export function findClock(t: Task, id: number): AnyClock | null {
     now: () => kernel.realtime(),
     when: (at) => kernel.clock.fromRealtime(at),
   };
-  const steady = (offset: number): AnyClock => ({
-    settable: false,
-    now: () => BigInt(kernel.now() + offset),
-    when: (at) => Number(at) - offset,
-  });
   switch (id) {
     case CLOCK_REALTIME:
     case CLOCK_REALTIME_COARSE:
@@ -69,15 +69,15 @@ export function findClock(t: Task, id: number): AnyClock | null {
       return real;
     case CLOCK_TAI: {
       const ahead = BigInt(kernel.clock.tai) * 1000000000n;
-      return { settable: false, now: () => kernel.realtime() + ahead, when: (at) => kernel.clock.fromRealtime(at - ahead) };
+      return { settable: true, now: () => kernel.realtime() + ahead, when: (at) => kernel.clock.fromRealtime(at - ahead) };
     }
     case CLOCK_MONOTONIC:
     case CLOCK_MONOTONIC_RAW:
     case CLOCK_MONOTONIC_COARSE:
-      return steady(t.ns.time.monotonic);
+      return steadyClock(kernel, t.ns.time.monotonic);
     case CLOCK_BOOTTIME:
     case CLOCK_BOOTTIME_ALARM:
-      return steady(t.ns.time.boottime);
+      return steadyClock(kernel, t.ns.time.boottime);
     case CLOCK_PROCESS_CPUTIME_ID:
       return cpuClock(kernel, () => processCpu(t.process));
     case CLOCK_THREAD_CPUTIME_ID:
@@ -104,7 +104,9 @@ const SHORTEST_PERIOD = 20_000;
 /** Something that goes off at a time of a clock, once or again and again. */
 export class ClockTimer {
   private readonly kernel: Kernel;
-  private readonly clock: AnyClock;
+  private readonly named: AnyClock;
+  /** The one it goes by: setting a clock only matters to those that wait for a time of it. */
+  private clock: AnyClock;
   private readonly expired: (times: bigint) => void;
   private timer: Timer | null = null;
   private at: bigint | null = null;
@@ -119,7 +121,7 @@ export class ClockTimer {
   constructor(kernel: Kernel, clock: AnyClock, expired: (times: bigint) => void, parks = false) {
     this.parks = parks;
     this.kernel = kernel;
-    this.clock = clock;
+    this.named = this.clock = clock;
     this.expired = expired;
     if (clock.settable) kernel.clock.onSet.add(this.moved);
   }
@@ -133,6 +135,7 @@ export class ClockTimer {
   set(value: bigint, interval: bigint, absolute: boolean): void {
     this.interval = interval;
     this.parked = false;
+    this.clock = this.named.settable && !absolute ? steadyClock(this.kernel) : this.named;
     this.at = value === 0n ? null : absolute ? value : this.clock.now() + value;
     this.plan();
   }
@@ -219,7 +222,7 @@ export class ProcessTimers {
     const p = this.process;
     const clock: AnyClock =
       which === ITIMER_REAL
-        ? { settable: false, now: () => BigInt(this.kernel.now()), when: (at) => Number(at) }
+        ? steadyClock(this.kernel)
         : cpuClock(this.kernel, () => (which === ITIMER_VIRTUAL ? p.usage().utime : processCpu(p)));
     const signo = [SIGALRM, SIGVTALRM, SIGPROF][which]!;
     timer = new ClockTimer(this.kernel, clock, () => this.kernel.signals.sendToProcess(p, { signo, code: SI_KERNEL }));
