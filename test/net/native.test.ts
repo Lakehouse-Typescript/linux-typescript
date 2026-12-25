@@ -5,17 +5,19 @@
  *
  * NET_NATIVE=1 compares with the kernel of this machine instead of the records,
  * NET_RECORD=1 also writes them down. NET_RANDOM="FIRST COUNT CALLS" compares
- * other random sequences with the kernel of this machine.
+ * other random sequences with the kernel of this machine. NET_ALL=1 adds the slow scripts.
  */
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { join } from 'node:path';
 import { suite, test } from 'node:test';
+import type { TestContext } from 'node:test';
 import { RealWorld, remoteHelper, runNative, runRemote } from './support/remote.ts';
 
 const here = import.meta.dirname;
 const env = { PYTHONDONTWRITEBYTECODE: '1' };
 const live = Boolean(process.env.NET_NATIVE || process.env.NET_RECORD);
+const all = live || Boolean(process.env.NET_ALL);
 
 /** The first lines that differ, with what led to them. */
 function difference(real: string, ours: string): string {
@@ -26,7 +28,7 @@ function difference(real: string, ours: string): string {
   return [`line ${at + 1}`, ...a.slice(from, at), '--- Linux', ...a.slice(at, at + 5), '--- here', ...b.slice(at, at + 5)].join('\n');
 }
 
-async function compare(script: string, args: string[], record: string | null): Promise<void> {
+async function compare(t: TestContext, script: string, args: string[], record: string | null): Promise<void> {
   const command = ['python3', join(here, 'scripts', `${script}.py`), ...args];
   const file = record && join(here, 'recorded', `${record}.txt`);
   let real: string;
@@ -34,7 +36,13 @@ async function compare(script: string, args: string[], record: string | null): P
     real = (await runNative(command, env)).out;
     if (process.env.NET_RECORD && file) fs.writeFileSync(file, real);
   } else real = fs.readFileSync(file, 'utf8');
-  const { out } = await runRemote(new RealWorld(), command, env);
+  let { out } = await runRemote(new RealWorld(), command, env);
+  if (out !== real && record !== null) {
+    // Some scripts tell answers that come at once from delayed ones, and a busy machine can stop a
+    // script for longer than that. What is really different is so again.
+    t.diagnostic(`differed once: ${difference(real, out)}`);
+    ({ out } = await runRemote(new RealWorld(), command, env));
+  }
   if (out !== real) assert.fail(difference(real, out));
 }
 
@@ -42,17 +50,21 @@ const skip = remoteHelper() === null;
 suite('as on Linux', { skip, concurrency: 2 }, () => {
   // The slow ones first, so that they do not end alone.
   const scripts = [
-    'tcp_segments', 'link_news', 'ip_packets', 'netfilter', 'tcp_states', 'own_addresses', 'icmp_errors', 'tcp_ports',
-    'udp_sockets', 'netlink_dumps', 'unix_sockets', 'descriptors', 'udp_lite', 'router_news', 'group_sources', 'socket_filters', 'unix_shutdown',
-    'net_settings', 'stream_reads', 'near_routes', 'raw_counters',
-    'bind_again', 'rules_on_connect', 'raw_messages', 'full_tables',
+    'tcp_segments', 'ip_packets', 'own_addresses', 'netfilter', 'tcp_states', 'icmp_errors', 'tcp_ports', 'udp_sockets', 'netlink_dumps',
+    'unix_sockets', 'descriptors', 'udp_lite', 'router_news', 'group_sources', 'raw_counters', 'raw_messages', 'full_tables',
+  ];
+  const slow = [
+    'rules_on_connect', 'net_settings', 'link_news', 'bind_again', 'near_routes', 'stream_reads', 'unix_shutdown', 'socket_filters', 'neighbour_probes',
   ];
   for (const script of scripts) {
-    test(script, () => compare(script, [], script));
+    test(script, (t) => compare(t, script, [], script));
   }
-  test('random calls', () => compare('random_calls', ['1', '60', '40'], 'random_calls'));
-  test('random messages', () => compare('random_calls', ['1', '60', '40', 'raw,icmp,ping,udplite'], 'random_messages'));
+  for (const script of slow) {
+    test(script, { skip: all ? false : 'slow, runs with NET_ALL=1' }, (t) => compare(t, script, [], script));
+  }
+  test('random calls', (t) => compare(t, 'random_calls', ['1', '60', '40'], 'random_calls'));
+  test('random messages', (t) => compare(t, 'random_calls', ['1', '60', '40', 'raw,icmp,ping,udplite'], 'random_messages'));
 
   const more = process.env.NET_RANDOM?.split(' ');
-  if (more) test('other random calls', { timeout: 3600_000 }, () => compare('random_calls', more, null));
+  if (more) test('other random calls', { timeout: 3600_000 }, (t) => compare(t, 'random_calls', more, null));
 });

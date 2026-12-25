@@ -1,0 +1,59 @@
+3 3 0 STALE
+   None becomes STALE becomes PROBE is asked is asked is asked becomes FAILED no error
+   None all are asked all are asked all are asked becomes FAILED EHOSTUNREACH
+3 3 0 PROBE
+   None becomes PROBE is asked is asked is asked becomes FAILED no error
+   None all are asked all are asked all are asked becomes FAILED EHOSTUNREACH
+3 3 0 unknown
+   None all are asked all are asked all are asked becomes FAILED EHOSTUNREACH
+   None all are asked all are asked all are asked becomes FAILED EHOSTUNREACH
+1 2 0 STALE
+   None becomes STALE becomes PROBE is asked becomes FAILED no error
+   None all are asked all are asked becomes FAILED EHOSTUNREACH
+1 2 0 PROBE
+   None becomes PROBE is asked becomes FAILED no error
+   None all are asked all are asked becomes FAILED EHOSTUNREACH
+1 2 0 unknown
+   None all are asked all are asked becomes FAILED EHOSTUNREACH
+   None all are asked all are asked becomes FAILED EHOSTUNREACH
+0 3 0 STALE
+   None becomes STALE becomes FAILED no error
+   None all are asked all are asked all are asked becomes FAILED EHOSTUNREACH
+0 3 0 unknown
+   None all are asked all are asked all are asked becomes FAILED EHOSTUNREACH
+   None all are asked all are asked all are asked becomes FAILED EHOSTUNREACH
+3 1 2 STALE
+   None becomes STALE becomes PROBE is asked is asked is asked all are asked all are asked becomes FAILED no error
+   None all are asked becomes FAILED EHOSTUNREACH
+3 1 2 PROBE
+   None becomes PROBE is asked is asked is asked all are asked all are asked becomes FAILED no error
+   None all are asked becomes FAILED EHOSTUNREACH
+3 1 2 unknown
+   None all are asked becomes FAILED EHOSTUNREACH
+   None all are asked becomes FAILED EHOSTUNREACH
+2 0 0 STALE
+   None becomes STALE becomes PROBE is asked is asked becomes FAILED no error
+   None no error
+2 0 0 PROBE
+   None becomes PROBE is asked is asked becomes FAILED no error
+   None no error
+2 0 0 unknown
+   None no error
+   None no error
+0 0 2 STALE
+   None becomes STALE becomes PROBE all are asked all are asked becomes FAILED no error
+   None no error
+0 0 2 PROBE
+   None becomes PROBE all are asked all are asked becomes FAILED no error
+   None no error
+0 0 2 unknown
+   None no error
+   None no error
+# settings of one device
+lo va vb
+va ucast_solicit 5 unres_qlen 0 unres_qlen_bytes 7 locktime 8 proxy_qlen 9 app_solicit 10 gc_stale_time 11
+vb ucast_solicit 3 unres_qlen 101 unres_qlen_bytes 212992 locktime 100 proxy_qlen 64 app_solicit 0 gc_stale_time 60
+lo ucast_solicit 3 unres_qlen 101 unres_qlen_bytes 212992 locktime 100 proxy_qlen 64 app_solicit 0 gc_stale_time 60
+elsewhere lo
+moved 0
+ucast_solicit 3 unres_qlen 101 unres_qlen_bytes 212992 locktime 100 proxy_qlen 64 app_solicit 0 gc_stale_time 60 0

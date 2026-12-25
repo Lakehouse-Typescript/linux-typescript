@@ -4,7 +4,7 @@
  */
 import { takeNumbers } from '../fs/virtual.ts';
 import { EINVAL, ENOENT, fail } from '../kernel/errno.ts';
-import { loggersOf, NeighbourConf } from './conf.ts';
+import { loggersOf, NeighbourConf, QUEUED_PACKET } from './conf.ts';
 import type { DeviceConf4, DeviceConf6, NetSettings } from './conf.ts';
 import type { NetNamespace } from './namespace.ts';
 import { CONGESTION_NAMES } from './tcp/congestion.ts';
@@ -301,12 +301,13 @@ function make(ns: NetNamespace): NetSysctl[] {
   conf4('default', s.default4);
   conf6('all', s.all6, { forwarding: forward6, disable_ipv6: disable6 });
   conf6('default', s.default6, {});
-  neighbours(out, 'default', s);
+  // Only there once for the whole system.
+  if (ns === ns.stack.first) neighbours(out, 'default', ns.stack);
   for (const d of ns.devices.values()) {
     // A dot in the name would look like a separator to sysctl(8), which turns slashes into dots.
     conf4(d.name, d.conf4);
     conf6(d.name, d.conf6, { disable_ipv6: (v) => ns.addresses.switch6(d, v !== 0), mtu: (v) => void (d.conf6.mtu = Math.min(v, d.mtu)) });
-    neighbours(out, d.name, s);
+    neighbours(out, d.name, d);
   }
   for (const o of out) {
     const name = o.path.slice(o.path.lastIndexOf('/') + 1);
@@ -341,8 +342,7 @@ function kept(path: string, others: Map<string, string>, key: string, value: str
   };
 }
 
-/** All devices share one set, so a change through one name shows everywhere. */
-function neighbours(out: NetSysctl[], name: string, s: NetSettings): void {
+function neighbours(out: NetSysctl[], name: string, s: { neigh4: NeighbourConf; neigh6: NeighbourConf }): void {
   for (const [family, c] of [['ipv4', s.neigh4], ['ipv6', s.neigh6]] as const) {
     const dir = `net/${family}/neigh/${name}`;
     for (const k of Object.keys(c) as Scalars<NeighbourConf>[]) {
@@ -350,16 +350,15 @@ function neighbours(out: NetSysctl[], name: string, s: NetSettings): void {
       if (!global || name === 'default') out.push(scalar(`${dir}/${k}`, c, k));
     }
     // Older names in other units.
-    for (const [old, now, factor] of [['base_reachable_time', 'base_reachable_time_ms', 1000], ['retrans_time', 'retrans_time_ms', 10]] as const) {
+    for (const [old, now, factor] of [
+      ['base_reachable_time', 'base_reachable_time_ms', 1000], ['retrans_time', 'retrans_time_ms', 10], ['unres_qlen', 'unres_qlen_bytes', QUEUED_PACKET],
+    ] as const) {
       const set = (text: string): number => {
         const [v, used] = takeNumber(text, old);
         c[now] = v * factor;
         return used;
       };
-      out.push({ path: `${dir}/${old}`, get: () => String(Math.round(c[now] / factor)), set });
-    }
-    for (const [k, v] of [['anycast_delay', '100'], ['locktime', '100'], ['proxy_delay', '80'], ['proxy_qlen', '64'], ['unres_qlen_bytes', '212992'], ['interval_probe_time_ms', '5000']]) {
-      out.push(kept(`${dir}/${k}`, s.others, `${family}/neigh/${k}`, v!));
+      out.push({ path: `${dir}/${old}`, get: () => String(Math.floor(c[now] / factor)), set });
     }
   }
 }

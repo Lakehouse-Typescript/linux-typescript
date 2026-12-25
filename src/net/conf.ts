@@ -81,8 +81,12 @@ export class DeviceConf6 {
   }
 }
 
+/** What unres_qlen takes for the size of a packet. */
+export const QUEUED_PACKET = 2090;
+
 /** Timing of neighbour resolution, one set per family and device. Times in milliseconds. */
 export class NeighbourConf {
+  anycast_delay = 100;
   app_solicit = 0;
   base_reachable_time_ms = 30000;
   delay_first_probe_time = 5;
@@ -91,11 +95,19 @@ export class NeighbourConf {
   gc_thresh1 = 128;
   gc_thresh2 = 512;
   gc_thresh3 = 1024;
+  interval_probe_time_ms = 5000;
+  locktime = 100;
   mcast_solicit = 3;
   mcast_resolicit = 0;
+  proxy_delay = 80;
+  proxy_qlen = 64;
   retrans_time_ms = 1000;
   ucast_solicit = 3;
-  unres_qlen = 101;
+  unres_qlen_bytes = 212992;
+
+  constructor(from?: NeighbourConf) {
+    if (from) Object.assign(this, from);
+  }
 }
 
 /** What writes to the kernel log, for the protocol families that have something. */
@@ -110,9 +122,6 @@ export class NetSettings {
   readonly default6 = new DeviceConf6();
   /** Values of settings that change nothing, once somebody wrote to them. See sysctl.ts. */
   readonly others = new Map<string, string>();
-  readonly neigh4 = new NeighbourConf();
-  readonly neigh6 = new NeighbourConf();
-
   // net.core
   somaxconn = 4096;
   rmem_default = 212992;

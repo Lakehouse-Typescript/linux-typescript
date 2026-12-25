@@ -1,6 +1,7 @@
 /** What all network namespaces of one kernel share: the queue of arriving packets, and numbers that are handed out. */
 import type { OpenFile } from '../fs/vfs.ts';
 import type { KernelServices } from '../kernel/services.ts';
+import { NeighbourConf } from './conf.ts';
 import type { NetNamespace } from './namespace.ts';
 import type { Packet } from './packet.ts';
 import { SocketFs } from './sockfs.ts';
@@ -17,6 +18,9 @@ export class NetStack {
   /** The namespace that exists since boot. Hardware returns here when its namespace ends. */
   first: NetNamespace | null = null;
   readonly namespaces = new Set<NetNamespace>();
+  /** What new devices of all namespaces start with, and the limits of the tables. */
+  readonly neigh4 = new NeighbourConf();
+  readonly neigh6 = new NeighbourConf();
   private queue: Packet[] = [];
   private scheduled = false;
   /** Number of the last event about a device, /sys/kernel/uevent_seqnum. */

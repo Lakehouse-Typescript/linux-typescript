@@ -7,7 +7,7 @@ import { BROADCAST_MAC } from './device.ts';
 import type { NetDevice } from './device.ts';
 import { RT_SCOPE_HOST, RT_SCOPE_LINK, RTN_UNICAST } from './fib.ts';
 import type { NetNamespace } from './namespace.ts';
-import { NUD_PROBE, NUD_REACHABLE, NUD_STALE } from './neighbour.ts';
+import { NUD_REACHABLE, NUD_STALE } from './neighbour.ts';
 import type { Neighbour } from './neighbour.ts';
 import { HOOK_ARP_IN, HOOK_ARP_OUT, NFPROTO_ARP } from './nf/hooks.ts';
 import { Packet } from './packet.ts';
@@ -28,9 +28,7 @@ export class Arp {
     const to = n.ip as Ip4;
     const { dev } = n;
     const src = this.announceAs(dev, to, n.waiting[0]?.src as Ip4 | undefined);
-    // An address we already know is asked directly first.
-    const mac = n.probes <= 1 && n.mac && n.state === NUD_PROBE ? n.mac : BROADCAST_MAC;
-    this.send(dev, REQUEST, src, to, null, mac);
+    this.send(dev, REQUEST, src, to, null, n.direct ?? BROADCAST_MAC);
   }
 
   /** Which of our addresses to put into a request, see arp_announce in ip-sysctl. */

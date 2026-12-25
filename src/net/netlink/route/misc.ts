@@ -3,6 +3,7 @@ import { EEXIST, EINVAL, ENODEV, ENOENT, ENOSPC, EOPNOTSUPP, ESRCH } from '../..
 import { ipBytes } from '../../addr.ts';
 import { Bridge } from '../../bridge.ts';
 import { AF_BRIDGE, AF_INET, AF_INET6, AF_UNSPEC, IFF_LOOPBACK } from '../../constants.ts';
+import { QUEUED_PACKET } from '../../conf.ts';
 import type { DeviceConf4, DeviceConf6, NeighbourConf } from '../../conf.ts';
 import type { NetDevice } from '../../device.ts';
 import type { NetNamespace } from '../../namespace.ts';
@@ -94,9 +95,9 @@ export const getNetconf: Handler = {
 function writeTiming(w: Writer, c: NeighbourConf, index: number): void {
   w.nest(6, () => {
     if (index !== 0) w.u32(1, index);
-    w.u32(2, 1).u32(16, 212992).u32(8, c.unres_qlen).u32(14, 64).u32(9, c.app_solicit).u32(10, c.ucast_solicit).u32(11, c.mcast_solicit).u32(17, c.mcast_resolicit);
+    w.u32(2, 1).u32(16, c.unres_qlen_bytes).u32(8, Math.floor(c.unres_qlen_bytes / QUEUED_PACKET)).u32(14, c.proxy_qlen).u32(9, c.app_solicit).u32(10, c.ucast_solicit).u32(11, c.mcast_solicit).u32(17, c.mcast_resolicit);
     w.u64(3, c.base_reachable_time_ms).u64(4, c.base_reachable_time_ms).u64(6, c.gc_stale_time * 1000).u64(7, c.delay_first_probe_time * 1000);
-    w.u64(5, c.retrans_time_ms).u64(12, 1000).u64(13, 800).u64(15, 1000).u64(19, 5000);
+    w.u64(5, c.retrans_time_ms).u64(12, c.anycast_delay * 10).u64(13, c.proxy_delay * 10).u64(15, c.locktime * 10).u64(19, c.interval_probe_time_ms);
   });
 }
 export const getNeighbourTable: Handler = {
@@ -117,7 +118,7 @@ export const getNeighbourTable: Handler = {
       for (const dev of byIndex(q.ns).reverse()) {
         const d = new Writer();
         d.b(f).b(0).h(0).text(1, name);
-        writeTiming(d, c, dev.index);
+        writeTiming(d, f === AF_INET ? dev.neigh4 : dev.neigh6, dev.index);
         yield { type: RTM_NEWNEIGHTBL, body: d.finish() };
       }
     }

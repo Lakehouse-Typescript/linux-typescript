@@ -12,7 +12,7 @@ import type { NetNamespace } from './namespace.ts';
 import { ethertype } from './packet.ts';
 import type { Packet } from './packet.ts';
 import { finishAnySum, splitSegments } from './offload.ts';
-import { DeviceConf4, DeviceConf6 } from './conf.ts';
+import { DeviceConf4, DeviceConf6, NeighbourConf } from './conf.ts';
 
 export const ETH_HEADER = 14;
 export const BROADCAST_MAC = new Uint8Array(6).fill(255);
@@ -121,8 +121,10 @@ export abstract class NetDevice {
   };
   readonly addresses4: Address[] = [];
   readonly addresses6: Address[] = [];
-  readonly conf4: DeviceConf4;
-  readonly conf6: DeviceConf6;
+  conf4!: DeviceConf4;
+  conf6!: DeviceConf6;
+  neigh4!: NeighbourConf;
+  neigh6!: NeighbourConf;
   /** Multicast groups and how many joined. */
   readonly groups = new Map<Ip, number>();
   readonly macGroups = new Map<ByteString, number>();
@@ -137,8 +139,14 @@ export abstract class NetDevice {
   constructor(ns: NetNamespace, name: string) {
     this.ns = ns;
     this.name = name;
+    this.takeDefaults(ns);
+  }
+  /** Also a device that moves starts with the settings of its new namespace. */
+  takeDefaults(ns: NetNamespace): void {
     this.conf4 = new DeviceConf4(ns.sysctl.default4);
     this.conf6 = new DeviceConf6(ns.sysctl.default6);
+    this.neigh4 = new NeighbourConf(ns.stack.neigh4);
+    this.neigh6 = new NeighbourConf(ns.stack.neigh6);
   }
 
   /** What `ip link add type` calls it, or '' for hardware. */

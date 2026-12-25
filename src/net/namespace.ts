@@ -216,6 +216,7 @@ export class NetNamespace {
     if (to.byName(target)) target = ending ? to.pickName('dev%d') : fail(EEXIST);
     to.pickName(target);
     this.detach(dev);
+    dev.takeDefaults(to);
     dev.name = target;
     to.addDevice(dev, to.devices.has(dev.index) ? 0 : dev.index);
   }

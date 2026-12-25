@@ -8,7 +8,7 @@ import type { NetDevice } from './device.ts';
 import { RTN_MULTICAST } from './fib.ts';
 import { count } from './mib.ts';
 import type { NetNamespace } from './namespace.ts';
-import { NUD_PROBE, NUD_REACHABLE, NUD_STALE } from './neighbour.ts';
+import { NUD_REACHABLE, NUD_STALE } from './neighbour.ts';
 import type { Neighbour } from './neighbour.ts';
 import { Packet } from './packet.ts';
 import type { Path } from './routing.ts';
@@ -33,8 +33,8 @@ export class Discovery {
     const src = this.sourceOn(n.dev, target, n.waiting[0]?.src);
     if (src === null) return;
     // The last known address is asked directly before everybody is.
-    const direct = n.state === NUD_PROBE && n.mac !== null;
-    this.send(n.dev, SOLICIT, 0, src, direct ? target : solicitedNode(target), target, SOURCE_MAC, direct ? n.mac : null);
+    const { direct } = n;
+    this.send(n.dev, SOLICIT, 0, src, direct ? target : solicitedNode(target), target, SOURCE_MAC, direct);
   }
   private sourceOn(dev: NetDevice, target: Ip6, wanted: unknown): Ip6 | null {
     if (typeof wanted === 'string' && dev.address6(wanted) && !(dev.address6(wanted)!.flags & IFA_F_TENTATIVE)) return wanted;

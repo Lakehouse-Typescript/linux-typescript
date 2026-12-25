@@ -143,8 +143,8 @@ def answers():
     """The echo reply that goes out."""
     try:
         while True:
-            b, (name, _, way, *_) = taps.recvfrom(999)
-            if way == 4 and b[9] == 1 and b[20] == 0:
+            b, (name, protocol, way, *_) = taps.recvfrom(999)
+            if way == 4 and protocol == 0x800 and b[9] == 1 and b[20] == 0:
                 return '%s to %s through %s' % (S.inet_ntoa(b[12:16]), S.inet_ntoa(b[16:20]), name)
     except TimeoutError:
         return 'none'

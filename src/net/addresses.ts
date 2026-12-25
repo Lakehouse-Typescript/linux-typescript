@@ -210,7 +210,7 @@ export class Addresses {
       if (dev.dead || !dev.addresses6.includes(a) || !(a.flags & IFA_F_TENTATIVE) || a.flags & IFA_F_DADFAILED) return;
       if (left-- > 0) {
         this.ns.ip6.probeDuplicate(dev, a.ip as Ip6);
-        this.ns.kernel.addTimer(this.ns.kernel.now() + this.ns.sysctl.neigh6.retrans_time_ms * 1e6, step);
+        this.ns.kernel.addTimer(this.ns.kernel.now() + dev.neigh6.retrans_time_ms * 1e6, step);
         return;
       }
       a.flags &= ~(IFA_F_TENTATIVE | IFA_F_OPTIMISTIC);

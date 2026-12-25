@@ -71,7 +71,7 @@ export const queueKind = (dev: NetDevice): string => (dev.scheduled ? 'noqueue' 
 function writeInet6(w: Writer, dev: NetDevice, stats: boolean): void {
   const c = dev.conf6;
   w.u32(1, dev.running ? 0x80000000 : 0);
-  w.nest(5, () => w.w(65535).w(ticks(dev.ns.kernel.now())).w(dev.ns.sysctl.neigh6.base_reachable_time_ms).w(dev.ns.sysctl.neigh6.retrans_time_ms));
+  w.nest(5, () => w.w(65535).w(ticks(dev.ns.kernel.now())).w(dev.neigh6.base_reachable_time_ms).w(dev.neigh6.retrans_time_ms));
   w.nest(2, () => {
     for (let i = 0; i < CONF6_LENGTH; i++) {
       const key = CONF6[i];

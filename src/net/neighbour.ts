@@ -2,6 +2,7 @@
 import type { Timer } from '../kernel/services.ts';
 import { isMulticast, multicastMac } from './addr.ts';
 import type { Ip } from './addr.ts';
+import { QUEUED_PACKET } from './conf.ts';
 import type { NeighbourConf } from './conf.ts';
 import { AF_INET, IFF_NOARP, IFF_POINTOPOINT } from './constants.ts';
 import type { NetDevice } from './device.ts';
@@ -49,9 +50,12 @@ export class Neighbour {
     this.updated = this.confirmed = this.used = table.ns.kernel.now();
   }
 
+  get conf(): NeighbourConf {
+    return this.table.family === AF_INET ? this.dev.neigh4 : this.dev.neigh6;
+  }
   /** The state, after taking into account that knowledge gets old. */
   current(): number {
-    if (this.state === NUD_REACHABLE && this.table.ns.kernel.now() > this.confirmed + this.table.conf.base_reachable_time_ms * MS) {
+    if (this.state === NUD_REACHABLE && this.table.ns.kernel.now() > this.confirmed + this.conf.base_reachable_time_ms * MS) {
       this.state = NUD_STALE;
       this.updated = this.table.ns.kernel.now();
     }
@@ -71,7 +75,11 @@ export class Neighbour {
     this.timer?.cancel();
     this.timer = null;
     if (state === NUD_REACHABLE) this.confirmed = this.updated;
-    if (state === NUD_DELAY) this.after(this.table.conf.delay_first_probe_time * SECOND);
+    if (state === NUD_DELAY) this.after(this.conf.delay_first_probe_time * SECOND);
+    if (state === NUD_PROBE) {
+      this.probes = 0;
+      this.after(0);
+    }
     if (state === NUD_REACHABLE || state === NUD_FAILED) this.table.ns.neighbourChanged(this, false);
   }
 
@@ -84,22 +92,28 @@ export class Neighbour {
   }
 
   private expired(): void {
-    if (this.state === NUD_DELAY) {
-      this.state = NUD_PROBE;
-      this.probes = 0;
-    }
-    if (this.state !== NUD_PROBE && this.state !== NUD_INCOMPLETE) return;
-    const { conf } = this.table;
-    if (this.probes >= (this.state === NUD_PROBE ? conf.ucast_solicit : conf.mcast_solicit)) {
-      this.giveUp();
+    if (this.state === NUD_DELAY && this.probesAllowed(NUD_PROBE) > 0) {
+      this.enter(NUD_PROBE);
+      this.table.ns.neighbourChanged(this, false);
       return;
     }
-    this.probe();
+    if ((this.state & (NUD_DELAY | NUD_PROBE | NUD_INCOMPLETE)) === 0) return;
+    if (this.probes < this.probesAllowed(this.state)) this.probe();
+    else this.giveUp();
+  }
+  private probesAllowed(state: number): number {
+    const { conf } = this;
+    if (state === NUD_INCOMPLETE) return conf.mcast_solicit;
+    return state === NUD_PROBE ? conf.ucast_solicit + conf.mcast_resolicit : 0;
+  }
+  /** Where the current probe goes: to the address we know, or null for everybody. */
+  get direct(): Uint8Array | null {
+    return this.state === NUD_PROBE && this.probes <= this.conf.ucast_solicit ? this.mac : null;
   }
 
   probe(): void {
     this.probes++;
-    this.after(this.table.conf.retrans_time_ms * MS);
+    this.after(this.conf.retrans_time_ms * MS);
     this.table.solicit(this);
   }
 
@@ -145,7 +159,13 @@ export class Neighbour {
       this.emit(p);
       return;
     }
-    if (this.waiting.length >= this.table.conf.unres_qlen) this.waiting.shift();
+    if (this.probesAllowed(NUD_INCOMPLETE) === 0) {
+      // Nobody may ask, so the packet is lost without a word.
+      this.state = NUD_FAILED;
+      this.updated = now;
+      return;
+    }
+    if (this.waiting.length * QUEUED_PACKET >= this.conf.unres_qlen_bytes) this.waiting.shift();
     this.waiting.push(p);
     if (state === NUD_INCOMPLETE) return;
     this.state = NUD_INCOMPLETE;
@@ -166,6 +186,7 @@ export class Neighbour {
 export class NeighbourTable {
   readonly ns: NetNamespace;
   readonly family: number;
+  /** The defaults, which hold the limits. Each device has its own times. */
   readonly conf: NeighbourConf;
   /** Asks the network who has the address. */
   readonly solicit: (n: Neighbour) => void;
@@ -178,7 +199,7 @@ export class NeighbourTable {
   constructor(ns: NetNamespace, family: number, solicit: (n: Neighbour) => void, unreachable: (p: Packet) => void) {
     this.ns = ns;
     this.family = family;
-    this.conf = family === AF_INET ? ns.sysctl.neigh4 : ns.sysctl.neigh6;
+    this.conf = family === AF_INET ? ns.stack.neigh4 : ns.stack.neigh6;
     this.solicit = solicit;
     this.unreachable = unreachable;
   }
@@ -253,8 +274,8 @@ export class NeighbourTable {
   }
   /** Drop what was not used for a while. */
   private collect(map: Map<Ip, Neighbour>): void {
-    const old = this.ns.kernel.now() - this.conf.gc_stale_time * SECOND;
-    for (const n of [...map.values()]) if (!(n.current() & (NUD_FIXED | NUD_INCOMPLETE)) && n.used < old) this.remove(n);
+    const now = this.ns.kernel.now();
+    for (const n of [...map.values()]) if (!(n.current() & (NUD_FIXED | NUD_INCOMPLETE)) && n.used < now - n.conf.gc_stale_time * SECOND) this.remove(n);
   }
   clear(): void {
     for (const map of this.byDevice.values()) for (const n of map.values()) n.forget();

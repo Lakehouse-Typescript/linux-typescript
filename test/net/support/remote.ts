@@ -302,6 +302,8 @@ export class RealWorld {
   starting: NetNamespace | null = null;
 
   constructor() {
+    // The first namespace of a system is special. What was recorded ran in a later one.
+    new NetNamespace(this.nextInum++, this.kernel, this.kernel.initUserns);
     this.home = this.namespaceOf('net:[0]');
     this.home.setUp(this.home.lo, true);
   }
