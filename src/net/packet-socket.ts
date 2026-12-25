@@ -155,8 +155,8 @@ export class PacketSocket extends Socket {
     if (m.name) {
       // The whole structure is wanted, and the length inside of it is not believed.
       if (m.name.length < 20) return -EINVAL;
+      // Nobody looks at the family.
       const r = new StructReader(m.name);
-      if (r.u16() !== C.AF_PACKET) return -EINVAL;
       protocol = get16(m.name, 2);
       const ifindex = r.at(4).i32();
       const halen = r.at(11).u8();

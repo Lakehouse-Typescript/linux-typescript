@@ -52,7 +52,7 @@ suite('as on Linux', { skip, concurrency: 2 }, () => {
   const scripts = [
     'tcp_segments', 'ip_packets', 'own_addresses', 'netfilter', 'tcp_states', 'icmp_errors', 'tcp_ports', 'udp_sockets', 'netlink_dumps',
     'unix_sockets', 'descriptors', 'udp_lite', 'router_news', 'group_sources', 'raw_counters', 'raw_messages', 'full_tables',
-    'vlan_tags', 'device_calls',
+    'vlan_tags', 'device_calls', 'packet_addresses',
   ];
   const slow = [
     'rules_on_connect', 'net_settings', 'link_news', 'bind_again', 'near_routes', 'stream_reads', 'unix_shutdown', 'socket_filters', 'neighbour_probes',
