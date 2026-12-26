@@ -18,6 +18,15 @@ export class Queue<T> {
   push(item: T): void {
     this.items.push(item);
   }
+  /** Removing anything other than the head is linear. */
+  remove(item: T): void {
+    if (this.first === item) {
+      this.shift();
+      return;
+    }
+    const i = this.items.indexOf(item, this.head);
+    if (i >= 0) this.items.splice(i, 1);
+  }
   shift(): T | undefined {
     // Keep the backing array for work that keeps scheduling itself.
     if (this.items.length <= 1) return this.items.pop();

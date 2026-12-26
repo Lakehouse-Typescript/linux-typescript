@@ -1,7 +1,7 @@
 /** Control messages, see cmsg(3). */
 import type { OpenFile } from '../fs/vfs.ts';
 import type { TaskContext } from '../kernel/context.ts';
-import { EINVAL, fail } from '../kernel/errno.ts';
+import { EFAULT, EINVAL, EMFILE, fail, isErrno } from '../kernel/errno.ts';
 import { StructWriter } from '../lib/struct.ts';
 import {
   MSG_CMSG_CLOEXEC, MSG_CTRUNC, SCM_RIGHTS, SO_TIMESTAMP, SO_TIMESTAMP_NEW, SO_TIMESTAMPING, SO_TIMESTAMPING_NEW, SO_TIMESTAMPNS, SO_TIMESTAMPNS_NEW, SOL_SOCKET,
@@ -59,50 +59,59 @@ export function writeControls(task: TaskContext, m: Message, addr: number, room:
     if (room - at < HEADER) {
       m.result |= MSG_CTRUNC;
       c.discard?.();
+      c.discard = undefined;
       continue;
     }
     let { data } = c;
-    if (c.files) {
-      data = installFiles(task, c.files, Math.floor((room - at - HEADER) / 4), (m.flags & MSG_CMSG_CLOEXEC) !== 0);
-      if (data.length < c.files.length * 4) m.result |= MSG_CTRUNC;
-      if (data.length === 0) continue;
-    }
     if (c.cred) {
       const { userns } = task.cred;
       const { uid, gid } = c.cred;
       data = new StructWriter(12).u32(c.cred.pid(task)).u32(uid < 0 ? NOBODY : userns.showUid(uid)).u32(gid < 0 ? NOBODY : userns.showGid(gid)).bytes;
     }
     let length = HEADER + data.length;
-    if (length > room - at) {
+    if (c.files) {
+      // installFiles writes the numbers first. Only the header remains to be copied.
+      c.discard = undefined;
+      const count = installFiles(task, c.files, addr + at + HEADER, room - at - HEADER, (m.flags & MSG_CMSG_CLOEXEC) !== 0);
+      if (count < c.files.length) m.result |= MSG_CTRUNC;
+      if (count === 0) continue;
+      length = HEADER + count * 4;
+    } else if (length > room - at) {
       m.result |= MSG_CTRUNC;
       length = room - at;
       data = data.subarray(0, length - HEADER);
     }
-    const w = new StructWriter(length);
+    const w = new StructWriter(HEADER + data.length);
     w.u64(length).u32(c.level >>> 0).u32(c.type).raw(data);
-    task.mem.write(addr + at, w.bytes);
+    try {
+      task.mem.write(addr + at, w.bytes);
+    } catch (e) {
+      // A failed control copy leaves the space for the next one. The payload was delivered.
+      if (isErrno(e, EFAULT)) continue;
+      throw e;
+    }
     at += Math.min(align(length), room - at);
   }
   return at;
 }
 
 /** SCM_RIGHTS: as many descriptors as there is room for. The other files are closed. */
-function installFiles(task: TaskContext, files: OpenFile[], room: number, closeOnExec: boolean): Uint8Array {
-  const fds: number[] = [];
-  for (const [i, f] of files.entries()) {
-    if (i < room && fds.length === i) {
-      try {
-        fds.push(task.files.install(f, closeOnExec));
-        continue;
-      } catch {
-        // No free descriptor.
-      }
+function installFiles(task: TaskContext, files: OpenFile[], addr: number, room: number, closeOnExec: boolean): number {
+  let count = 0;
+  try {
+    while (count < files.length && (count + 1) * 4 <= room) {
+      // No other task runs between reserving the number and installing the file.
+      const fd = task.files.reserve();
+      task.mem.writeU32(addr + count * 4, fd);
+      task.files.install(files[count]!, closeOnExec);
+      count++;
     }
-    f.drop();
+  } catch (e) {
+    if (!isErrno(e, EMFILE) && !isErrno(e, EFAULT)) throw e;
+  } finally {
+    for (let i = count; i < files.length; i++) files[i]!.drop();
   }
-  const w = new StructWriter(fds.length * 4);
-  for (const fd of fds) w.u32(fd);
-  return w.bytes;
+  return count;
 }
 
 export function rightsMessage(files: OpenFile[]): ControlMessage {

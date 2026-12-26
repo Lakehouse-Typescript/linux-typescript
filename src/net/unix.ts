@@ -4,8 +4,8 @@ import type { ProcessIdentity, TaskContext } from '../kernel/context.ts';
 import { CAP_SETGID, CAP_SETUID, CAP_SYS_ADMIN, CAP_SYS_RESOURCE } from '../kernel/cred.ts';
 import type { Cred } from '../kernel/cred.ts';
 import {
-  EADDRINUSE, EAGAIN, ECONNREFUSED, ECONNRESET, EINTR, EINVAL, EISCONN, EMSGSIZE, ENOSPC, ENOTCONN, EOPNOTSUPP, EPERM, EPIPE, EPROTOTYPE, ESRCH,
-  ETOOMANYREFS, fail, RESTART_IF_ALLOWED,
+  EADDRINUSE, EAGAIN, ECONNREFUSED, ECONNRESET, EFAULT, EINTR, EINVAL, EISCONN, EMSGSIZE, ENOSPC, ENOTCONN, EOPNOTSUPP, EPERM, EPIPE, EPROTOTYPE, ESRCH,
+  ETOOMANYREFS, fail, isErrno, RESTART_IF_ALLOWED,
 } from '../kernel/errno.ts';
 import { SCOPE_ABSTRACT_UNIX_SOCKET } from '../kernel/landlock.ts';
 import type { Domain } from '../kernel/landlock.ts';
@@ -13,6 +13,7 @@ import type { Blocking, Maybe, WakeReason } from '../kernel/wait.ts';
 import { isBlocking, POLLERR, POLLHUP, POLLIN, POLLOUT, POLLPRI, POLLRDBAND, POLLRDHUP, POLLRDNORM, POLLWRBAND, POLLWRNORM } from '../kernel/wait.ts';
 import { fromBytes, toBytes } from '../lib/bytes.ts';
 import type { ByteString } from '../lib/bytes.ts';
+import { Queue } from '../lib/queue.ts';
 import { StructReader, StructWriter } from '../lib/struct.ts';
 import { addTimestamp, control32, parseControl, rightsMessage } from './cmsg.ts';
 import {
@@ -75,6 +76,18 @@ function giveUp(files: OpenFile[] | null, e: number): number {
   return e;
 }
 
+/** Running out of buffer space is fine. A fault partway through the copy fails the whole piece. */
+function copyPiece(m: Message, data: Uint8Array): number {
+  const n = Math.min(m.data.left, data.length);
+  if (n === 0) return 0;
+  try {
+    return m.data.put(data) === n ? n : -EFAULT;
+  } catch (e) {
+    if (isErrno(e, EFAULT)) return -EFAULT;
+    throw e;
+  }
+}
+
 const credOf = (identity: ProcessIdentity, c: Cred): PeerCred => ({ pid: (viewer) => identity.pidSeenBy(viewer), uid: c.euid, gid: c.egid, groups: c.groups });
 
 export class UnixSocket extends Socket {
@@ -85,7 +98,9 @@ export class UnixSocket extends Socket {
   peer: UnixSocket | null = null;
   /** Datagram sockets that are connected to this one. */
   private readonly admirers = new Set<UnixSocket>();
-  readonly queue: Parcel[] = [];
+  readonly queue = new Queue<Parcel>();
+  /** Bytes left to read, independent of the space charged to senders. */
+  private unreadBytes = 0;
   /** Space that our messages take in the queues of others. */
   private sent = 0;
   private readShut = false;
@@ -109,7 +124,9 @@ export class UnixSocket extends Socket {
     return this.everConnected;
   }
   override fdInfo(): string {
-    return `scm_fds: ${this.queue.reduce((n, p) => n + (p.files?.length ?? 0), 0)}\n`;
+    let count = 0;
+    for (const p of this.queue) count += p.files?.length ?? 0;
+    return `scm_fds: ${count}\n`;
   }
   /** Where the program that made the socket is confined. Decides who may reach its abstract name. */
   private readonly home: Domain | null;
@@ -414,6 +431,7 @@ export class UnixSocket extends Socket {
     this.sent += p.charge;
     if (p.files) this.ns.stack.sendAway(p.files);
     to.queue.push(p);
+    to.unreadBytes += p.data.length;
     to.incoming.wakeAll(READABLE);
   }
   /** Whether poll reports that there is room. A reserve makes wake-ups worth their while. */
@@ -578,9 +596,9 @@ export class UnixSocket extends Socket {
   // ---- receiving
 
   private take(p: Parcel): void {
-    const i = this.queue.indexOf(p);
-    if (i === 0) this.queue.shift();
-    else this.queue.splice(i, 1);
+    // Only a superseded urgent mark can leave from the middle.
+    this.queue.remove(p);
+    this.unreadBytes -= p.data.length - p.used;
     if (this.oobMark === p) this.oobMark = null;
     const { sender } = p;
     sender.sent -= p.charge;
@@ -590,6 +608,13 @@ export class UnixSocket extends Socket {
       this.outgoing.wakeAll(WRITABLE);
       for (const a of this.admirers) if (a !== sender) a.outgoing.wakeAll(WRITABLE);
       if (sender.peer === this) sender.outgoing.wakeAll(WRITABLE);
+    }
+    // A dropped message or a skipped urgent byte may still own files.
+    if (p.files) {
+      const files = p.files;
+      p.files = null;
+      this.ns.stack.arrive(files);
+      for (const f of files) f.drop();
     }
   }
   private describe(p: Parcel, m: Message, peek: boolean): void {
@@ -626,9 +651,9 @@ export class UnixSocket extends Socket {
     let skip = 0;
     if (m.flags & MSG_PEEK && this.peekOffset >= 0) {
       skip = this.peekOffset;
-      while (index < this.queue.length && passed(this.queue[index]!, skip)) skip -= this.queue[index++]!.data.length;
+      for (let p; (p = this.queue.at(index)) && passed(p, skip); index++) skip -= p.data.length;
     }
-    const p = this.queue[index];
+    const p = this.queue.at(index);
     if (!p) {
       // The end of a connection is reported again and again.
       if (this.readShut || this.peerGone) return this.datagram && m.nonBlocking ? null : 0;
@@ -636,8 +661,11 @@ export class UnixSocket extends Socket {
     }
     const peek = (m.flags & MSG_PEEK) !== 0;
     const data = skip > 0 ? p.data.subarray(skip) : p.data;
-    const n = Math.min(data.length, m.data.left);
-    if (n > 0) m.data.put(n < data.length ? data.subarray(0, n) : data);
+    const n = copyPiece(m, data);
+    if (n < 0) {
+      if (!peek) this.take(p);
+      return n;
+    }
     if (n < data.length) m.result |= MSG_TRUNC;
     if (p.sender.name !== null) m.name = UnixSocket.encode(p.sender.name);
     addTimestamp(this, m, p.stamp);
@@ -667,7 +695,7 @@ export class UnixSocket extends Socket {
 
   private tellQueue(result: Maybe<number>, m: Message): Maybe<number> {
     if (isBlocking(result)) return this.tellQueueLater(result, m);
-    if (result >= 0) m.controls.push(control32(SOL_SOCKET, SO_INQ, this.queued[0]));
+    if (result >= 0) m.controls.push(control32(SOL_SOCKET, SO_INQ, this.unreadBytes));
     return result;
   }
   private *tellQueueLater(result: Blocking<number>, m: Message): Blocking<number> {
@@ -681,8 +709,8 @@ export class UnixSocket extends Socket {
     const peek = (m.flags & MSG_PEEK) !== 0;
     if (want === 0 && this.somethingToRead(peek)) {
       // What comes with the data can be had without it.
-      const passed = this.queue[0] === this.oobMark && !this.oobInline;
-      const p = this.queue[passed ? 1 : 0]!;
+      const passed = this.queue.first === this.oobMark && !this.oobInline;
+      const p = this.queue.at(passed ? 1 : 0)!;
       if (p.sender.name !== null) m.name = UnixSocket.encode(p.sender.name);
       this.describeStream(p, m, peek, true);
       return 0;
@@ -709,7 +737,7 @@ export class UnixSocket extends Socket {
   }
   /** Before a read of nothing. It passes the mark like any other. */
   private somethingToRead(peek: boolean): boolean {
-    const p = this.queue[0];
+    const p = this.queue.first;
     if (!p || p !== this.oobMark) return p !== undefined;
     if (this.oobInline && p.used === 0) {
       if (!peek) this.oobMark = null;
@@ -724,7 +752,7 @@ export class UnixSocket extends Socket {
     let skip = peek ? Math.max(this.peekOffset, 0) + got.done : 0;
     let i = 0;
     while (m.data.left > 0 && i < this.queue.length) {
-      const p = this.queue[i]!;
+      const p = this.queue.at(i)!;
       if (p === this.oobMark) {
         // Reads end in front of the mark. The next one goes on behind it, and an urgent byte that nobody wanted is lost.
         if (got.done > 0) {
@@ -748,8 +776,14 @@ export class UnixSocket extends Socket {
         return;
       }
       if (got.last === null && p.sender.name !== null) m.name = UnixSocket.encode(p.sender.name);
-      const from = p.data.subarray(p.used + skip);
-      const n = m.data.put(from);
+      const offset = p.used + skip;
+      const n = copyPiece(m, offset ? p.data.subarray(offset) : p.data);
+      if (n < 0) {
+        if (got.done === 0) fail(EFAULT);
+        // Even MSG_WAITALL must return the pieces that already left the queue.
+        got.over = true;
+        return;
+      }
       skip = 0;
       const files = p.files !== null;
       if (got.last === null || files) this.describeStream(p, m, peek, got.last === null);
@@ -760,6 +794,7 @@ export class UnixSocket extends Socket {
         i++;
       } else {
         p.used += n;
+        this.unreadBytes -= n;
         if (this.peekOffset > 0) this.peekOffset = Math.max(0, this.peekOffset - n);
         if (p.used === p.data.length) this.take(p);
       }
@@ -795,7 +830,10 @@ export class UnixSocket extends Socket {
     if (p === null || p.used > 0 || this.oobInline) return -EINVAL;
     m.result |= MSG_OOB;
     if (m.data.left > 0) m.data.put(p.data);
-    if (!(m.flags & MSG_PEEK)) p.used = 1;
+    if (!(m.flags & MSG_PEEK)) {
+      p.used = 1;
+      this.unreadBytes--;
+    }
     return 1;
   }
 
@@ -845,7 +883,7 @@ export class UnixSocket extends Socket {
     if (peer && !this.datagram) {
       peer.readShut = peer.writeShut = true;
       // Measured: empty messages count as well, except for a single one.
-      const unread = this.queue.some((p) => p.data.length > p.used) || (!this.stream && this.queue.length > 1);
+      const unread = this.unreadBytes > 0 || (!this.stream && this.queue.length > 1);
       if (this.awaited || unread) peer.pendingError = ECONNRESET;
       peer.wakeAll();
     }
@@ -857,16 +895,7 @@ export class UnixSocket extends Socket {
   }
   /** Throw away what nobody will read. */
   empty(): void {
-    while (this.queue.length > 0) {
-      const p = this.queue[0]!;
-      const { files } = p;
-      p.files = null;
-      this.take(p);
-      if (files) {
-        this.ns.stack.arrive(files);
-        for (const f of files) f.drop();
-      }
-    }
+    while (this.queue.length > 0) this.take(this.queue.first!);
   }
   override drop(): void {
     super.drop();
@@ -876,10 +905,7 @@ export class UnixSocket extends Socket {
   protected override socketIoctl(task: TaskContext, request: number, arg: number): number {
     if (request === SIOCINQ) {
       if (this.accepting) return fail(EINVAL);
-      let n = 0;
-      if (this.datagram) n = this.queue[0]?.data.length ?? 0;
-      else for (const p of this.queue) n += p.data.length - p.used;
-      task.mem.writeU32(arg, n);
+      task.mem.writeU32(arg, this.datagram ? this.queue.first?.data.length ?? 0 : this.unreadBytes);
     } else if (request === SIOCOUTQ) task.mem.writeU32(arg, this.sent);
     else if (request === SIOCATMARK) task.mem.writeU32(arg, this.stream ? (this.atMark ? 1 : 0) : fail(EOPNOTSUPP));
     else return super.socketIoctl(task, request, arg);
@@ -887,7 +913,7 @@ export class UnixSocket extends Socket {
   }
   private get atMark(): boolean {
     if (this.accepting) return this.pending.length > 0;
-    return this.queue.length > 0 && this.queue[0] === this.oobMark;
+    return this.queue.first === this.oobMark;
   }
   override setOption(task: TaskContext, level: number, name: number, value: OptionInput): void {
     if (level === SOL_SOCKET && name === SO_PASSRIGHTS) this.passRights = value.int() !== 0;
@@ -903,9 +929,7 @@ export class UnixSocket extends Socket {
   }
   override get queued(): [number, number] {
     if (this.accepting) return [this.pending.length, this.backlog];
-    let n = 0;
-    for (const p of this.queue) n += p.data.length - p.used;
-    return [n, this.sent];
+    return [this.unreadBytes, this.sent];
   }
   /** Messages are charged to the socket that sent them. */
   override get memory(): [number, number] {

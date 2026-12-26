@@ -19,6 +19,7 @@ This table names the document behind each part.
 | Packet sockets with rings and fanout, classic BPF, programs on sockets | packet(7), structure layouts from the user headers, ring contents and errors observed with a C program on a real system, socket(7), what programs see and decide on every kind of socket of a real system, McCanne and Jacobson: The BSD Packet Filter (1993) |
 | Programs of control groups on packets, routes of SO_DONTROUTE, counters of raw messages | systemd.resource-control(5), socket(7), when programs are asked, what they are told and what the sender hears, all observed with programs on a real system |
 | Unix sockets | unix(7), queue lengths and errors observed on a real system |
+| Unix socket reads, descriptor passing and queue lengths | Compared recvmsg, readv, SCM_RIGHTS, SO_PEEK_OFF, SO_INQ and FIONREAD with programs run on Linux 6.18.64. Adapted the TypeScript queue and measured it with `tools/unix-bench.ts` |
 | /proc/net and network sysctls | proc(5), Documentation/networking/ip-sysctl.rst, files of a real system |
 | Bridge, VLAN, macvlan, ipvlan, veth, tun | IEEE 802.1D, 802.1Q and 802.1ad as described in public texts, Documentation/networking/tuntap.rst and ipvlan.rst, ip-link(8), bridge(8), behaviour of a real system |
 | Netlink: routes, links, addresses, rules, neighbours, diagnostics, uevents, generic | netlink(7), rtnetlink(7), sock_diag(7), RFC 3549, Documentation/userspace-api/netlink, messages exchanged by `ip`, `bridge` and `ss` with a real system, news that a real system sends when links change |
