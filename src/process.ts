@@ -114,8 +114,8 @@ export class RunningProcess implements LinuxProcess, Dependent {
   private readonly started = quiet<number>();
   private readonly ended = quiet<ExitStatus>();
   private readonly drained = quiet<ExitStatus>();
-  /** What still has to happen before nothing more can come: the end of the program and of its outputs. */
-  private left = 3;
+  /** Keep shutdown handling until the result and all three streams are finished. */
+  private left = 4;
   private readonly program: Started;
   private readonly input = new Input(() => this.program);
   private readonly outputs = [1 as const, 2 as const].map((n) => new Output((bytes) => this.program.more(n, bytes)));
@@ -137,13 +137,14 @@ export class RunningProcess implements LinuxProcess, Dependent {
         }
         this.input.close();
         this.inputControl?.error(new LinuxError('EPIPE', 'the program does not read its input any more'));
-      },
-      taken: (n) => this.input.taken(n),
-      exited: (status) => {
-        this.ended.resolve(exitStatus(status));
         this.less();
       },
-      settled: () => this.drained.resolve(this.ended.promise),
+      taken: (n) => this.input.taken(n),
+      exited: (status) => this.ended.resolve(exitStatus(status)),
+      settled: () => {
+        this.drained.resolve(this.ended.promise);
+        this.less();
+      },
     };
     this.stdin = new WritableStream<Uint8Array | string>({
       start: (c) => void (this.inputControl = c),
@@ -213,54 +214,66 @@ export function collect(backend: Backend, spec: StartSpec, options: ExecOptions 
     reject(signal.reason);
     return promise;
   }
-  const parts: [Uint8Array[], Uint8Array[]] = [[], []];
+  let parts: [Uint8Array[], Uint8Array[]] | null = [[], []];
   const lengths = [0, 0];
   let status: ExitStatus | null = null;
   let timer: ReturnType<typeof setTimeout> | undefined;
   const feed = new Input(() => program);
   let source: ReadableStreamDefaultReader<Uint8Array | string> | null = null;
 
-  const done = (): void => {
+  const closeInput = (): void => {
+    feed.close();
+    if (!source) return;
+    const reader = source;
+    source = null;
+    reader.cancel().catch(() => {});
+    reader.releaseLock();
+  };
+  const done = (): boolean => {
+    if (!parts) return false;
+    parts = null;
     clearTimeout(timer);
     signal?.removeEventListener('abort', onAbort);
     unregister();
-    feed.close();
-    source?.cancel().catch(() => {});
+    closeInput();
+    return true;
   };
   const giveUp = (reason: unknown): void => {
-    done();
+    if (!done()) return;
     program.signal(9);
     reject(reason);
   };
   const onAbort = (): void => giveUp(signal!.reason);
   const program = backend.start(spec, {
     started: (_pid, errno, what) => {
-      if (errno === 0) return;
-      done();
+      if (errno === 0 || !done()) return;
       reject(startError(errno, what));
     },
     output: (n, bytes) => {
+      // Continue draining inherited pipes without keeping output after exec has finished.
       program.more(n, bytes.length);
-      parts[n - 1]!.push(bytes);
+      if (!parts) return;
       lengths[n - 1]! += bytes.length;
-      if (lengths[n - 1]! > maxOutput) giveUp(new LinuxError('OUTPUT_LIMIT', `${spec.argv[0]} wrote more than ${maxOutput} bytes`));
+      if (lengths[n - 1]! > maxOutput) return giveUp(new LinuxError('OUTPUT_LIMIT', `${spec.argv[0]} wrote more than ${maxOutput} bytes`));
+      parts[n - 1]!.push(bytes);
     },
     closed: (n) => {
-      if (n === 0) feed.close();
+      if (n === 0) closeInput();
     },
     taken: (n) => feed.taken(n),
     exited: (s) => (status = exitStatus(s)),
     settled: () => {
+      const collected = parts;
+      if (!collected) return;
       done();
-      const [out, err] = parts.map(join) as [Uint8Array, Uint8Array];
+      const [out, err] = collected.map(join) as [Uint8Array, Uint8Array];
       const text = new TextDecoder();
       resolve(encoding === 'bytes' ? { ...status!, stdout: out, stderr: err } : { ...status!, stdout: text.decode(out), stderr: text.decode(err) });
     },
   });
   const unregister = register({
     fail: (e) => {
-      done();
-      reject(e);
+      if (done()) reject(e);
     },
   });
   if (timeout !== undefined) timer = setTimeout(() => giveUp(new LinuxError('ETIMEDOUT', `${spec.argv[0]} was still running after ${timeout} ms`)), timeout);
@@ -269,7 +282,7 @@ export function collect(backend: Backend, spec: StartSpec, options: ExecOptions 
   const send = async (): Promise<void> => {
     if (input instanceof ReadableStream) {
       source = input.getReader();
-      for (;;) {
+      while (feed.open) {
         const { done: last, value } = await source.read();
         if (last || !feed.open) break;
         await feed.write(bytesOf(value));

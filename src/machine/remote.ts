@@ -31,7 +31,7 @@ type ToMachine =
 type Question = Extract<ToMachine, { type: 'file' | 'forward' | 'shutdown' }>;
 type FromMachine =
   | { type: 'result'; id: number; value?: unknown; error?: PlainError }
-  | { type: 'event'; id: number; name: keyof StartEvents; args: unknown[] }
+  | { type: 'event'; id: number; name: keyof StartEvents; args: unknown[]; last: boolean }
   | { type: 'console'; bytes: Uint8Array }
   | { type: 'end'; end: End };
 
@@ -59,24 +59,32 @@ export function serveMachine(port: Port, machine: Backend & { store(): void }): 
   const forwards = new Map<number, { close(): void }>();
 
   const start = (id: number, spec: StartSpec): void => {
-    const tell = (name: keyof StartEvents) => (...args: unknown[]): void => send({ type: 'event', id, name, args }, whole(args));
+    // A child can keep any pipe open after the parent has settled. A terminal has no separate stderr.
+    let left = spec.terminal ? 3 : 4; // settled and one close per stream
+    const tell = (name: keyof StartEvents) => (...args: unknown[]): void => {
+      if (name === 'started' && args[1] !== 0) left = 0;
+      if (name === 'closed' || name === 'settled') left--;
+      if (left === 0) programs.delete(id);
+      send({ type: 'event', id, name, args, last: left === 0 }, whole(args));
+    };
     const events: StartEvents = {
-      started: (pid, errno, what) => {
-        if (errno !== 0) programs.delete(id);
-        tell('started')(pid, errno, what);
-      },
+      started: tell('started'),
       output: tell('output'), closed: tell('closed'), taken: tell('taken'), exited: tell('exited'), settled: tell('settled'),
     };
     // After the end nobody waits for the program any more.
     try {
-      programs.set(id, machine.start(spec, events));
+      const program = machine.start(spec, events);
+      if (left > 0) programs.set(id, program);
     } catch (e) {
       if (!(e instanceof LinuxError)) throw e;
     }
   };
 
   machine.onConsole = (bytes) => send({ type: 'console', bytes }, whole([bytes]));
-  machine.onEnd = (end) => send({ type: 'end', end });
+  machine.onEnd = (end) => {
+    programs.clear();
+    send({ type: 'end', end });
+  };
   port.onmessage = ({ data }: MessageEvent<ToMachine>) => {
     switch (data.type) {
       case 'file': {
@@ -158,7 +166,7 @@ export class RemoteMachine implements Backend {
       }
       case 'event': {
         const events = this.programs.get(m.id);
-        if (m.name === 'settled' || (m.name === 'started' && m.args[1] !== 0)) this.programs.delete(m.id);
+        if (m.last) this.programs.delete(m.id);
         if (events) (events[m.name] as (...args: unknown[]) => void)(...m.args);
         return;
       }
@@ -176,6 +184,7 @@ export class RemoteMachine implements Backend {
     // The answer to `shutdown` comes after this message, and nobody waits longer for it.
     for (const [, answer] of this.asked) answer.reject(this.offError());
     this.asked.clear();
+    this.programs.clear();
     this.onGone();
     this.onEnd?.(end);
   }
