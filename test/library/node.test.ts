@@ -74,10 +74,94 @@ test('a disk keeps everything, and only one machine uses it', options, async () 
   await fourth.shutdown();
 });
 
+test('a failed boot leaves a persistent disk available for the next boot', options, async () => {
+  const disk = join(top, 'retry.img');
+  const settings = { disk, diskSize: 64 << 20, memory: 64, network: false };
+  await assert.rejects(boot({ ...settings, mounts: [{ host: join(top, 'missing'), guest: '/data' }] }), { code: 'ENOENT' });
+  assert.equal(existsSync(disk), false);
+  assert.equal(existsSync(`${disk}.lock`), false);
+  await assert.rejects(boot({ ...settings, init: [] }), { code: 'EINVAL' });
+  assert.equal(existsSync(`${disk}.lock`), false);
+  const retry = await boot(settings);
+  await retry.shutdown();
+});
+
+test('shutdown discards both open and queued atomic writes', options, async () => {
+  const settings = { disk: join(top, 'staging.img'), diskSize: 64 << 20, memory: 64, network: false };
+  const first = await boot(settings);
+  await first.files.write('/data/old', 'keep');
+  const open = first.files.createWriteStream('/data/old', { atomic: true }).getWriter();
+  await open.write(Uint8Array.of(1));
+  const discarded = assert.rejects(open.closed, { code: 'SHUT_DOWN' });
+  const queued = first.files.createWriteStream('/data/new', { atomic: true }).getWriter();
+  const failed = assert.rejects(queued.closed, { code: 'SHUT_DOWN' });
+  await first.shutdown();
+  await Promise.all([discarded, failed]);
+  const second = await boot(settings);
+  try {
+    assert.deepEqual((await second.files.list('/data')).map((entry) => entry.name), ['old']);
+    assert.equal(await second.files.readText('/data/old'), 'keep');
+  } finally {
+    await second.shutdown();
+  }
+});
+
 test('Node ends when nobody waits for the machine', options, () => {
   const script = join(top, 'end.ts');
   writeFileSync(script, `import { boot } from ${JSON.stringify(new URL('../../src/node.ts', import.meta.url).href)};\nconst l = await boot();\nawait l.exec('sleep 1000 >/dev/null 2>&1 &');\nconsole.log((await l.exec('sleep 0.2; echo done')).stdout);`);
   const r = spawnSync(process.execPath, [script], { timeout: 20000 });
   assert.equal(r.stdout.toString(), 'done\n\n', r.stderr.toString());
   assert.equal(r.status, 0);
+});
+
+test('stdin accepts reusable buffers and offset views', options, async () => {
+  for (const bytes of [Buffer.alloc(8192), Buffer.allocUnsafe(8200).subarray(5, 8197), new Uint8Array(8200).subarray(5, 8197)]) {
+    const p = linux.spawn(['cat']);
+    const output = new Response(p.stdout).bytes();
+    const writer = p.stdin.getWriter();
+    for (const value of [65, 66, 67]) await writer.write(bytes.fill(value));
+    bytes.fill(0);
+    await writer.close();
+    const want = Buffer.concat([65, 66, 67].map((v) => Buffer.alloc(8192, v)));
+    assert.deepEqual(Buffer.from(await output), want);
+    const direct = linux.exec(['cat'], { input: bytes.fill(68) });
+    bytes.fill(69);
+    assert.equal((await direct).stdout, 'D'.repeat(8192));
+  }
+});
+
+test('a stream can hand over successive slices of a reusable Node buffer', options, async () => {
+  const block = Buffer.allocUnsafe(8197).subarray(5);
+  let next = 65;
+  const input = new ReadableStream<Uint8Array>({
+    pull(c) {
+      if (next > 67) c.close();
+      else c.enqueue(block.fill(next++));
+    },
+  }, { highWaterMark: 0 });
+  const result = await linux.exec(['cat'], { input });
+  assert.equal(result.stdout, ['A', 'B', 'C'].map((s) => s.repeat(8192)).join(''));
+});
+
+test('a persistent disk snapshot sees dirty files and stays independent', options, async () => {
+  const source = await boot({ disk: join(top, 'snapshot.img'), diskSize: 64 << 20, memory: 64, network: false });
+  try {
+    await source.files.write('/first', 'saved');
+    const snapshot = await source.snapshot();
+    await source.files.write('/first', 'later');
+    const copy = await snapshot.clone({ memory: 64, network: false });
+    try {
+      assert.equal(await copy.files.readText('/first'), 'saved');
+      await copy.files.remove('/first');
+      assert.equal(await source.files.readText('/first'), 'later');
+    } finally {
+      await copy.shutdown();
+    }
+  } finally {
+    await source.shutdown();
+  }
+});
+
+test('invalid JIT budgets fail before boot', async () => {
+  for (const n of [-1, Infinity, 1.5, NaN]) await assert.rejects(boot({ jit: { maxCodeBytes: n } }), { code: 'EINVAL' });
 });

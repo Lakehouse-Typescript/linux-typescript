@@ -21,7 +21,7 @@ One JavaScript thread runs everything: the programs, the kernel below them, and 
 
 ## Processor
 
-Programs start in an interpreter, which is itself a WebAssembly module that is generated at startup. Code that runs often is translated: the blocks of a function become one WebAssembly function, with the registers of the guest in local variables. Memory accesses go through a software TLB, so a hit is a few instructions, and page faults are the business of the kernel, as on real hardware.
+Programs start in a WebAssembly interpreter. The package build generates it ahead of time. Running the TypeScript sources generates it on first use. Each machine has its own memory and interpreter instance. Code that runs often is translated: the blocks of a function become one WebAssembly function, with the registers of the guest in local variables. Memory accesses go through a software TLB, so a hit is a few instructions, and page faults are the business of the kernel, as on real hardware.
 
 A program runs until its time slice is used up, or until it makes a system call or a fault. Then `cpu.run` returns and the kernel takes over.
 
@@ -41,7 +41,7 @@ Images are stored as sparse disks. A machine without `--disk` puts a second, emp
 
 ## Network
 
-The stack ends in a virtual network card. On the other side of it a gateway answers DHCP and DNS and turns connections into sockets of the host, so no special rights are needed. In a browser the same gateway talks over a WebSocket to the relay in `linux-ts web`.
+The stack ends in a virtual network card. On the other side of it a gateway answers DHCP and DNS and turns connections into sockets of the host, so no special rights are needed. In a browser the same gateway talks over a WebSocket to the relay in `linux web`.
 
 ## Browser
 

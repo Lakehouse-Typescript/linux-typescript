@@ -19,6 +19,7 @@ const linux = await boot({
 | `disk` | keep all changes: the path of an ext4 disk image in Node, a name in the storage of the site in a browser. It is made from `image` the first time |
 | `diskSize` | size of a new disk in bytes, 16 GiB by default. It takes the room of its files |
 | `memory` | MiB from 4 to 4096, 512 by default |
+| `jit` | `{ maxCodeBytes: 16 * 2 ** 20, reuseModules: true }` sets a per-machine WebAssembly budget and shares identical modules in the same JavaScript realm |
 | `hostname`, `env` | name of the machine, environment of all programs |
 | `network` | `true`, `false`, or `{ loopback: true }` to let programs reach services of this computer, as 10.0.2.2 or under its own addresses |
 | `mounts` | directories of this computer, `[{ host: './site', guest: '/www', readOnly: true }]` (Node) |
@@ -37,6 +38,30 @@ Options: `input` (text, bytes or a stream), `env`, `cwd`, `user`, `timeout` in m
 
 A program that ends with an error is a normal result. A program that cannot be started, takes too long or is aborted makes the promise fail.
 
+Both `exec` and `spawn` take a copy of the arguments at the call. A direct byte array passed to `exec` is copied at the same time. For large inputs, pass a `ReadableStream` and produce a fresh chunk for each read. The machine releases the reader at EOF and cancels remaining input when the program finishes early.
+
+`maxOutput` applies to each of stdout and stderr separately. The default is 64 MiB per stream.
+
+## Measure a workload
+
+```js
+const result = await linux.exec('printf hello | wc -c', {
+  limits: { processes: 8, openFiles: 64, cpuTimeMs: 5000, writtenBytes: 1048576 },
+});
+console.log(result.stdout, result.usage);
+```
+
+Pass `limits: {}` to measure a command. Both `exec` and the exit status of `spawn` report usage through the original process's exit. The measurements cover its descendants, including children that change process group.
+
+| Setting | Behaviour |
+| --- | --- |
+| `processes` | Maximum simultaneous processes including the original. Creating an extra process returns `EAGAIN`. Threads share their process's place. |
+| `openFiles` | Per-process descriptor limit including standard streams. The minimum is three. |
+| `cpuTimeMs` | Total scheduled user and kernel time. The scheduler checks at accounting boundaries. |
+| `writtenBytes` | Total bytes reported by the kernel's descriptor write accounting, including pipes and standard output. The check follows each counted transfer. |
+
+Crossing a CPU or write threshold sends `SIGKILL` to the workload and sets `usage.limitReached`. Usage can include the last CPU interval or transfer in full. `timeout` measures elapsed time. `bytesRead` and `bytesWritten` measure descriptor traffic, with file copies counted on both sides. `peakMemoryBytes` is the largest individual resident set. Treat these as workload controls and use separate isolation for untrusted programs.
+
 ## Talk to a program
 
 ```ts
@@ -53,6 +78,8 @@ const { exitCode } = await p.done;
 
 `stdin`, `stdout` and `stderr` are web streams. A slow reader slows the program down, so memory stays bounded. `p.exit` resolves when the program ends, `p.done` when its output has ended too. `p.kill('SIGINT')` sends a signal. With `tty` the program has a terminal and all output is in `stdout`.
 
+Wait for `writer.write(bytes)` to resolve before reusing a buffer. Each program has up to 1 MiB of unacknowledged stdin and a 1 MiB window for each output stream. The caller controls how many writes it queues.
+
 ## Files
 
 ```ts
@@ -65,6 +92,48 @@ await files.unpack(tar, '/copy');
 ```
 
 Also `read`, `stat`, `lstat`, `exists`, `mkdir`, `remove`, `rename`, `symlink`, `readlink`, `chmod`, `chown`.
+
+For a large regular file, stream a range or a whole file. Each stream keeps its open file across renames.
+
+```js
+await linux.files.createReadStream('/etc/hosts', { offset: 0, length: 128 })
+  .pipeTo(linux.files.createWriteStream('/tmp/hosts', { atomic: true, mode: 0o600 }));
+```
+
+Reads default to 256 KiB per chunk. Set `chunkSize` from 1 byte to 16 MiB. Both streams accept an abort `signal`. Writes use chunks up to 1 MiB. Choose `append: true` to extend a file or `atomic: true` to write a sibling file and rename it into place on close. Abort discards the staged replacement. Ordinary writes become visible as they complete.
+
+## Inspect a machine
+
+```js
+const { uptimeMs, cpu, memory, processes, io } = await linux.stats();
+console.log(uptimeMs, cpu.activeWasmBytes, memory.allocatedPages * memory.pageSize);
+console.log(processes.totalStarted, io.pendingInputBytes);
+```
+
+Every call returns a fresh sample. Fields ending in `Total` and the process counters `totalStarted` and `totalExited` accumulate from boot.
+
+- `cpu` counts generated regions, WebAssembly bytes, module builds and reuse, compilation time in milliseconds, page decodes and budget evictions. `activeRegions` and `activeWasmBytes` describe the current cache. Regions in one module divide its byte cost. The default code budget is 64 MiB. Zero selects the interpreter. Opting into `reuseModules` enables a cache of up to 128 modules and 4 MiB of module bytes per realm. Each machine supplies its own memory and imports.
+- `memory` reports the configured bytes, page size, allocated and free guest pages and file cache bytes. File cache pages count toward allocated pages. The CPU reserves up to 64 MiB separately within the 4 GiB address space. Host RSS covers the whole host process and can include several machines.
+- `processes` includes init, guest programs and their children. Running means at least one runnable thread. Sleeping includes blocked processes. Stopped processes and zombies have separate counts.
+- `io` measures standard streams at the guest pipes and terminals. Pending bytes await transfer or acknowledgement on open streams. The totals count bytes accepted by guest stdin and delivered from stdout and stderr.
+
+## Clone a prepared filesystem
+
+```js
+await linux.files.write('/prepared', 'ready');
+const snapshot = await linux.snapshot();
+const copies = await snapshot.cloneMany([{ hostname: 'blue' }, { hostname: 'green' }]);
+try {
+  await copies[0].files.write('/prepared', 'blue');
+  console.log(await copies[1].files.readText('/prepared')); // ready
+} finally {
+  await Promise.all(copies.map((copy) => copy.shutdown()));
+}
+```
+
+`snapshot()` syncs the root disk and builds an immutable sparse image in memory. `snapshot.size` gives its byte length. Capture runs in one turn, so allow time for a full scan of a raw disk. Quiesce applications first for an application-consistent copy.
+
+`snapshot.clone()` starts fresh processes over the shared image with a private writable layer. The snapshot stays usable after the source shuts down. Each clone takes its own boot settings, including memory, environment, mounts and network. `cloneMany` returns machines in argument order and shuts down successful boots if another boot fails.
 
 ## Ports
 
@@ -80,7 +149,9 @@ web.close();
 
 `await linux.shutdown()` asks all programs to end, gives them two seconds, stores everything and switches the machine off. `await using linux = await boot()` does that at the end of a block.
 
-`linux.ended` resolves when the machine is off, with the reason: `shutdown`, `poweroff`, `restart`, `init` or `panic`.
+`linux.ended` resolves when the machine is off. Its reason is `shutdown`, `poweroff`, `restart`, `init` or `panic`. Even when process 1 finishes during boot, you can read its exit code from `linux.ended` and drain the buffered bytes from `linux.console.output`. The console stream then closes.
+
+Close each atomic file writer before shutdown to publish its replacement. Shutdown discards staged writes and reports `SHUT_DOWN` to open file streams. It also releases shared host files and the persistent disk for the next boot.
 
 ## Errors
 

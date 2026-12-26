@@ -4,7 +4,7 @@
  */
 import { LinuxError } from '../error.ts';
 import type { ImageConfig } from '../image/config.ts';
-import type { Backend, End, FileBackend, ForwardRequest, Started, StartEvents, StartSpec } from './backend.ts';
+import type { Backend, End, FileBackend, ForwardRequest, MachineStats, Started, StartEvents, StartSpec } from './backend.ts';
 import type { WinSize } from '../tty/termios.ts';
 
 /** One end of a channel. Workers, and the ports of a MessageChannel, are such. */
@@ -26,9 +26,11 @@ type ToMachine =
   | { type: 'unforward'; id: number }
   | { type: 'console'; bytes: Uint8Array }
   | { type: 'resize'; size: WinSize }
+  | { type: 'snapshot'; id: number }
+  | { type: 'stats'; id: number }
   | { type: 'store' }
   | { type: 'shutdown'; id: number; grace: number };
-type Question = Extract<ToMachine, { type: 'file' | 'forward' | 'shutdown' }>;
+type Question = Extract<ToMachine, { type: 'file' | 'forward' | 'snapshot' | 'stats' | 'shutdown' }>;
 type FromMachine =
   | { type: 'result'; id: number; value?: unknown; error?: PlainError }
   | { type: 'event'; id: number; name: keyof StartEvents; args: unknown[]; last: boolean }
@@ -81,10 +83,10 @@ export function serveMachine(port: Port, machine: Backend & { store(): void }): 
   };
 
   machine.onConsole = (bytes) => send({ type: 'console', bytes }, whole([bytes]));
-  machine.onEnd = (end) => {
+  void machine.ended.then((end) => {
     programs.clear();
     send({ type: 'end', end });
-  };
+  });
   port.onmessage = ({ data }: MessageEvent<ToMachine>) => {
     switch (data.type) {
       case 'file': {
@@ -109,19 +111,22 @@ export function serveMachine(port: Port, machine: Backend & { store(): void }): 
         return;
       case 'console': return machine.typeOnConsole(data.bytes);
       case 'resize': return machine.resizeConsole(data.size);
+      case 'snapshot': return answer(data.id, machine.snapshot());
+      case 'stats': return answer(data.id, machine.stats());
       case 'store': return machine.store();
       case 'shutdown': return answer(data.id, machine.shutdown(data.grace));
     }
   };
 }
 
-const FILE_CALLS = ['read', 'write', 'stat', 'list', 'mkdir', 'remove', 'rename', 'symlink', 'readlink', 'chmod', 'chown', 'unpack', 'pack'] as const satisfies (keyof FileBackend)[];
+const FILE_CALLS = ['openStream', 'readChunk', 'writeChunk', 'closeStream', 'read', 'write', 'stat', 'list', 'mkdir', 'remove', 'rename', 'symlink', 'readlink', 'chmod', 'chown', 'unpack', 'pack'] as const satisfies (keyof FileBackend)[];
 
 export class RemoteMachine implements Backend {
   readonly config: ImageConfig;
   readonly init: string[] | null;
   readonly files: FileBackend;
-  onEnd: ((end: End) => void) | null = null;
+  private readonly completion = Promise.withResolvers<End>();
+  readonly ended = this.completion.promise;
   private consoleEar: ((bytes: Uint8Array) => void) | null = null;
   private early: Uint8Array[] = [];
   private end: End | null = null;
@@ -138,6 +143,11 @@ export class RemoteMachine implements Backend {
     this.init = init;
     this.onGone = onGone;
     this.files = Object.fromEntries(FILE_CALLS.map((name) => [name, (...args: unknown[]) => this.ask({ type: 'file', id: 0, name, args })])) as unknown as FileBackend;
+    // Transfer only our copy. The caller may reuse a view into a much larger array.
+    this.files.writeChunk = (id, bytes) => {
+      const copy = new Uint8Array(bytes);
+      return this.ask({ type: 'file', id: 0, name: 'writeChunk', args: [id, copy] }, [copy.buffer]);
+    };
     port.onmessage = ({ data }: MessageEvent<FromMachine>) => this.take(data);
   }
 
@@ -147,12 +157,12 @@ export class RemoteMachine implements Backend {
   private offError(): LinuxError {
     return new LinuxError('SHUT_DOWN', this.end?.reason === 'panic' ? `the machine stopped after an error: ${this.end.message}` : 'the machine is off');
   }
-  private ask<T>(m: Question): Promise<T> {
+  private ask<T>(m: Question, transfer: Transferable[] = []): Promise<T> {
     if (this.end) return Promise.reject(this.offError());
     const id = this.next++;
     const answer = Promise.withResolvers<unknown>();
     this.asked.set(id, answer);
-    this.send({ ...m, id });
+    this.send({ ...m, id }, transfer);
     return answer.promise as Promise<T>;
   }
   private take(m: FromMachine): void {
@@ -186,11 +196,18 @@ export class RemoteMachine implements Backend {
     this.asked.clear();
     this.programs.clear();
     this.onGone();
-    this.onEnd?.(end);
+    this.completion.resolve(end);
   }
   set onConsole(ear: (bytes: Uint8Array) => void) {
     this.consoleEar = ear;
     for (const b of this.early.splice(0)) ear(b);
+  }
+
+  snapshot(): Promise<Uint8Array> {
+    return this.ask({ type: 'snapshot', id: 0 });
+  }
+  stats(): Promise<MachineStats> {
+    return this.ask({ type: 'stats', id: 0 });
   }
 
   start(spec: StartSpec, events: StartEvents): Started {
@@ -199,7 +216,9 @@ export class RemoteMachine implements Backend {
     this.programs.set(id, events);
     this.send({ type: 'start', id, spec });
     const call = (name: ProgramCall) => (...args: unknown[]): void => this.send({ type: 'program', id, name, args }, whole(args));
-    return { write: call('write'), end: call('end'), more: call('more'), resize: call('resize'), signal: call('signal') };
+    // A view would make structured clone copy its entire backing store.
+    const write = call('write');
+    return { write: (b) => write(b.byteLength === b.buffer.byteLength ? b : new Uint8Array(b)), end: call('end'), more: call('more'), resize: call('resize'), signal: call('signal') };
   }
   async forward(request: ForwardRequest): Promise<{ port: number; close(): void }> {
     const id = this.next;

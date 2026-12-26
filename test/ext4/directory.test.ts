@@ -1,10 +1,23 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { MemoryDisk } from '../../src/fs/block.ts';
+import { formatExt4 } from '../../src/fs/ext4/index.ts';
 import { HASH_HALF_MD4, HASH_TEA, HASH_UNSIGNED, nameHash } from '../../src/fs/ext4/namehash.ts';
 import { MB, ROOT, Random, check, debugfs, get, list, loadDisk, makeImage, mount, noTools, onImage, run, saveDisk, tempFile } from './support.ts';
 import type { Inode } from '../../src/fs/vfs.ts';
 
 const noSeed = new Int32Array(4);
+
+test('lookup distinguishes names with matching ends and short names', () => {
+  const disk = new MemoryDisk('names', 8 * MB);
+  formatExt4(disk);
+  const fs = mount(disk);
+  const names = ['a', 'aa', 'ab', 'aba', 'aca', 'a\xffa', 'x'.repeat(255)];
+  const files = names.map((name) => fs.root.create(name, 0o100600, ROOT, 0));
+  names.forEach((name, i) => assert.equal(fs.root.lookup(name)?.ino, files[i]!.ino));
+  for (const name of ['b', 'ba', 'aaa', 'abb', 'x'.repeat(254) + 'y']) assert.equal(fs.root.lookup(name), null);
+  fs.shutdown();
+});
 
 test('name hashes agree with debugfs', { skip: noTools }, () => {
   const names = ['a', 'ab', 'hello', 'a-name-with-more-than-32-characters-in-it', 'x'.repeat(255)];

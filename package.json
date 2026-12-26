@@ -2,6 +2,7 @@
   "name": "linux-typescript",
   "version": "0.1.0",
   "description": "A Linux-compatible kernel written in TypeScript. Runs unmodified riscv64 Linux programs in Node and the browser.",
+  "keywords": ["linux", "riscv64", "wasm", "webassembly", "kernel", "emulator", "containers", "browser", "typescript"],
   "license": "Apache-2.0",
   "homepage": "https://github.com/Lakehouse-Typescript/linux-typescript#readme",
   "repository": {
@@ -39,12 +40,15 @@
     "./package.json": "./package.json"
   },
   "bin": {
-    "linux-ts": "./dist/cli.js"
+    "linux": "./dist/cli.js",
+    "linux-ts": "./dist/cli.js",
+    "linux-typescript": "./dist/cli.js"
   },
   "files": [
     "dist",
     "docs",
     "README.md",
+    "FEATURES.md",
     "LICENSE",
     "NOTICE"
   ],
@@ -54,6 +58,7 @@
   ],
   "scripts": {
     "build": "tsc -p tsconfig.build.json && node tools/build-web.ts",
+    "prepack": "node -e \"require('node:fs').rmSync('dist', { recursive: true, force: true })\" && npm run build",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "node --test --test-timeout 120000 \"test/**/*.test.ts\""
   },

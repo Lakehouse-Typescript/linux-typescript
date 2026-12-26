@@ -43,7 +43,12 @@ for (const args of [['-t', 'ext4'], ['-t', 'ext4', '-b', '1024'], ['-t', 'ext4',
 
 test('sizes in statfs are those of the real system', { skip: noTools }, () => {
   // Seen with "stat -f" on Linux 6.18, for an image of 64 MiB.
-  const { blocks, free, available } = mount(makeImage(64 * MB)).statfs();
+  // Pin the layout because newer mke2fs defaults reserve 32 extra blocks for an orphan file.
+  const disk = makeImage(64 * MB, [
+    '-t', 'ext4', '-b', '4096', '-i', '4096', '-I', '256', '-m', '5', '-J', 'size=4',
+    '-O', 'none,has_journal,extent,64bit,resize_inode,sparse_super,filetype',
+  ]);
+  const { blocks, free, available } = mount(disk).statfs();
   assert.deepEqual([blocks, free, available], [14325, 14319, 13173]);
 });
 

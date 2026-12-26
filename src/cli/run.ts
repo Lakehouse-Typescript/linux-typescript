@@ -1,3 +1,4 @@
+import { cliName } from '../cli-name.ts';
 import { readFileSync } from 'node:fs';
 import type { BootOptions, End, ImageConfig, Linux, Progress } from '../api.ts';
 import { LinuxError } from '../error.ts';
@@ -92,26 +93,31 @@ export function initOf(o: Options, config: ImageConfig): string[] | 'auto' | nul
 export async function run(args: string[]): Promise<number> {
   const o = new Options(RUN_OPTIONS, args, true);
   const [image] = o.rest;
-  if (image === undefined && !o.has('disk')) throw new UsageError('which image? Try: linux-ts run alpine');
+  if (image === undefined && !o.has('disk')) throw new UsageError(`which image? Try: ${cliName} run alpine`);
   if (o.has('tty') && !isTerminal()) throw new UsageError('there is no terminal here that the program could use');
+  const ports = o.all('publish').map(parsePublish);
   const line = progressLine(image ?? '', o.has('quiet'));
   const options: NodeBootOptions = { ...(await bootOptions(o, image, line.update)), init: (config) => initOf(o, config) };
   for (;;) {
     const linux = await boot(options).finally(line.end);
-    for (const p of o.all('publish').map(parsePublish)) {
-      const f = await linux.forward(p);
-      if (p.host === 0) process.stderr.write(`port ${p.guest} is http://${p.address}:${f.port}\n`);
-    }
-    if (!linux.init) {
-      const argv = programOf(o, linux.config);
-      return attached(linux, argv.length > 0 ? argv : ['/bin/sh'], { cwd: o.get('workdir'), user: o.get('user') }, isTerminal() && !o.has('no-tty'));
-    }
-    const end = await onConsole(linux);
-    if (end.reason === 'panic') throw new LinuxError('PANIC', end.message);
-    // A disk remembers what was done before the restart.
-    if (end.reason !== 'restart' || !o.has('disk')) {
-      process.stdin.destroy();
-      return end.exitCode;
+    try {
+      for (const p of ports) {
+        const f = await linux.forward(p);
+        if (p.host === 0) process.stderr.write(`port ${p.guest} is http://${p.address}:${f.port}\n`);
+      }
+      if (!linux.init) {
+        const argv = programOf(o, linux.config);
+        return await attached(linux, argv.length > 0 ? argv : ['/bin/sh'], { cwd: o.get('workdir'), user: o.get('user') }, isTerminal() && !o.has('no-tty'));
+      }
+      const end = await onConsole(linux);
+      if (end.reason === 'panic') throw new LinuxError('PANIC', end.message);
+      // A disk remembers what was done before the restart.
+      if (end.reason !== 'restart' || !o.has('disk')) {
+        process.stdin.destroy();
+        return end.exitCode;
+      }
+    } finally {
+      await linux.shutdown({ timeout: 0 });
     }
   }
 }
@@ -167,7 +173,6 @@ async function attached(linux: Linux, argv: string[], options: { cwd?: string; u
   } finally {
     back();
     stdin.destroy();
-    await linux.shutdown({ timeout: 0 });
   }
 }
 
@@ -185,13 +190,13 @@ async function onConsole(linux: Linux): Promise<End> {
   else stdin.on('data', type).resume();
   const signals = ['SIGINT', 'SIGTERM', 'SIGHUP'] as const;
   for (const s of signals) process.on(s, stop);
-  void (async () => {
+  try {
     for await (const chunk of c.output as unknown as AsyncIterable<Uint8Array>) await write(stdout, chunk);
-  })();
-  const end = await linux.ended;
-  await flushed(stdout);
-  back();
-  stdout.off('resize', resize);
-  for (const s of signals) process.off(s, stop);
-  return end;
+    await flushed(stdout);
+    return await linux.ended;
+  } finally {
+    back();
+    stdout.off('resize', resize);
+    for (const s of signals) process.off(s, stop);
+  }
 }

@@ -14,8 +14,13 @@ node src/cli.ts run alpine
 | --- | --- |
 | `npm run typecheck` | the compiler as a linter |
 | `npm test` | everything in `test/`. Parts that need Docker Hub, `e2fsck` or Playwright run where these exist |
-| `npm run build` | `dist/`, with the page of `linux-ts web` |
+| `npm run build` | `dist/`, with the page of `linux web` |
 | `node tools/boot.ts -t rootfs.tar.gz ls` | a program with a trace of its system calls |
+| `node --expose-gc tools/runtime-bench.ts 16 256` | local shell, CPU, transfer and memory measurements for 16 batches of 64 jobs and a 256 MiB round trip |
+| `node --expose-gc tools/retention.ts 100` | check that guest memory is collected across 100 shutdowns while keeping public handles and errors |
+| `node tools/sqlite-recovery.ts` | verify a million SQLite rows after a guest writer exits mid-transaction and a clone reopens its disk |
+| `node tools/postgres-recovery.ts` | run four PostgreSQL writers, stop the server immediately and verify every row after reopening the disk |
+| `node tools/guest-runtimes.ts` | exchange 1 MiB between guest Node.js and Java NIO using Alpine packages and host `javac` 11 or later |
 | `node tools/cpu-bench.ts` | speed of the processor |
 | `node tools/work-bench.ts` | time to run posted and deferred kernel callbacks in bursts and chains |
 | `node tools/uring-bench.ts` | time to drain io_uring overflow completions and callbacks after a burst |

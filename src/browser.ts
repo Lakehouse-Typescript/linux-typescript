@@ -47,7 +47,7 @@ export async function boot(options: BrowserBootOptions = {}): Promise<Linux> {
   const { hostname = 'linux-ts', network = true, onProgress, onLog } = options;
   if (options.mounts?.length) throw new LinuxError('ENOTSUP', 'a page has no directories that it could share');
   const memoryMB = options.memory ?? 512;
-  checkMachine(hostname, memoryMB);
+  checkMachine(hostname, memoryMB, options.jit?.maxCodeBytes);
   let server: string | null = null;
   if (options.server !== undefined) {
     const url = new URL(options.server, document.baseURI);
@@ -61,7 +61,7 @@ export async function boot(options: BrowserBootOptions = {}): Promise<Linux> {
   const { port1, port2 } = new MessageChannel();
   const message: BootMessage = {
     image: imageOf(options.image ?? 'alpine'), server, disk: options.disk ?? null, diskSize: options.diskSize ?? null,
-    port: port2, memoryMB, hostname, relay: network === false ? null : (relay?.replace(/^http/, 'ws') ?? null), loopback,
+    port: port2, memoryMB, maxCodeBytes: options.jit?.maxCodeBytes, reuseModules: options.jit?.reuseModules, hostname, relay: network === false ? null : (relay?.replace(/^http/, 'ws') ?? null), loopback,
     init: options.init ?? null, env: options.env ?? {},
   };
   let machine: RemoteMachine | null = null;
@@ -86,7 +86,10 @@ export async function boot(options: BrowserBootOptions = {}): Promise<Linux> {
     worker.terminate();
     throw e;
   }
-  const linux = new LinuxMachine(machine, { env: options.env, hostname });
+  const linux = new LinuxMachine(machine, { env: options.env, hostname }, (bytes) => {
+    const image = new Blob([bytes as Uint8Array<ArrayBuffer>]);
+    return { size: image.size, clone: (options) => boot({ ...options, image }) };
+  });
   if (options.disk !== undefined) {
     // There may be no other chance before the page is gone.
     const store = (): void => {

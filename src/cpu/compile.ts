@@ -18,7 +18,7 @@ import { ENTRY_BITS, EXIT_SYNC, JUMP_GEN } from './private.ts';
 import { type Block, exitsOf, isTableJump, mayChangeMode, mayLeave, type Region, type RegSet, usesOf } from './region.ts';
 import { findPointers, type Group, type Pointers } from './pointers.ts';
 import { type Jumps, structure } from './structure.ts';
-import { call, F32, type F32x, F64, f64, type F64x, Fn, type Func, I32, i32, type I32x, I64, i64, type I64x, type Label, type Local, type ModuleBuilder, type ValType } from './wasm.ts';
+import { call, F32, f32, type F32x, F64, f64, type F64x, Fn, type Func, I32, i32, type I32x, I64, i64, type I64x, type Label, type Local, type ModuleBuilder, type ValType } from './wasm.ts';
 
 const n32 = i32.const;
 const n64 = i64.const;
@@ -100,6 +100,8 @@ class RegionCompiler implements Context {
   private readonly tried = new Set<Group>();
   /** Groups of the block we are in. */
   private groups: (Group | undefined)[] = [];
+  /** Registers that this block has already written as boxed singles. */
+  private boxed = 0;
   private index = 0;
   private insn!: Insn;
   private at = 0;
@@ -230,6 +232,7 @@ class RegionCompiler implements Context {
     if (isHead) f.unlikely(i32.leS(this.fuel, zero), () => this.exit(block.dirtyIn, i64.add(this.base, n64(block.start))));
     f.set(this.fuel, i32.sub(this.fuel, n32(block.insns.length)));
     const last = block.insns.length - 1;
+    this.boxed = 0;
     this.groups = this.pointers.of(block);
     this.tried.clear();
     const inBlock = [...new Set(this.groups)].filter((g) => g && !this.hosts.has(g)) as Group[];
@@ -432,16 +435,19 @@ class RegionCompiler implements Context {
     return this.d(this.source(n));
   }
   single(n: 1 | 2 | 3): F32x {
+    if (this.boxed & (1 << this.source(n))) return f32.reinterpret(i32.wrap(this.bits(n)));
     return unbox(this.f.keep(this.bits(n)));
   }
   setBits(value: I64x): void {
     this.setDouble(f64.reinterpret(value), false);
   }
   setDouble(value: F64x, mayBeNaN: boolean): void {
+    this.boxed &= ~(1 << this.insn.rd);
     this.f.set(this.d(this.insn.rd), mayBeNaN ? canonical64(this.f, value) : value);
   }
   setSingle(value: F32x, mayBeNaN: boolean): void {
     this.setBits(box(mayBeNaN ? canonical32(this.f, value) : value));
+    this.boxed |= 1 << this.insn.rd;
   }
 
   // -- memory ---------------------------------------------------------------------

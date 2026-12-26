@@ -83,7 +83,7 @@ async function useConsole({ console: c, ended }: Linux): Promise<string> {
   c.resize(size());
   connectInput((bytes) => c.write(bytes));
   terminal.onResize(() => c.resize(size()));
-  void print(c.output);
+  await print(c.output);
   const { reason, message } = await ended;
   if (reason === 'restart') location.reload();
   return reason === 'panic' ? `The machine stopped after an error: ${message}` : 'The machine is off.';

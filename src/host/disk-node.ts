@@ -91,8 +91,11 @@ export class NodeFile implements DiskFile {
   close(): void {
     if (!this.open) return;
     this.open = false;
-    closeSync(this.fd);
-    this.onClose?.();
+    try {
+      closeSync(this.fd);
+    } finally {
+      this.onClose?.();
+    }
   }
   /** The kernel understands its own errors only. */
   private attempt<T>(fn: () => T): T {

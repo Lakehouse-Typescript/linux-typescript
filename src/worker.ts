@@ -12,6 +12,8 @@ import { plainError, serveMachine } from './machine/remote.ts';
 export interface BootMessage extends DiskOptions {
   port: MessagePort;
   memoryMB: number;
+  maxCodeBytes?: number;
+  reuseModules?: boolean;
   hostname: string;
   relay: string | null;
   loopback: boolean;
@@ -30,8 +32,7 @@ async function start(o: BootMessage): Promise<void> {
   const host = browserHost((line) => say({ type: 'log', line }));
   const disk = await openRoot(browserHost(), o, (progress) => say({ type: 'progress', progress }));
   const network = o.relay === null ? null : new BrowserNetwork(o.relay);
-  const machine = new Machine({ host, disk, keep: o.disk !== null, memoryMB: o.memoryMB, hostname: o.hostname, network, loopback: o.loopback, shares: [], init: o.init, env: o.env });
-  await machine.boot();
+  const machine = await Machine.boot({ host, disk, keep: o.disk !== null, memoryMB: o.memoryMB, maxCodeBytes: o.maxCodeBytes, reuseModules: o.reuseModules, hostname: o.hostname, network, loopback: o.loopback, shares: [], init: o.init, env: o.env });
   serveMachine(o.port, machine);
   say({ type: 'booted', config: machine.config, init: machine.init });
 }

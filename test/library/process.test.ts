@@ -1,18 +1,23 @@
 import assert from 'node:assert/strict';
 import { test, type TestContext } from 'node:test';
+import { LinuxError } from '../../src/error.ts';
+import { collect, RunningProcess, WINDOW } from '../../src/process.ts';
 import { emptyConfig } from '../../src/image/config.ts';
 import { LinuxMachine } from '../../src/linux.ts';
-import type { Backend, FileBackend, FileEntry, StartEvents, StartSpec } from '../../src/machine/backend.ts';
+import type { Backend, End, FileBackend, FileEntry, Started, StartEvents, StartSpec } from '../../src/machine/backend.ts';
 import { RemoteMachine, serveMachine } from '../../src/machine/remote.ts';
 
 /** Drive the events in a known order without needing an image or a timer in the guest. */
 function program() {
+  const completion = Promise.withResolvers<End>();
   const signals: number[] = [];
   const credits: number[] = [];
   let events: StartEvents;
   const backend: Backend & { store(): void } = {
     config: emptyConfig(),
-    init: null, onEnd: null, onConsole() {},
+    init: null, ended: completion.promise, onConsole() {},
+    async snapshot() { throw new Error('unexpected snapshot'); },
+    async stats() { throw new Error('unexpected stats'); },
     files: { list: async (_path: string): Promise<FileEntry[]> => [] } as FileBackend,
     async forward() { throw new Error('unexpected forward'); },
     typeOnConsole() {}, resizeConsole() {}, store() {}, async shutdown() {},
@@ -25,7 +30,11 @@ function program() {
       };
     },
   };
-  return { backend, signals, credits, get events() { return events; } };
+  return { backend, end: completion.resolve, signals, credits, get events() { return events; } };
+}
+
+function machine(backend: Backend) {
+  return new LinuxMachine(backend, {}, () => { throw new Error('unexpected snapshot'); });
 }
 
 function worker(t: TestContext) {
@@ -34,7 +43,7 @@ function worker(t: TestContext) {
   t.after(() => { port1.close(); port2.close(); });
   serveMachine(port2, guest.backend);
   const remote = new RemoteMachine(port1, guest.backend.config, null, () => {});
-  return { guest, linux: new LinuxMachine(remote, {}) };
+  return { guest, linux: machine(remote) };
 }
 
 test('a worker keeps inherited pipes alive after done and releases the program at EOF', { timeout: 5000 }, async (t) => {
@@ -78,7 +87,7 @@ test('a worker releases a terminal when it settles without a separate stderr clo
 
 test('shutdown ends a writer when only inherited stdin is still open', { timeout: 5000 }, async () => {
   const guest = program();
-  const p = new LinuxMachine(guest.backend, {}).spawn('parent');
+  const p = machine(guest.backend).spawn('parent');
   const writer = p.stdin.getWriter();
   const e = guest.events;
   e.started(1, 0, '');
@@ -87,14 +96,14 @@ test('shutdown ends a writer when only inherited stdin is still open', { timeout
   e.exited(0);
   e.settled();
   await p.done;
-  guest.backend.onEnd!({ reason: 'shutdown', exitCode: 0, message: '' });
+  guest.end({ reason: 'shutdown', exitCode: 0, message: '' });
   await assert.rejects(writer.closed, { code: 'SHUT_DOWN' });
 });
 
 test('exec stops collecting at the output limit and drains in-flight chunks only once', async () => {
   const guest = program();
   const input = new ReadableStream<string>();
-  const result = new LinuxMachine(guest.backend, {}).exec('writer', { input, maxOutput: 4 });
+  const result = machine(guest.backend).exec('writer', { input, maxOutput: 4 });
   const e = guest.events;
   e.started(1, 0, '');
   e.output(1, new Uint8Array(4));
@@ -113,7 +122,7 @@ test('exec releases input when the reader closes and ignores output after the re
   const guest = program();
   let cancelled = 0;
   const input = new ReadableStream<string>({ cancel() { cancelled++; } });
-  const result = new LinuxMachine(guest.backend, {}).exec('parent', { input, maxOutput: 1 });
+  const result = machine(guest.backend).exec('parent', { input, maxOutput: 1 });
   const e = guest.events;
   e.started(1, 0, '');
   e.closed(0);
@@ -127,4 +136,134 @@ test('exec releases input when the reader closes and ignores output after the re
   assert.deepEqual(guest.signals, []);
   assert.deepEqual(guest.credits, [1, 1]);
   assert.equal(cancelled, 1);
+});
+
+const spec: StartSpec = { argv: ['cat'], cwd: '/', env: {}, user: '', terminal: null, window: WINDOW };
+
+function controlled() {
+  let events!: StartEvents;
+  let pending = 0, peak = 0, kills = 0, credit = 0;
+  const sent: Uint8Array[] = [];
+  const backend = {
+    start(_spec: StartSpec, e: StartEvents): Started {
+      events = e;
+      return {
+        write(b) {
+          sent.push(b);
+          pending += b.length;
+          peak = Math.max(peak, pending);
+        },
+        end() {}, resize() {},
+        signal() { kills++; },
+        more(_, n) { credit += n; },
+      };
+    },
+  } as Backend;
+  return {
+    backend, sent,
+    get events() { return events; },
+    get peak() { return peak; },
+    get kills() { return kills; },
+    get credit() { return credit; },
+    async drain() {
+      while (pending) {
+        const n = Math.min(pending, 65533);
+        pending -= n;
+        events.taken(n);
+        await Promise.resolve();
+      }
+    },
+  };
+}
+
+test('one input window across writes and partial acknowledgements', async () => {
+  for (const size of [WINDOW - 1, WINDOW, WINDOW + 1, 16 * WINDOW]) {
+    const c = controlled();
+    const p = new RunningProcess(c.backend, spec, () => {});
+    const w = p.stdin.getWriter();
+    await w.write('abc');
+    const data = Buffer.alloc(size + 7).subarray(7);
+    for (let i = 0; i < size; i++) data[i] = i * 71;
+    const writing = w.write(data);
+    await Promise.resolve();
+    await c.drain();
+    await writing;
+    assert.equal(c.peak, WINDOW);
+    const expected = Buffer.concat([Buffer.from('abc'), data]);
+    data.fill(0);
+    assert.deepEqual(Buffer.concat(c.sent), expected);
+    await w.close();
+  }
+});
+
+test('a blocked transfer stops on close, abort, timeout or shutdown', async () => {
+  for (const why of ['close', 'abort', 'timeout', 'shutdown']) {
+    const c = controlled();
+    const controller = new AbortController();
+    let stop!: () => void;
+    const input = new ReadableStream<Uint8Array>({ start(stream) { stream.enqueue(new Uint8Array(3 * WINDOW)); } });
+    const result = collect(c.backend, spec, { input, signal: controller.signal, timeout: why === 'timeout' ? 10 : undefined }, (d) => {
+      stop = () => d.fail(new LinuxError('SHUT_DOWN', 'off'));
+      return () => {};
+    });
+    await Promise.resolve();
+    assert.equal(c.peak, WINDOW);
+    if (why === 'close') {
+      c.events.closed(0);
+      c.events.exited(0);
+      c.events.settled();
+      await result;
+    } else {
+      if (why === 'abort') controller.abort();
+      if (why === 'shutdown') stop();
+      await assert.rejects(result, why === 'abort' ? { name: 'AbortError' } : { code: why === 'timeout' ? 'ETIMEDOUT' : 'SHUT_DOWN' });
+    }
+    await c.drain();
+    assert.equal(input.locked, false);
+    assert.equal(c.sent.length, 1);
+    assert.equal(c.kills, Number(why === 'abort' || why === 'timeout'));
+  }
+});
+
+test('output limits apply per stream and late events only return credit', async () => {
+  const c = controlled();
+  let cleanups = 0;
+  const result = collect(c.backend, spec, { maxOutput: 2 }, () => () => { cleanups++; });
+  c.events.output(1, Uint8Array.of(1, 2));
+  c.events.output(2, Uint8Array.of(3, 4));
+  assert.equal(c.kills, 0);
+  c.events.output(2, Uint8Array.of(5));
+  c.events.output(1, Uint8Array.of(6));
+  c.events.settled();
+  await assert.rejects(result, { code: 'OUTPUT_LIMIT' });
+  assert.equal(c.kills, 1);
+  assert.equal(cleanups, 1);
+  assert.equal(c.credit, 6);
+});
+
+test('aborting a writer wakes a write awaiting credit', async () => {
+  const c = controlled();
+  const p = new RunningProcess(c.backend, spec, () => {});
+  const writer = p.stdin.getWriter();
+  const writing = writer.write(new Uint8Array(WINDOW * 2));
+  await Promise.resolve();
+  assert.equal(c.peak, WINDOW);
+  await writer.abort();
+  await writing;
+  await c.drain();
+  assert.equal(c.sent.length, 1);
+});
+
+test('cleanup releases a pending reader even while producer cancellation is still running', async () => {
+  const c = controlled();
+  const cancel = Promise.withResolvers<void>();
+  const input = new ReadableStream<Uint8Array>({ cancel: () => cancel.promise });
+  const result = collect(c.backend, spec, { input }, () => () => {});
+  assert.equal(input.locked, true);
+  c.events.closed(0);
+  assert.equal(input.locked, false);
+  c.events.exited(0);
+  c.events.settled();
+  await result;
+  cancel.resolve();
 });

@@ -227,14 +227,16 @@ export class Directory {
   private findIn(area: Area, name: ByteString): Slot | null {
     const { bytes, view } = area;
     const length = name.length;
+    // Numbered files and shared prefixes often differ only near the end.
     const first = name.charCodeAt(0);
+    const last = name.charCodeAt(length - 1);
     let before = -1;
     for (let at = area.start; at < area.end; ) {
       const step = this.step(area, at);
-      if (bytes[at + 6] === length && bytes[at + 8] === first && view.getUint32(at, true) !== 0) {
+      if (bytes[at + 6] === length && bytes[at + 8] === first && bytes[at + 7 + length] === last && view.getUint32(at, true) !== 0) {
         let i = 1;
-        while (i < length && bytes[at + 8 + i] === name.charCodeAt(i)) i++;
-        if (i === length) return { area, at, before, ino: view.getUint32(at, true), type: this.typeAt(area, at) };
+        while (i < length - 1 && bytes[at + 8 + i] === name.charCodeAt(i)) i++;
+        if (i >= length - 1) return { area, at, before, ino: view.getUint32(at, true), type: this.typeAt(area, at) };
       }
       before = at;
       at += step;

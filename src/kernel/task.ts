@@ -1,3 +1,4 @@
+import type { Workload } from './workload.ts';
 import { PAGE_SIZE, STATE, STATE_F, STATE_FFLAGS, STATE_FP_PRECISE, STATE_FRM, STATE_PC, STATE_RES_ADDR, STATE_SAVE_BYTES, STATE_X } from '../cpu/layout.ts';
 import type { AddressSpace } from '../mm/address-space.ts';
 import { PathRef } from '../fs/mount.ts';
@@ -128,6 +129,7 @@ export class Process {
   readonly pid: Pid;
   /** Works for the owner of the machine. Programs do not see it. */
   hidden = false;
+  workload?: Workload;
   readonly tasks = new Set<Task>();
   leader!: Task;
   parent: Process | null;

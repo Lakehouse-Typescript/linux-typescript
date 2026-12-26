@@ -9,6 +9,8 @@ This table names the document behind each part.
 | System call numbers and structure layouts for riscv64 | musl libc headers (MIT), man-pages section 2 |
 | Processor | RISC-V Unprivileged ISA specification, WebAssembly core specification, IEEE 754 |
 | Processor setup and switch loops | Designed here from the existing processor, traces of the programs in `tools/cpu-bench.ts` and comparisons with the interpreter |
+| Interpreter dispatch, code page checks and boxed singles | RISC-V instruction behaviour, the WebAssembly core specification and traces of local guest programs |
+| Packaged interpreter modules | The same WebAssembly generator used when running the TypeScript sources |
 | Common file layer, credentials | man-pages: open(2), path_resolution(7), inode(7), xattr(7), credentials(7), capabilities(7), user_namespaces(7) |
 | Sockets, addresses, socket options | man-pages: socket(2), socket(7), ip(7), ipv6(7), send(2), recv(2), cmsg(3), numbers from musl headers, edge cases from programs run on a real system |
 | IPv4, ARP, ICMP, IGMP, fragments | RFC 791, 792, 815, 826, 1122, 1191, 1812, 2113, 2236, 3168, 3376, 3678, 5227, 6864, icmp(7), arp(7), answers and counters of a real system for about 300 packets, among them bad ones and all IP options |
@@ -36,6 +38,7 @@ This table names the document behind each part.
 | Page cache ranges for writeback, eviction and ext4 FIEMAP | Designed here from the existing page cache and measured with `tools/ext4-bench.ts` |
 | ext4, ext3, ext2: layout, journal, checksums | the kernel documents on the ext4 disk layout and on ext4 mount options, ext4(5), mke2fs(8), images made and checked with mke2fs, debugfs, dumpe2fs and e2fsck |
 | ext4: journal write buffer | Designed here from the existing journal, measured with `tools/ext4-bench.ts` and checked with e2fsck |
+| Directory name comparisons and whole-page disk transfers | Local measurements with the ext4 benchmark, checked against directory entries and disk contents |
 | ext4: name hashes | RFC 1320 for MD4, Wheeler and Needham: TEA, a Tiny Encryption Algorithm (1994), compared with the dx_hash command of debugfs |
 | ext4: details the documents leave open | loop mounts on a real system: sizes in statfs, limits of links and times, device numbers, error numbers, sharing of attributes, what fsync(2) and fdatasync(2) keep after a crash. Allocation, caching and the undo of failed operations are designed here |
 | ext4: extents for FIEMAP | answers of the ioctl and of filefrag(8) on loop mounts of a real system |
@@ -109,6 +112,16 @@ This table names the document behind each part.
 | mseal, droppable mappings, secret memory | `Documentation/userspace-api/mseal.rst`, memfd_secret(2), programs run on real systems with 6.17 and 6.18 |
 | Events of processes, statistics of tasks | `Documentation/driver-api/connector.rst`, `Documentation/accounting/taskstats.rst` and `taskstats-struct.rst`, layouts of the Go packages vishvananda/netlink (Apache-2.0) and golang.org/x/sys (BSD), messages of a real 6.18 system |
 | System calls that a program handles itself | `Documentation/admin-guide/syscall-user-dispatch.rst`, programs run on a real 6.18 system |
+| Program input, output, stream ownership and cleanup | Local Node and Chromium experiments with Web Streams, reusable byte arrays and controlled transfer acknowledgements |
+| Guest memory after shutdown | Local Node heap snapshots and repeated boots with weak references to guest memory |
+| Init exit status and console completion | Short-lived Alpine init programs in Node, over a message channel and in Chromium, plus CLI runs with redirected output |
+| Startup and shutdown cleanup | Local experiments with missing mounts, shared host file handles, failed port forwards and interrupted atomic writes on a persistent disk |
+| Sparse disk recovery | The existing disk format and in-memory simulations of failed flushes and interrupted header writes |
+| File streams, snapshots and group cloning | The existing file operations, sparse disk format and copy-on-write overlays, exercised with independent Alpine guests |
+| Machine statistics and workload limits | Existing scheduler, process, descriptor and page accounting, checked with guest shells and the local workload benchmark |
+| Code budgets and module reuse | The local WebAssembly generator, byte comparisons and independent processor tests |
+| Storage failure tests | The existing ext4 crash disk, simulated write and flush errors and e2fsck |
+| Guest runtime and database checks | Local Alpine runs of Node.js, OpenJDK and PostgreSQL, plus Python SQLite WAL recovery on a cloned disk |
 | Hardware clock | rtc(4), `Documentation/admin-guide/rtc.rst`, `Documentation/ABI/testing/sysfs-class-rtc`, programs run on a real riscv64 system with 6.17 |
 
 Results that the documents leave open, mostly which error comes first, were also

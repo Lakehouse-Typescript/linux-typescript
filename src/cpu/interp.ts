@@ -12,9 +12,9 @@ import {
   TLB_ENTRIES, TLB_FETCH, TLB_LOAD, TLB_STORE,
 } from './layout.ts';
 import { box, BRANCH, canonical32, canonical64, type Context, dynamicRm, exactForm, FAST, fastKey, type HostAddress, jalrTarget, type Library, PLAIN, unbox } from './emit.ts';
-import { OP_INFO, type OpName, RM_DYNAMIC } from './ops.ts';
+import { Op, OP_INFO, type OpName, RM_DYNAMIC } from './ops.ts';
 import { EXIT_CAREFUL, EXIT_SYNC, HOT_LIMIT, JUMP_GEN } from './private.ts';
-import { FIRST_HANDLER, type Handler, HANDLERS, SLOT_STRADDLE } from './slots.ts';
+import { FIRST_HANDLER, type Handler, HANDLERS, PAIRS, SLOT_STRADDLE } from './slots.ts';
 import { call, F64, f64, type F32x, type F64x, type Fn, type Func, I32, i32, type I32x, I64, i64, type I64x, type Label, type Local, type ModuleBuilder } from './wasm.ts';
 
 const n32 = i32.const;
@@ -162,7 +162,7 @@ class FastContext extends SlotContext {
 
 /** Instructions the fast interpreter leaves to the careful one. */
 function isCareful(h: Handler, fusedMadd: boolean): boolean {
-  const { kind } = OP_INFO.find((row) => row.name === h.name)!;
+  const { kind } = OP_INFO[Op[h.name]]!;
   if (kind === 'system' || kind === 'csr' || h.form === 'odd') return true;
   // These would need a call.
   return h.name.startsWith('fclass') || (!fusedMadd && /^fn?m(add|sub)/.test(h.name));
@@ -226,9 +226,23 @@ export function buildFastInterpreter(m: ModuleBuilder, lib: Library, fusedMadd: 
                 f.block((careful) => {
                   // One block per handler: a branch out of block i lands in front of handler i.
                   const labels = HANDLERS.map(() => f.openBlock()).reverse();
+                  const pairs = PAIRS.map(() => f.openBlock()).reverse();
                   f.set(fuel, i32.sub(fuel, n32(1)));
                   const table = HANDLERS.map((h, i) => (isCareful(h, fusedMadd) ? careful : labels[i]!));
-                  f.brTable([careful, careful, pageEnd, ...table], careful, i32.load16U(ip));
+                  f.brTable([careful, careful, pageEnd, ...table, ...pairs], careful, i32.load16U(ip));
+                  for (const { first, second } of PAIRS) {
+                    f.close();
+                    f.scoped(() => {
+                      const h = HANDLERS[first]!;
+                      const c = new FastContext(f, lib, fusedMadd, ip, slots, page, careful);
+                      if (OP_INFO[Op[h.name]]!.kind === 'store') c.rs2At = 2;
+                      PLAIN[h.name]!(c);
+                      // A fault on the second instruction must restart there.
+                      f.set(ip, i32.add(ip, n32(h.length * 4)));
+                      f.set(fuel, i32.sub(fuel, n32(1)));
+                      f.br(table[second]!);
+                    });
+                  }
                   for (const h of HANDLERS) {
                     f.close();
                     if (isCareful(h, fusedMadd)) {
@@ -238,7 +252,7 @@ export function buildFastInterpreter(m: ModuleBuilder, lib: Library, fusedMadd: 
                     f.scoped(() => {
                       const c = new FastContext(f, lib, fusedMadd, ip, slots, page, careful);
                       const advance = i32.add(ip, n32(h.length * 4));
-                      const { kind } = OP_INFO.find((row) => row.name === h.name)!;
+                      const { kind } = OP_INFO[Op[h.name]]!;
                       if (kind === 'store' || kind === 'branch') c.rs2At = 2;
                       if (h.name === 'jalr') {
                         const to = f.keep(jalrTarget(c));
@@ -349,7 +363,7 @@ export function buildCarefulInterpreter(m: ModuleBuilder, lib: Library, slow: Sl
     f.storeI32(zero, i32.sub(i32.load(zero, STATE_FUEL), n32(1)), STATE_FUEL);
     const labels = HANDLERS.map(() => f.openBlock()).reverse();
     f.block((bad) => {
-      f.brTable(labels, bad, i32.sub(i32.load16U(ip), n32(FIRST_HANDLER)));
+      f.brTable([...labels, ...PAIRS.map(({ first }) => labels[first]!)], bad, i32.sub(i32.load16U(ip), n32(FIRST_HANDLER)));
     });
     f.unreachable();
     for (const h of HANDLERS) {
@@ -361,7 +375,7 @@ export function buildCarefulInterpreter(m: ModuleBuilder, lib: Library, slow: Sl
 }
 
 function careful(f: Fn, h: Handler, c: CarefulContext): void {
-  const { kind } = OP_INFO.find((row) => row.name === h.name)!;
+  const { kind } = OP_INFO[Op[h.name]]!;
   const next = i64.add(c.pc, n64(h.length));
   if (kind === 'store' || kind === 'branch') c.rs2At = 2;
   const jump = h.form === 'far' ? i64.add(c.pc, c.imm) : i64.add(c.pc, i64.shrS(c.imm, n64(2)));

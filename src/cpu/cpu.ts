@@ -39,7 +39,7 @@ const cores = new Map<boolean, WebAssembly.Module>();
 
 class Processor implements Cpu {
   readonly codeFrames: Uint8Array;
-  readonly stats: CpuStats = { compiledRegions: 0, compiledBytes: 0, compileMs: 0, decodedPages: 0 };
+  readonly stats: CpuStats = { compiledRegions: 0, compiledBytesTotal: 0, reusedModules: 0, builtModules: 0, activeRegions: 0, activeWasmBytes: 0, evictedRegions: 0, compileMs: 0, decodedPages: 0 };
   private readonly mem: Views;
   private readonly host: CpuHost;
   private readonly pages: CodePages;

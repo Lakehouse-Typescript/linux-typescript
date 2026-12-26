@@ -8,6 +8,9 @@ export class LinuxError extends Error {
   constructor(code: string, message: string, cause?: unknown) {
     super(message, cause === undefined ? undefined : { cause });
     this.code = code;
+    // V8 keeps the receivers of a lazy stack trace alive. A saved startup
+    // error could otherwise retain the entire kernel after shutdown.
+    void this.stack;
   }
 }
 

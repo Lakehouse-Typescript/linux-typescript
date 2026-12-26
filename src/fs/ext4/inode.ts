@@ -561,7 +561,7 @@ export class Ext4Inode extends Inode implements WindowOwner {
       const run = this.at(pos);
       const { written, until } = this.isWritten(run, pos);
       const n = Math.min(until, end) - pos;
-      const part = dst.subarray(pos * size - offset, (pos + n) * size - offset);
+      const part = n * size === PAGE ? dst : dst.subarray(pos * size - offset, (pos + n) * size - offset);
       if (run.physical !== 0 && written) this.fs.disk.read(run.physical + pos - run.logical, part);
       else part.fill(0);
       pos += n;
@@ -589,7 +589,7 @@ export class Ext4Inode extends Inode implements WindowOwner {
     for (let pos = offset / size; pos < end; ) {
       const run = this.at(pos);
       const n = Math.min(run.logical + run.count, end) - pos;
-      const part = data.subarray(pos * size - offset, (pos + n) * size - offset);
+      const part = n * size === PAGE ? data : data.subarray(pos * size - offset, (pos + n) * size - offset);
       if (run.physical === 0) {
         // Not prepared. Fine for zeros in a hole, anything else must not get lost.
         if (!isZero(part)) {

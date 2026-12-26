@@ -1,9 +1,11 @@
 /** The library as its users see it. The same in Node and in browsers. */
-import type { End, FileEntry, FileStat, WriteOptions } from './machine/backend.ts';
+import type { End, MachineStats, FileEntry, FileStat, WriteOptions } from './machine/backend.ts';
 import type { ImageConfig } from './image/config.ts';
+import type { ResourceUsage, WorkloadLimits } from './kernel/workload.ts';
 import type { Progress } from './image/registry.ts';
 
-export type { End, EndReason, FileEntry, FileStat, FileType, WriteOptions } from './machine/backend.ts';
+export type { ResourceUsage, WorkloadLimits } from './kernel/workload.ts';
+export type { End, EndReason, MachineStats, FileEntry, FileStat, FileType, WriteOptions } from './machine/backend.ts';
 export type { ImageConfig } from './image/config.ts';
 export type { Progress } from './image/registry.ts';
 
@@ -41,6 +43,8 @@ export interface BootOptions {
   diskSize?: number;
   /** Memory in MiB. Default: 512. */
   memory?: number;
+  /** WebAssembly code budget in bytes. Default: 64 MiB. Zero selects the interpreter. */
+  jit?: { maxCodeBytes?: number; reuseModules?: boolean };
   /** Default: "linux-ts". */
   hostname?: string;
   /** Environment of all programs, on top of what the image says. */
@@ -68,6 +72,8 @@ export interface TerminalSize {
 }
 
 export interface ProgramOptions {
+  /** Run with resource accounting. Pass {} to measure usage alone. */
+  limits?: WorkloadLimits;
   /** Added to the environment of the machine. */
   env?: Record<string, string>;
   /** Default: the working directory of the image. It is made if necessary. */
@@ -91,6 +97,8 @@ export interface SpawnOptions extends ProgramOptions {
 }
 
 export interface ExitStatus {
+  /** When limits were requested, measured up to the original program's exit. */
+  usage?: ResourceUsage;
   /** 128 plus the number of the signal if one ended the program, as in a shell. */
   exitCode: number;
   /** Like "SIGKILL", or null. */
@@ -117,7 +125,22 @@ export interface LinuxProcess {
   resize(size: TerminalSize): void;
 }
 
+export interface FileReadOptions {
+  offset?: number;
+  length?: number;
+  /** Bytes per request. Default: 256 KiB. */
+  chunkSize?: number;
+  signal?: AbortSignal;
+}
+export interface FileWriteOptions extends WriteOptions {
+  /** Replace the destination on close. Use with overwrite mode. */
+  atomic?: boolean;
+  signal?: AbortSignal;
+}
+
 export interface LinuxFiles {
+  createReadStream(path: string, options?: FileReadOptions): ReadableStream<Uint8Array>;
+  createWriteStream(path: string, options?: FileWriteOptions): WritableStream<Uint8Array>;
   read(path: string, options?: { offset?: number; length?: number }): Promise<Uint8Array>;
   /** The content as text in UTF-8. */
   readText(path: string): Promise<string>;
@@ -158,9 +181,21 @@ export interface Forward {
 
 /** The terminal of the machine itself, where an init system asks for a login. */
 export interface LinuxConsole {
+  /** Closes after the last buffered bytes when the machine stops. */
   readonly output: ReadableStream<Uint8Array>;
   write(data: string | Uint8Array): void;
   resize(size: TerminalSize): void;
+}
+
+export type CloneOptions = Omit<BootOptions, 'image' | 'disk' | 'diskSize'>;
+
+/** A root disk that can start any number of fresh machines. */
+export interface MachineSnapshot {
+  /** Size of the sparse image in bytes. */
+  readonly size: number;
+  clone(options?: CloneOptions): Promise<Linux>;
+  /** Start in parallel, shutting down the others if any boot fails. */
+  cloneMany(options: readonly CloneOptions[]): Promise<Linux[]>;
 }
 
 /** A running machine. */
@@ -169,11 +204,15 @@ export interface Linux extends AsyncDisposable {
   readonly config: ImageConfig;
   /** The program that is process 1, if there is one. */
   readonly init: string[] | null;
+  /** Guest resources and counters since boot. */
+  stats(): Promise<MachineStats>;
+  /** Sync and capture the root disk, leaving the machine running. */
+  snapshot(): Promise<MachineSnapshot>;
   /** Run a program and collect its output. A string is a command for the shell. */
-  exec(command: string | string[], options?: ExecOptions): Promise<ExecResult>;
-  exec(command: string | string[], options: ExecOptions & { encoding: 'bytes' }): Promise<ExecResult<Uint8Array>>;
+  exec(command: string | readonly string[], options?: ExecOptions): Promise<ExecResult>;
+  exec(command: string | readonly string[], options: ExecOptions & { encoding: 'bytes' }): Promise<ExecResult<Uint8Array>>;
   /** Start a program and talk to it. Without a command it is the one of the image. */
-  spawn(command?: string | string[], options?: SpawnOptions): LinuxProcess;
+  spawn(command?: string | readonly string[], options?: SpawnOptions): LinuxProcess;
   readonly files: LinuxFiles;
   /** Let programs on this computer connect to a port of the machine. */
   forward(options: ForwardOptions): Promise<Forward>;

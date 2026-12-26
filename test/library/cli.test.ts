@@ -12,7 +12,7 @@ import { online } from './support.ts';
 
 const options = { skip: !(await online()) && 'Docker Hub cannot be reached' };
 const cli = fileURLToPath(new URL('../../src/cli.ts', import.meta.url));
-const top = mkdtempSync(join(tmpdir(), 'linux-ts-test-'));
+const top = mkdtempSync(join(tmpdir(), 'linux-test-'));
 after(() => rmSync(top, { recursive: true }));
 
 function linux(args: string[], input = ''): { code: number | null; out: string; err: string } {
@@ -38,9 +38,9 @@ test('options, ports, volumes and sizes', () => {
 });
 
 test('help and mistakes', () => {
-  assert.match(linux(['help']).out, /linux-ts COMMAND/);
+  assert.match(linux(['help']).out, /linux COMMAND/);
   assert.match(linux(['run', '--help']).out, /--publish HOST:GUEST/);
-  assert.match(linux(['--version']).out, /^linux-ts \d+\.\d+\.\d+\n$/);
+  assert.match(linux(['--version']).out, /^linux \d+\.\d+\.\d+\n$/);
   assert.equal(linux(['fly']).code, 2);
   assert.match(linux(['run', '--fly', 'alpine']).err, /no option --fly/);
   assert.match(linux(['run', '-m', '512', 'alpine']).err, /4m to 4g, and not 512 bytes/);
@@ -48,8 +48,18 @@ test('help and mistakes', () => {
 
 test('a program in a pipe', options, () => {
   assert.deepEqual(linux(['run', '-e', 'A=b', '-w', '/tmp', 'alpine', 'sh', '-c', 'cat; echo $A; pwd; echo err >&2; exit 4'], 'input\n'), { code: 4, out: 'input\nb\n/tmp\n', err: 'err\n' });
-  assert.deepEqual(linux(['run', 'alpine', 'nosuch']), { code: 127, out: '', err: 'linux-ts: nosuch: no such file or directory\n' });
+  assert.deepEqual(linux(['run', 'alpine', 'nosuch']), { code: 127, out: '', err: 'linux: nosuch: no such file or directory\n' });
   assert.equal(linux(['run', '--entrypoint', '/bin/echo', 'alpine', 'x', 'y']).out, 'x y\n');
+});
+
+test('a short-lived init prints every chunk and sets the exit code', options, () => {
+  const r = linux(['run', '--init', 'alpine', '/bin/sh', '-c', 'printf one; printf two; printf three; exit 37']);
+  assert.deepEqual(r, { code: 37, out: 'onetwothree', err: '' });
+});
+
+test('a failed port forward stops init and lets the command exit', options, () => {
+  const r = linux(['run', '--init', '--no-network', '-p', '0:80', 'alpine', '/bin/sleep', '90']);
+  assert.deepEqual(r, { code: 125, out: '', err: 'linux: this machine has no network\n' });
 });
 
 test('folders, disks and archives', options, () => {

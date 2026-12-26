@@ -51,7 +51,7 @@ export class SparseDisk implements BlockDevice {
   readonly readOnly: boolean;
   readonly chunk: number;
   private readonly file: DiskFile;
-  private readonly base: (BlockDevice & { close?(): void }) | null;
+  readonly base: (BlockDevice & { close?(): void }) | null;
   private readonly volatile: boolean;
   private readonly table: Uint32Array;
   private readonly pages = new Map<number, Uint32Array>();
@@ -96,7 +96,9 @@ export class SparseDisk implements BlockDevice {
     const size = Number(v.getBigUint64(16, true));
     const table = new Uint32Array(Math.ceil(size / (chunk * PER_PAGE)));
     file.read(UNIT, new Uint8Array(table.buffer));
-    return new SparseDisk(name, file, size, chunk, table, v.getUint32(24, true), options);
+    // An index page can reach storage before the header that reserves its chunks.
+    const end = Math.max(v.getUint32(24, true), Math.ceil(file.size / UNIT));
+    return new SparseDisk(name, file, size, chunk, table, end, options);
   }
 
   private page(index: number): Uint32Array | null {
@@ -138,9 +140,9 @@ export class SparseDisk implements BlockDevice {
       if (place > ZEROS) {
         // Neighbours are often stored next to each other.
         for (let i = 1; done + n < dst.length && this.entry(nr + i) === place + (i * chunk) / UNIT; i++) n = Math.min(n + chunk, dst.length - done);
-        this.file.read(place * UNIT + within, dst.subarray(done, done + n));
+        this.file.read(place * UNIT + within, n === dst.length ? dst : dst.subarray(done, done + n));
       } else {
-        const part = dst.subarray(done, done + n);
+        const part = n === dst.length ? dst : dst.subarray(done, done + n);
         if (place === NONE && this.base) this.readBase(at, part);
         else part.fill(0);
       }
@@ -162,7 +164,7 @@ export class SparseDisk implements BlockDevice {
       const nr = Math.floor(at / chunk);
       const within = at - nr * chunk;
       const n = Math.min(chunk - within, src.length - done);
-      const part = src.subarray(done, done + n);
+      const part = n === src.length ? src : src.subarray(done, done + n);
       done += n;
       const place = this.entry(nr);
       if (place > ZEROS) {
@@ -185,12 +187,10 @@ export class SparseDisk implements BlockDevice {
   }
   /** Find a place for a chunk and write it there. */
   private store(whole: Uint8Array): number {
-    let place = this.spare.pop();
-    if (place === undefined) {
-      place = this.end;
-      this.end += this.chunk / UNIT;
-    }
+    const place = this.spare.at(-1) ?? this.end;
     this.file.write(place * UNIT, whole);
+    if (this.spare.length) this.spare.pop();
+    else this.end += this.chunk / UNIT;
     return place;
   }
 
@@ -218,11 +218,9 @@ export class SparseDisk implements BlockDevice {
     // Content first, then what leads to it.
     this.file.flush();
     for (const index of this.dirtyPages) this.file.write(this.table[index]! * UNIT, new Uint8Array(this.pages.get(index)!.buffer));
-    this.dirtyPages.clear();
     if (this.tableDirty) {
       this.file.flush();
       this.file.write(UNIT, new Uint8Array(this.table.buffer));
-      this.tableDirty = false;
     }
     const head = new Uint8Array(UNIT);
     for (let i = 0; i < MAGIC.length; i++) head[i] = MAGIC.charCodeAt(i);
@@ -232,30 +230,39 @@ export class SparseDisk implements BlockDevice {
     v.setUint32(24, this.end, true);
     this.file.write(0, head);
     this.file.flush();
+    // Keep the whole metadata update available for retry until it is durable.
+    this.dirtyPages.clear();
+    this.tableDirty = false;
     this.written = false;
-    this.spare.push(...this.freed);
+    for (const place of this.freed) this.spare.push(place);
     this.freed = [];
   }
 
   /** All chunks that are stored, for copying them somewhere else. */
-  *stored(): Generator<{ offset: number; bytes: Uint8Array }> {
+  *stored(includeDiscards = false): Generator<{ offset: number; bytes: Uint8Array }> {
     const { chunk } = this;
     for (let index = 0; index < this.table.length; index++) {
       const page = this.page(index);
       if (!page) continue;
       for (let i = 0; i < PER_PAGE; i++) {
-        if (page[i]! <= ZEROS) continue;
+        if (page[i] === NONE || (!includeDiscards && page[i] === ZEROS)) continue;
         const offset = (index * PER_PAGE + i) * chunk;
         const bytes = new Uint8Array(Math.min(chunk, this.size - offset));
-        this.file.read(page[i]! * UNIT, bytes);
+        if (page[i] !== ZEROS) this.file.read(page[i]! * UNIT, bytes);
         yield { offset, bytes };
       }
     }
   }
   close(): void {
-    this.flush();
-    this.file.close();
-    this.base?.close?.();
+    try {
+      this.flush();
+    } finally {
+      try {
+        this.file.close();
+      } finally {
+        this.base?.close?.();
+      }
+    }
   }
 }
 
@@ -283,8 +290,11 @@ export class RawDisk implements BlockDevice {
     if (!this.readOnly) this.file.flush();
   }
   close(): void {
-    this.flush();
-    this.file.close();
+    try {
+      this.flush();
+    } finally {
+      this.file.close();
+    }
   }
 }
 

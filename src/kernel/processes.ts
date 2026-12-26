@@ -92,6 +92,9 @@ export class Processes {
   pipedDumps = 0;
   /** Processes started since boot, for /proc/stat. */
   forks = 0;
+  /** Guest processes including init and programs started from outside. */
+  started = 0;
+  exited = 0;
   /** Work that other subsystems do when a thread ends: semaphore undo, keyrings, ... */
   readonly onThreadExit: ((t: Task) => void)[] = [];
   readonly onProcessExit: ((p: Process) => void)[] = [];
@@ -232,6 +235,7 @@ export class Processes {
     group.admit();
 
     const thread = want(CLONE_THREAD);
+    if (!thread) t.process.workload?.admit();
     const undo: (() => void)[] = [];
     try {
       const fs = want(CLONE_FS) ? t.fs.hold() : t.fs.copy();
@@ -270,6 +274,7 @@ export class Processes {
         p.oomScoreAdjMin = t.process.oomScoreAdjMin;
         parent?.children.add(p);
         if (!pid.ns.init) pid.ns.init = p;
+        t.process.workload?.add(p);
         this.forks++;
       }
       const child = new Task(this.kernel, pid, p, parts);
@@ -341,6 +346,7 @@ export class Processes {
 
   /** Let a new thread run for the first time. */
   launch(child: Task): void {
+    if (!child.process.hidden && child === child.process.leader) this.started++;
     const parent = child.process.parentTask;
     this.onEvent?.('fork', parent ?? child, [child.tid, child.pid]);
     this.kernel.scheduler.enqueue(child, false);
@@ -461,6 +467,8 @@ export class Processes {
 
   private processEnd(p: Process, last: Task): void {
     p.zombie = true;
+    if (!p.hidden) this.exited++;
+    p.workload?.remove(p);
     p.timers?.stopAll();
     for (const fn of this.onProcessExit) fn(p);
 

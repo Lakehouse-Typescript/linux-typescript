@@ -195,6 +195,37 @@ both('step runs one instruction', (options) => {
   assert.equal(m.x(A0), 5n);
 });
 
+test('paired instructions still step and restart separately', () => {
+  const m = start({ interpretOnly: true }, [asm.addi(A0, A0, 1), asm.addi(A1, A0, 2), asm.ld(A2, A2, 0), asm.ld(A3, A2, 0), asm.ecall()]);
+  m.setX(A2, DATA);
+  m.view.setBigInt64(m.phys(DATA), BigInt(DATA + 4096), true);
+  assert.equal(m.cpu.step(), EXIT_STEP);
+  assert.equal(m.pc, CODE + 4);
+  assert.equal(m.x(A1), 0n);
+  // Warm the first load, so the fast interpreter gets as far as the second.
+  assert.equal(m.cpu.run(100), EXIT_FAULT);
+  m.setX(A2, DATA);
+  m.pc = CODE;
+  assert.equal(m.cpu.run(100), EXIT_FAULT);
+  assert.equal(m.pc, CODE + 12);
+  assert.equal(m.x(A1), 4n);
+  assert.equal(m.x(A2), BigInt(DATA + 4096));
+  assert.deepEqual(faultOf(m), [DATA + 4096, ACCESS_READ, 0]);
+  assert.equal(m.i32[STATE_FUEL >> 2], 96);
+  m.map(DATA + 4096, R);
+  m.view.setBigInt64(m.phys(DATA + 4096), 42n, true);
+  assert.equal(m.cpu.run(100), EXIT_ECALL);
+  assert.equal(m.x(A3), 42n);
+});
+
+both('a double overwriting a boxed single restores the boxing check', (options) => {
+  const m = start(options, [asm.fmv_w_x(31, A0), asm.fadd_s(1, 31, 31), asm.fmv_d_x(31, A0), asm.fadd_s(2, 31, 31), asm.ecall()]);
+  m.setX(A0, 0x3f800000);
+  assert.equal(m.cpu.run(100), EXIT_ECALL);
+  assert.equal(m.f(1), 0xffffffff40000000n);
+  assert.equal(m.f(2), 0xffffffff7fc00000n);
+});
+
 both('an instruction that lies on two pages', (options) => {
   const m = start(options, [asm.jal(0, 4094)]);
   const next = CODE + 4096;
@@ -629,4 +660,31 @@ test('code that gets hot while its page is away comes back', () => {
   };
   assert.equal(run(), EXIT_ECALL);
   assert.deepEqual(m.faults, [{ va: CODE, access: ACCESS_EXEC }]);
+});
+
+test('a code budget changes resident code and preserves compilation totals', () => {
+  for (const maxCodeBytes of [0, 1, 1 << 20]) {
+    const m = start({ compileEagerly: true, maxCodeBytes }, [asm.addi(A0, 0, 7), asm.ecall()]);
+    assert.equal(m.cpu.run(100), EXIT_ECALL);
+    assert.equal(m.x(A0), 7n);
+    const stats = m.cpu.stats;
+    assert.equal(stats.compiledBytesTotal > 0, maxCodeBytes > 0);
+    assert.equal(stats.activeRegions > 0, maxCodeBytes > 1);
+    assert.equal(stats.evictedRegions > 0, maxCodeBytes === 1);
+    assert.ok(stats.activeWasmBytes <= maxCodeBytes);
+  }
+});
+
+test('shared modules use each processor’s memory and compare every byte', () => {
+  const run = (value: number, delta: number) => {
+    const m = start({ compileEagerly: true, reuseModules: true }, [asm.lw(A1, A0, 0), asm.addi(A1, A1, delta), asm.ecall()]);
+    m.setX(A0, DATA);
+    m.i32[m.phys(DATA) >> 2] = value;
+    assert.equal(m.cpu.run(100), EXIT_ECALL);
+    assert.equal(m.x(A1), BigInt(value + delta));
+    return m.cpu.stats;
+  };
+  run(40, 2);
+  assert.ok(run(10, 2).reusedModules > 0);
+  assert.ok(run(10, 3).builtModules > 0);
 });

@@ -7,13 +7,13 @@ A machine can run a complete distribution: systemd with its services and logins,
 The first command makes a disk with everything that a container image leaves out:
 
 ```bash
-linux-ts run --disk ubuntu.img ubuntu:24.04 sh -c 'apt-get update && apt-get install -y --no-install-recommends systemd-sysv udev dbus && echo root:secret | chpasswd'
+linux run --disk ubuntu.img ubuntu:24.04 sh -c 'apt-get update && apt-get install -y --no-install-recommends systemd-sysv udev dbus && echo root:secret | chpasswd'
 ```
 
 The second one switches it on, and shows its console:
 
 ```bash
-linux-ts run -m 1g -p 8080:80 --disk ubuntu.img ubuntu:24.04 /sbin/init
+linux run -m 1g -p 8080:80 --disk ubuntu.img ubuntu:24.04 /sbin/init
 ```
 
 Log in as `root`. `systemctl`, `journalctl`, `loginctl`, timers, sockets, sandboxed services and `systemd-nspawn` do what they do on any computer. `reboot` starts the machine again, `poweroff` ends the command.
@@ -30,7 +30,7 @@ apt-get install -y docker.io && systemctl start docker
 docker run -d -p 80:80 nginx:alpine
 ```
 
-The page is at `http://localhost:8080`, through the port that `linux-ts run` opened. Volumes, networks, limits for memory and processors, `docker exec` and `docker build` are there as well.
+The page is at `http://localhost:8080`, through the port that `linux run` opened. Volumes, networks, limits for memory and processors, `docker exec` and `docker build` are there as well.
 
 ## Podman, without root
 

@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { cliName } from './cli-name.ts';
 /** The command `linux-ts`. */
 import { readFileSync } from 'node:fs';
 import { setFlagsFromString } from 'node:v8';
@@ -27,10 +28,10 @@ disk image. Changes are gone afterwards, unless there is a --disk.
 In a terminal, Ctrl-] three times ends the machine.
 
 Examples:
-  linux-ts run alpine
-  linux-ts run -p 8080:80 -v ./site:/www python:3-slim python3 -m http.server 80 -d /www
-  linux-ts run --disk my.img debian
-  linux-ts run ./rootfs.tar /bin/sh`,
+  ${cliName} run alpine
+  ${cliName} run -p 8080:80 -v ./site:/www python:3-slim python3 -m http.server 80 -d /www
+  ${cliName} run --disk my.img debian
+  ${cliName} run ./rootfs.tar /bin/sh`,
     main: run,
   },
   web: {
@@ -41,9 +42,9 @@ Examples:
 With --output it becomes a site of its own for any web server, without a network.
 
 Examples:
-  linux-ts web alpine
-  linux-ts web --disk work -p 8000:80 python:3-slim bash
-  linux-ts web --output site alpine`,
+  ${cliName} web alpine
+  ${cliName} web --disk work -p 8000:80 python:3-slim bash
+  ${cliName} web --output site alpine`,
     main: web,
   },
   pull: { usage: 'pull IMAGE...', help: 'download images, or newer versions of them', options: PULL_OPTIONS, main: pull },
@@ -54,22 +55,26 @@ Examples:
 
 function version(): string {
   const { version: v } = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')) as { version: string };
-  return `linux-ts ${v}`;
+  return `${cliName} ${v}`;
 }
 function help(name?: string): string {
   const c = name === undefined ? undefined : COMMANDS[name];
   if (!c) {
     const width = Math.max(...Object.keys(COMMANDS).map((k) => k.length)) + 2;
-    return `linux-ts runs Linux programs in a kernel written in TypeScript.
+    return `${cliName} runs Linux programs in a kernel written in TypeScript.
 
-Usage: linux-ts COMMAND
+Usage: ${cliName} COMMAND
 
 ${Object.entries(COMMANDS).map(([k, v]) => `  ${k.padEnd(width)}${v.help}`).join('\n')}
 
-"linux-ts help COMMAND" tells more about one of them.
+Options:
+  -h, --help     Show this help
+  -V, --version  Print the version
+
+"${cliName} help COMMAND" tells more about one of them.
 `;
   }
-  return `Usage: linux-ts ${c.usage}\n\n${c.help[0]!.toUpperCase()}${c.help.slice(1)}.\n${c.options.length > 0 ? `\nOptions:\n${describe(c.options)}\n` : ''}${c.more ? `\n${c.more}\n` : ''}`;
+  return `Usage: ${cliName} ${c.usage}\n\n${c.help[0]!.toUpperCase()}${c.help.slice(1)}.\n${c.options.length > 0 ? `\nOptions:\n${describe(c.options)}\n` : ''}${c.more ? `\n${c.more}\n` : ''}`;
 }
 
 async function main(args: string[]): Promise<number> {
@@ -98,10 +103,10 @@ try {
   process.exitCode = await main(process.argv.slice(2));
 } catch (e) {
   if (e instanceof UsageError) {
-    process.stderr.write(`linux-ts: ${e.message}\nSee "linux-ts help".\n`);
+    process.stderr.write(`${cliName}: ${e.message}\nSee "${cliName} help".\n`);
     process.exitCode = 2;
   } else if (e instanceof LinuxError || (e as NodeJS.ErrnoException).code !== undefined) {
-    process.stderr.write(`linux-ts: ${(e as Error).message}\n`);
+    process.stderr.write(`${cliName}: ${(e as Error).message}\n`);
     // The numbers that shells use for programs that cannot be started.
     process.exitCode = { ENOENT: 127, EACCES: 126, ENOEXEC: 126 }[(e as LinuxError).code] ?? 125;
   } else throw e;

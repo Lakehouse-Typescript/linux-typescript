@@ -57,7 +57,7 @@ export class MemoryDisk implements BlockDevice {
       const n = Math.min(C - within, src.length - done);
       let chunk = this.chunks.get(index);
       if (!chunk) this.chunks.set(index, (chunk = new Uint8Array(C)));
-      chunk.set(src.subarray(done, done + n), within);
+      chunk.set(n === src.length ? src : src.subarray(done, done + n), within);
       done += n;
     }
   }

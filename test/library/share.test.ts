@@ -4,9 +4,9 @@ import { appendFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rena
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, test } from 'node:test';
-import { NodeFolder } from '../../src/host/folder-node.ts';
 import { EROFS } from '../../src/kernel/errno.ts';
 import { boot } from '../../src/node.ts';
+import { NodeFolder } from '../../src/host/folder-node.ts';
 import type { Linux } from '../../src/node.ts';
 import { online } from './support.ts';
 
@@ -34,6 +34,16 @@ before(async () => {
 after(async () => {
   await linux?.shutdown();
   rmSync(top, { recursive: true });
+});
+
+test('shutdown closes cached host files with a throwaway root disk', options, async (t) => {
+  const opened = t.mock.method(NodeFolder.prototype, 'open');
+  const guest = await boot({ memory: 64, network: false, mounts: [{ host: dir, guest: '/data' }] });
+  assert.equal(await guest.files.readText('/data/a'), 'from outside\n');
+  const handles = opened.mock.calls.map(({ result }) => t.mock.method(result!, 'close'));
+  assert.ok(handles.length > 0);
+  await guest.shutdown({ timeout: 0 });
+  for (const close of handles) assert.equal(close.mock.callCount(), 1);
 });
 
 test('both sides see what the other one does', options, async () => {

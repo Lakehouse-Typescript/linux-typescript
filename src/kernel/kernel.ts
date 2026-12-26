@@ -78,6 +78,8 @@ export interface KernelOptions {
   /** Size of the machine's memory. */
   memoryMB?: number;
   interpretOnly?: boolean;
+  maxCodeBytes?: number;
+  reuseModules?: boolean;
   /** Print kernel messages up to this level through host.log. */
   logLevel?: number;
 }
@@ -180,7 +182,7 @@ export class Kernel implements KernelServices, Machine, CpuHost {
     this.phys = new PhysMem(options.memoryMB ?? 512);
     this.cpuView = this.phys.view;
     this.zeroFrame = this.phys.alloc();
-    this.cpu = createCpu(this.phys.memory, this, { reserved: this.phys.first * PAGE_SIZE, interpretOnly: options.interpretOnly });
+    this.cpu = createCpu(this.phys.memory, this, { reserved: this.phys.first * PAGE_SIZE, interpretOnly: options.interpretOnly, maxCodeBytes: options.maxCodeBytes, reuseModules: options.reuseModules });
     this.phys.onFree = this.phys.onWrite = (frame) => {
       if (this.cpu.codeFrames[frame] !== 0) this.cpu.dropCode(frame);
     };
@@ -408,6 +410,7 @@ export class Kernel implements KernelServices, Machine, CpuHost {
       this.systemTime += spent;
       this.scheduler.charge(t, spent);
       t.cgroup.spend(spent, false);
+      t.process.workload?.charge(spent, false);
       this.mark = now;
     };
     for (;;) {
@@ -436,6 +439,7 @@ export class Kernel implements KernelServices, Machine, CpuHost {
       this.userTime += spent;
       this.scheduler.charge(t, spent);
       t.cgroup.spend(spent, true);
+      t.process.workload?.charge(spent, true);
       this.mark = now;
       switch (reason) {
         case EXIT_ECALL:

@@ -146,7 +146,13 @@ export class ImageStore {
   }
   /** The disk of a stored image. It is never written to. */
   open(image: StoredImage): SparseDisk {
-    return SparseDisk.open('image', new NodeFile(this.pathOf(image.digest), 'r'), { readOnly: true });
+    const file = new NodeFile(this.pathOf(image.digest), 'r');
+    try {
+      return SparseDisk.open('image', file, { readOnly: true });
+    } catch (e) {
+      file.close();
+      throw e;
+    }
   }
 
   private async build(name: string, digest: string, content: ImageContent): Promise<StoredImage> {
@@ -200,7 +206,8 @@ const openTar = (path: string, onProgress?: (p: Progress) => void): Promise<Imag
 
 /** The disk for an archive that will not be needed again. */
 export async function temporaryDisk(path: string, onProgress?: (p: Progress) => void): Promise<Disk> {
-  return fillDisk(nodeHost(), NodeFile.temporary(), await openTar(path, onProgress));
+  const content = await openTar(path, onProgress);
+  return fillDisk(nodeHost(), NodeFile.temporary(), content);
 }
 
 /** What an `image` option can mean. */
@@ -222,18 +229,25 @@ export function imageSource(text: string): ImageSource {
   }
   const head = new Uint8Array(4096);
   const fd = openSync(text, 'r');
-  readSync(fd, head, 0, head.length, 0);
-  closeSync(fd);
+  try {
+    readSync(fd, head, 0, head.length, 0);
+  } finally {
+    closeSync(fd);
+  }
   return { kind: isDiskImage(head) ? 'disk' : 'archive', path: text };
 }
 
 /** Open a disk image of either form. `onClose` is called when it is closed. */
 export function openDisk(path: string, readOnly: boolean, onClose: (() => void) | null = null): Disk {
   const file = new NodeFile(path, readOnly ? 'r' : 'r+', onClose);
-  const disk = diskIn(file, readOnly);
-  if (disk) return disk;
-  file.close();
-  throw new LinuxError('IMAGE_DAMAGED', `${path} is no disk image`);
+  try {
+    const disk = diskIn(file, readOnly);
+    if (disk) return disk;
+    throw new LinuxError('IMAGE_DAMAGED', `${path} is no disk image`);
+  } catch (e) {
+    file.close();
+    throw e;
+  }
 }
 
 /** Is there something in this file? */

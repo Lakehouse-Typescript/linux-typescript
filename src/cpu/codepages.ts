@@ -7,7 +7,7 @@ import { decode } from './decode.ts';
 import { PAGE_SIZE } from './layout.ts';
 import { OP_INFO } from './ops.ts';
 import { DECODED_FRAME, DECODED_MAP, DECODED_MAP_ENTRIES, DECODED_POOL, DECODED_STRIDE, STORED, STORED_COUNT, STORED_FRAMES, STORED_LOG, STORED_LOG_ENTRIES } from './private.ts';
-import { SLOT_EMPTY, SLOT_PAGE_END, SLOT_STRADDLE, writeSlot } from './slots.ts';
+import { pairOf, SLOT_EMPTY, SLOT_PAGE_END, SLOT_STRADDLE, writeSlot } from './slots.ts';
 import { clearFetchTlb, clearStoreTlb } from './tlb.ts';
 import type { CpuStats } from './types.ts';
 
@@ -61,7 +61,9 @@ export class CodePages {
   /** The record of a frame, with a copy of its bytes. */
   remember(frame: number): CodeFrame {
     let code = this.known.get(frame);
-    if (code && !this.unchanged(code)) {
+    // Guest stores set this bit before the first write. The kernel drops code itself.
+    const stored = this.mem.i32[storedWord(frame)]! & (1 << (frame & 31));
+    if (code && stored && !this.unchanged(code)) {
       this.drop(frame);
       code = undefined;
     }
@@ -70,7 +72,7 @@ export class CodePages {
       code = { frame, bytes: this.mem.i32.slice(start, start + WORDS), slots: 0 };
       this.known.set(frame, code);
       this.codeFrames[frame] = 1;
-      if (this.mem.i32[storedWord(frame)]! & (1 << (frame & 31))) this.suspects.add(code);
+      if (stored) this.suspects.add(code);
     }
     return code;
   }
@@ -158,6 +160,8 @@ export class CodePages {
     if (!frame) return;
     if (this.remember(frame).slots !== slots) return;
     const start = frame * PAGE_SIZE;
+    let previous = 0;
+    let choices: Uint16Array | undefined;
     for (let at = offset; at < PAGE_SIZE; ) {
       const slot = slots + at * 4;
       if (u16[slot >> 1] !== SLOT_EMPTY) return;
@@ -167,7 +171,11 @@ export class CodePages {
         return;
       }
       const insn = decode((low & 3) === 3 ? low | (u16[(start + at + 2) >>> 1]! << 16) : low);
-      writeSlot(data, slot, insn, at);
+      const handler = writeSlot(data, slot, insn, at);
+      const pair = choices?.[handler];
+      if (pair) u16[previous >> 1] = pair;
+      previous = slot;
+      choices = pairOf[handler];
       const { kind } = OP_INFO[insn.op]!;
       if (kind === 'branch' || kind === 'jump' || kind === 'system') return;
       at += insn.length;

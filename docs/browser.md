@@ -12,7 +12,7 @@ const linux = await boot({ worker, image: '/alpine.disk' });
 `image` is the address of a disk or a tar archive, or a `File` that somebody picked. Compact disks come from the command line:
 
 ```bash
-linux-ts export -o public/alpine.disk alpine
+linux export -o public/alpine.disk alpine
 ```
 
 Large ones are read bit by bit with range requests, so a machine starts long before all of its image is there.
@@ -26,23 +26,23 @@ const linux = await boot({ image: '/alpine.disk', disk: 'work' });  // kept in t
 await linux.shutdown();
 
 await disks.list();                    // [{ name: 'work', size, modified }]
-const file = await disks.read('work'); // a Blob, for a download. linux-ts run understands it
+const file = await disks.read('work'); // a Blob, for a download. linux run understands it
 await disks.remove('work');
 ```
 
 ## Images by name, and a network
 
-A page gets both from `linux-ts web`, which prints its address:
+A page gets both from `linux web`, which prints its address:
 
 ```ts
 const linux = await boot({ server: 'http://localhost:8080/SECRET/', image: 'python:3-slim' });
-await linux.forward({ guest: 80, host: 8000 }); // opens a port on the computer that runs linux-ts web
+await linux.forward({ guest: 80, host: 8000 }); // opens a port on the computer that runs linux web
 ```
 
 For a page of your own, allow its origin and keep the address stable:
 
 ```bash
-linux-ts web --no-open --origin http://localhost:5173 --secret my-dev-secret
+linux web --no-open --origin http://localhost:5173 --secret my-dev-secret
 ```
 
 ## A terminal

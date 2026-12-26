@@ -1,7 +1,10 @@
 /** A complete machine: kernel, root disk, network and the programs that its owner starts. */
+import { MemoryFile, SparseDisk } from '../fs/sparse-disk.ts';
+import { copyDisk } from '../image/convert.ts';
+import { PAGE_SIZE } from '../cpu/layout.ts';
 import { findInit, mountRoot } from './root.ts';
 import type { BlockDevice } from '../fs/block.ts';
-import { hostFsType } from '../fs/hostfs.ts';
+import { HostFs, hostFsType } from '../fs/hostfs.ts';
 import type { HostFolder } from '../fs/hostfs.ts';
 import { attachMount, MS_NODEV, MS_NOSUID, MS_RDONLY, MS_RELATIME } from '../fs/mount.ts';
 import { isDir, isLink, O_CREAT, O_WRONLY } from '../fs/vfs.ts';
@@ -22,7 +25,7 @@ import { decodeText, encodeText, fromBytes, toBytes } from '../lib/bytes.ts';
 import { Gateway } from '../net/gateway.ts';
 import type { HostNetwork } from '../net/gateway/host.ts';
 import type { WinSize } from '../tty/termios.ts';
-import type { Backend, End, EndReason, FileBackend, ForwardRequest, Started, StartEvents, StartSpec } from './backend.ts';
+import type { Backend, End, EndReason, ForwardRequest, MachineStats, Started, StartEvents, StartSpec } from './backend.ts';
 import { MachineFiles } from './files.ts';
 import { signalNumber } from './signals.ts';
 
@@ -51,6 +54,8 @@ export interface MachineOptions {
   init: string[] | 'auto' | null | ((config: ImageConfig) => string[] | 'auto' | null);
   env: Record<string, string>;
   interpretOnly?: boolean;
+  maxCodeBytes?: number;
+  reuseModules?: boolean;
   /** Called with true when somebody waits for the machine, and with false when nobody does any more. */
   busy?: (busy: boolean) => void;
 }
@@ -58,11 +63,17 @@ export interface MachineOptions {
 const exitCodeOf = (status: number): number => (status & 0x7f ? 128 + (status & 0x7f) : (status >> 8) & 0xff);
 
 export class Machine implements Backend {
-  readonly kernel: Kernel;
-  readonly files: FileBackend;
+  // Closed public handles can outlive the machine and all its guest memory.
+  private active: Kernel | null;
+  get kernel(): Kernel {
+    if (!this.active) throw this.offError();
+    return this.active;
+  }
+  readonly files: MachineFiles;
   config: ImageConfig = emptyConfig();
   init: string[] | null = null;
-  onEnd: ((end: End) => void) | null = null;
+  private readonly completion = Promise.withResolvers<End>();
+  readonly ended = this.completion.promise;
   private consoleEar: ((bytes: Uint8Array) => void) | null = null;
   /** What came on the console before anybody listened. */
   private early: Uint8Array[] = [];
@@ -76,10 +87,10 @@ export class Machine implements Backend {
   /** Things that somebody outside waits for. */
   private uses = 0;
 
-  constructor(options: MachineOptions) {
+  private constructor(options: MachineOptions) {
     this.options = options;
     const { host } = options;
-    this.kernel = createKernel({
+    this.active = createKernel({
       host: {
         ...host,
         steady: () => host.steady(),
@@ -90,6 +101,8 @@ export class Machine implements Backend {
       },
       memoryMB: options.memoryMB,
       interpretOnly: options.interpretOnly,
+      maxCodeBytes: options.maxCodeBytes,
+      reuseModules: options.reuseModules,
       logLevel: 6,
       console: { output: (b) => (this.consoleEar ? this.consoleEar(b.slice()) : this.early.length < 4096 && this.early.push(b.slice())) },
     });
@@ -147,6 +160,7 @@ export class Machine implements Backend {
   }
   /** Bring the disk into order for the next one who uses it. Also for when there is no time for a proper shutdown. */
   settle(): void {
+    if (!this.active) return;
     const { root, kernel } = this;
     this.root = null;
     if (!root || !this.options.keep) return;
@@ -162,31 +176,54 @@ export class Machine implements Backend {
     if (this.end) return;
     this.end = { reason, exitCode, message };
     this.kernel.halt();
-    try {
-      this.gateway?.close();
-      this.options.disk.close?.();
-    } catch {
-      // It is over anyway.
-    }
+    // Host handles outlive the guest. Release each even if another close fails.
+    const release = (close: () => void): void => {
+      try { close(); } catch { /* Keep closing the other resources. */ }
+    };
+    for (const sb of this.kernel.filesystems.instances) if (sb instanceof HostFs) release(() => sb.shutdown());
+    release(() => this.gateway?.close());
+    release(() => this.options.disk.close?.());
+    this.active = null;
+    this.root = null;
+    this.gateway = null;
+    this.files.forgetStreams();
     for (const stop of this.waiting) stop();
     this.waiting.clear();
     if (this.uses > 0) this.options.busy?.(false);
     this.uses = -Infinity;
-    this.onEnd?.(this.end);
+    this.completion.resolve(this.end);
   }
 
-  /** Switch it on. Resolves when programs can be started. */
-  async boot(): Promise<void> {
+  /** Take ownership of the disk, including when startup fails. */
+  static async boot(options: MachineOptions): Promise<Machine> {
+    let machine: Machine | undefined;
+    try {
+      machine = new Machine(options);
+      await machine.initialize();
+      return machine;
+    } catch (e) {
+      if (!machine) options.disk.close?.();
+      else {
+        try {
+          machine.settle();
+        } finally {
+          machine.over('panic', 255, 'it could not start');
+        }
+      }
+      throw e instanceof Errno ? kernelError(e.errno, 'cannot start from this disk') : e;
+    }
+  }
+
+  private async initialize(): Promise<void> {
     const { kernel, options } = this;
     const { disk, hostname } = options;
     kernel.devices.addDisk(disk);
     const env = { TERM: 'linux', HOME: '/root', ...options.env };
-    let tell = (_errno: number): void => {};
-    const started = new Promise<number>((resolve) => (tell = resolve));
-    const problem = await new Promise<unknown>((resolve) => {
+    const started = Promise.withResolvers<number>();
+    await new Promise<void>((resolve, reject) => {
       kernel.post(() => {
         try {
-          const start: InitOptions = { hostname, started: tell };
+          const start: InitOptions = { hostname, started: started.resolve };
           const t = startInit(
             kernel,
             (first) => {
@@ -196,6 +233,7 @@ export class Machine implements Backend {
               this.config = stored ?? this.config;
               const init = typeof options.init === 'function' ? options.init(this.config) : options.init;
               this.init = init === 'auto' ? findInit(root.root, stored) : init;
+              if (this.init && !this.init.length) throw new LinuxError('EINVAL', 'init needs a program to run');
               start.argv = this.init?.map(encodeText);
               start.env = [...this.config.env, ...Object.entries(env).map(([k, v]) => `${k}=${v}`)].map(encodeText);
               return root;
@@ -205,23 +243,24 @@ export class Machine implements Backend {
           this.connect(t);
           // Nothing has to wait yet.
           for (const s of options.shares) this.share(t, s).next();
-          resolve(null);
+          resolve();
         } catch (e) {
-          resolve(e);
+          kernel.halt();
+          reject(e);
         }
       });
     });
-    if (problem) {
-      this.over('panic', 255, 'it could not start');
-      throw problem instanceof Errno ? kernelError(problem.errno, 'cannot start from this disk') : problem;
-    }
     // Without its first program the machine is off by now.
-    const names = this.end ? null : this.run('names', (t) => this.writeNames(t));
+    const names = this.end ? null : this.run('names', (t) => this.writeNames(t)).catch((e: unknown) => {
+      // Init can finish while its hostname files are still being written.
+      if (!(e instanceof LinuxError && e.code === 'SHUT_DOWN' && this.end)) throw e;
+    });
     if (this.init) {
       names?.catch(() => {});
       // Such a machine has something to do by itself.
-      this.use(1);
-      const errno = await started;
+      if (!this.end) this.use(1);
+      const errno = await Promise.race([started.promise, this.ended]);
+      if (typeof errno !== 'number') throw this.offError();
       if (errno !== 0) throw kernelError(errno, this.init[0]!);
     }
     await names;
@@ -290,6 +329,45 @@ export class Machine implements Backend {
     if (network) yield* put('/etc/resolv.conf', 'nameserver 10.0.2.3\n');
   }
 
+  async snapshot(): Promise<Uint8Array> {
+    this.check();
+    // Sync and copy in one turn, before the guest can change another block.
+    this.kernel.filesystems.syncAll();
+    const file = new MemoryFile();
+    const disk = SparseDisk.create('snapshot', file, this.options.disk.size);
+    try {
+      await copyDisk(this.options.host, this.options.disk, disk);
+      return file.toBytes();
+    } finally {
+      disk.close();
+    }
+  }
+
+  async stats(): Promise<MachineStats> {
+    this.check();
+    const { kernel } = this;
+    const { cpu, phys, processes, outside } = kernel;
+    const { compiledRegions, compiledBytesTotal, builtModules, reusedModules, compileMs, decodedPages, evictedRegions, activeRegions, activeWasmBytes } = cpu.stats;
+    const counts = { running: 0, sleeping: 0, stopped: 0, zombies: 0, totalStarted: processes.started, totalExited: processes.exited };
+    for (const pid of kernel.initPidns.numbers.values()) {
+      const p = pid.process;
+      if (!p) continue;
+      if (p.zombie) counts.zombies++;
+      else if (p.stopped || p.leader.state === 'traced') counts.stopped++;
+      else if ([...p.tasks].some((t) => t.state === 'runnable')) counts.running++;
+      else counts.sleeping++;
+    }
+    let cached = 0;
+    for (const cache of phys.caches) cached += cache.count;
+    return {
+      uptimeMs: kernel.now() / 1e6,
+      cpu: { compiledRegionsTotal: compiledRegions, compiledBytesTotal, builtModulesTotal: builtModules, reusedModulesTotal: reusedModules, compileMsTotal: compileMs, decodedPagesTotal: decodedPages, evictedRegionsTotal: evictedRegions, activeRegions, activeWasmBytes },
+      memory: { configuredBytes: this.options.memoryMB * 2 ** 20, pageSize: PAGE_SIZE, allocatedPages: phys.total - phys.free, freePages: phys.free, pageCacheBytes: cached * PAGE_SIZE },
+      processes: counts,
+      io: { ...outside.io },
+    };
+  }
+
   start(spec: StartSpec, events: StartEvents): Started {
     this.check();
     const { kernel } = this;
@@ -302,7 +380,7 @@ export class Machine implements Backend {
     kernel.post(() => {
       program = kernel.outside.start(
         {
-          argv: spec.argv.map(text), cwd: text(spec.cwd), user: text(spec.user), terminal: spec.terminal,
+          limits: spec.limits, argv: spec.argv.map(text), cwd: text(spec.cwd), user: text(spec.user), terminal: spec.terminal,
           env: Object.entries(spec.env).map(([k, v]) => text(`${k}=${v}`)),
         },
         {
@@ -311,9 +389,9 @@ export class Machine implements Backend {
             if (errno !== 0) this.use(-1);
             events.started(pid, errno, decodeText(what));
           },
-          exited: (status) => {
+          exited: (status, usage) => {
             this.use(-1);
-            events.exited(status);
+            events.exited(status, usage);
           },
         },
         spec.window,
@@ -352,6 +430,8 @@ export class Machine implements Backend {
     return (this.stopping ??= this.stop(grace));
   }
   private async stop(grace: number): Promise<void> {
+    if (this.end) return;
+    await this.files.closeStreams();
     if (this.end) return;
     const { outside } = this.kernel;
     const signo = (this.config.stopSignal && signalNumber(this.config.stopSignal)) || null;

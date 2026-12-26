@@ -1,11 +1,12 @@
 /** Access to the files of a running machine from outside. Everything goes through the kernel, so programs see it at once. */
-import { dirType, isDir, isLink, isReg, S_IFBLK, S_IFCHR, S_IFDIR, S_IFIFO, S_IFLNK, S_IFMT, S_IFREG, S_IFSOCK } from '../fs/vfs.ts';
-import type { Inode } from '../fs/vfs.ts';
+import { dirType, isDir, isLink, isReg, O_APPEND, O_CREAT, O_EXCL, O_NONBLOCK, O_RDONLY, O_TRUNC, O_WRONLY, S_IFBLK, S_IFCHR, S_IFDIR, S_IFIFO, S_IFLNK, S_IFMT, S_IFREG, S_IFSOCK } from '../fs/vfs.ts';
+import type { Inode, OpenFile } from '../fs/vfs.ts';
 import type { DirectoryFile } from '../fs/regular.ts';
 import { walk } from '../fs/walk.ts';
 import type { Place } from '../fs/walk.ts';
-import { kernelError } from '../error.ts';
-import { ENOENT, Errno } from '../kernel/errno.ts';
+import { kernelError, LinuxError } from '../error.ts';
+import { KernelBuf } from '../kernel/iobuf.ts';
+import { EBADF, EINVAL, EIO, ENOENT, Errno, fail } from '../kernel/errno.ts';
 import { makeDirectories, patiently, readWhole, writeWhole } from '../kernel/outside.ts';
 import type { Task } from '../kernel/task.ts';
 import type { Blocking } from '../kernel/wait.ts';
@@ -69,6 +70,10 @@ type Work = <T>(name: string, routine: (t: Task) => Blocking<T>) => Promise<T>;
 
 export class MachineFiles implements FileBackend {
   private readonly work: Work;
+  private next = 1;
+  private stopping = false;
+  private readonly closing = new Set<Promise<void>>();
+  private readonly streams = new Map<number, { file: OpenFile; path: ByteString; temporary?: ByteString; at: number }>();
 
   constructor(work: Work) {
     this.work = work;
@@ -80,6 +85,97 @@ export class MachineFiles implements FileBackend {
       return await this.work('files', (t) => fn(t, name));
     } catch (e) {
       throw e instanceof Errno ? kernelError(e.errno, path) : e;
+    }
+  }
+
+  openStream(path: string, offset: number, write: (WriteOptions & { atomic?: boolean }) | null): Promise<number> {
+    const { streams } = this;
+    const id = this.next++;
+    // Shutdown may have collected the open files while this request was queued.
+    const check = (): void => {
+      if (this.stopping) throw new LinuxError('SHUT_DOWN', 'the machine is shutting down');
+    };
+    return this.run(path, function* (t, p) {
+      check();
+      const dir = parent(p);
+      if (write) yield* makeDirectories(t, dir);
+      const temporary = write?.atomic ? join(dir, '.write-' + Array.from(t.kernel.host.random(16), (n) => n.toString(16).padStart(2, '0')).join('')) : undefined;
+      const flags = write ? O_WRONLY | O_CREAT | (write.append ? O_APPEND : O_TRUNC) | (temporary ? O_EXCL : 0) : O_RDONLY;
+      const file = yield* patiently(t, () => {
+        check();
+        return t.kernel.files.open(t, temporary ?? p, flags | O_NONBLOCK, write?.mode ?? 0o644);
+      });
+      if (!isReg(file.inode.mode)) {
+        file.drop();
+        return fail(EINVAL);
+      }
+      streams.set(id, { file, path: p, temporary, at: offset });
+      return id;
+    });
+  }
+
+  readChunk(id: number, length: number): Promise<Uint8Array> {
+    const stream = this.streams.get(id);
+    return this.run('read', function* (t) {
+      if (!stream) return fail(EBADF);
+      const buf = new KernelBuf(new Uint8Array(length));
+      const n = yield* patiently(t, () => stream.file.read(t, buf, stream.at, false));
+      if (n < 0) fail(-n);
+      stream.at += n;
+      return n === length ? buf.bytes : buf.bytes.slice(0, n);
+    });
+  }
+
+  writeChunk(id: number, bytes: Uint8Array): Promise<void> {
+    const stream = this.streams.get(id);
+    return this.run('write', function* (t) {
+      if (!stream) return fail(EBADF);
+      const buf = new KernelBuf(bytes);
+      while (buf.left) {
+        const n = yield* patiently(t, () => stream.file.write(t, buf, stream.at, false));
+        if (n <= 0) fail(-n || EIO);
+        stream.at += n;
+      }
+      t.kernel.filesystems.touched(stream.file, true);
+    });
+  }
+
+  /** The kernel can also stop by itself. */
+  forgetStreams(): void {
+    this.streams.clear();
+  }
+
+  async closeStreams(): Promise<void> {
+    this.stopping = true;
+    const pending = [...this.closing];
+    for (const id of this.streams.keys()) pending.push(this.closeStream(id, false));
+    await Promise.allSettled(pending);
+  }
+
+  async closeStream(id: number, commit: boolean): Promise<void> {
+    const stream = this.streams.get(id);
+    if (!stream && commit && this.stopping) throw new LinuxError('SHUT_DOWN', 'the machine is shutting down');
+    this.streams.delete(id);
+    const closing = this.run('close', function* (t) {
+      if (!stream) return;
+      const { file, temporary, path } = stream;
+      file.drop();
+      if (!temporary) return;
+      const { files } = t.kernel;
+      const remove = () => patiently(t, () => files.unlink(t, temporary, {}));
+      if (!commit) return yield* remove();
+      try {
+        yield* patiently(t, () => files.rename(t, temporary, path, {}, {}, 0));
+      } catch (e) {
+        yield* remove();
+        throw e;
+      }
+    });
+    this.closing.add(closing);
+    try {
+      await closing;
+    } finally {
+      this.closing.delete(closing);
     }
   }
 

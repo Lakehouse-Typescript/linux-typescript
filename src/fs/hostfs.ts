@@ -170,8 +170,11 @@ export class HostFs extends SuperBlock {
     for (const inode of this.handles) inode.sync();
   }
   override shutdown(): void {
-    this.writeback();
-    for (const inode of [...this.handles]) inode.closeHandle();
+    try {
+      this.writeback();
+    } finally {
+      for (const inode of this.handles) inode.closeHandle();
+    }
   }
   override statfs(): StatFs {
     const s = this.folder.statfs();

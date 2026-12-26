@@ -131,3 +131,191 @@ test('a program that wants to be the first', async ({ boot }) => {
   await assert.rejects(boot({ image: 'alpine', init: ['/sbin/nosuch'] }), { code: 'ENOENT', message: '/sbin/nosuch: no such file or directory' });
 });
 
+test('a short-lived init leaves its final console output and exit status', async ({ boot }) => {
+  const other = await boot({ image: 'alpine', init: ['/bin/sh', '-c', 'printf first; printf last; exit 37'] });
+  assert.deepEqual(await other.ended, { reason: 'init', exitCode: 37, message: '' });
+  assert.equal(await hear(other.console.output), 'firstlast');
+  await other.shutdown();
+  await assert.rejects(boot({ image: 'alpine', init: [] }), { code: 'EINVAL' });
+});
+
+test('commands and direct input are captured when scheduled', async ({ linux }) => {
+  const args = ['echo', 'one'];
+  const first = linux.exec(args);
+  args[1] = 'two';
+  const second = linux.spawn(args);
+  args[1] = 'three';
+  assert.equal((await first).stdout, 'one\n');
+  assert.equal(await hear(second.stdout), 'two\n');
+  const bytes = new Uint8Array((2 << 20) + 19).fill(65).subarray(17);
+  const result = linux.exec(['cat'] as const, { input: bytes, encoding: 'bytes' });
+  bytes.fill(66);
+  const { stdout } = await result;
+  assert.equal(stdout.length, bytes.length);
+  assert.ok(stdout.every((b) => b === 65));
+});
+
+test('exec releases its reader on EOF, error, cancellation and early exit', async ({ linux }) => {
+  const normal = new Blob(['hello']).stream();
+  assert.equal((await linux.exec(['cat'], { input: normal })).stdout, 'hello');
+  assert.equal(normal.locked, false);
+  const broken = new ReadableStream<Uint8Array>({ start(c) { c.error(new Error('input failed')); } });
+  await assert.rejects(linux.exec(['cat'], { input: broken }), { message: 'input failed' });
+  assert.equal(broken.locked, false);
+  for (const reason of ['ENOENT', 'ETIMEDOUT', 'OUTPUT_LIMIT', 'abort', 'early']) {
+    let cancelled = 0;
+    const input = new ReadableStream<string>({
+      start(c) { c.enqueue('abc'); },
+      cancel() { cancelled++; return Promise.reject(new Error('cleanup')); },
+    });
+    if (reason === 'early') assert.equal((await linux.exec(['head', '-c', '1'], { input })).stdout, 'a');
+    else if (reason === 'abort') {
+      const controller = new AbortController();
+      const result = linux.exec(['cat'], { input, signal: controller.signal });
+      controller.abort();
+      await assert.rejects(result, { name: 'AbortError' });
+    } else {
+      const cmd = reason === 'ENOENT' ? 'nosuch' : reason === 'ETIMEDOUT' ? 'cat' : 'yes';
+      await assert.rejects(linux.exec([cmd], { input, maxOutput: 100, timeout: reason === 'ETIMEDOUT' ? 40 : undefined }), { code: reason });
+    }
+    assert.equal(cancelled, 1);
+    assert.equal(input.locked, false);
+  }
+});
+
+test('a child that inherits stdin sees EOF after exec releases its reader', async ({ linux }) => {
+  const input = new ReadableStream<string>({ start(c) { c.enqueue('payload'); } });
+  const parent = await linux.exec('exec 3<&0; (cat <&3 >/tmp/partial && mv /tmp/partial /tmp/complete) &', { input, timeout: 5000 });
+  assert.equal(parent.exitCode, 0);
+  assert.equal(input.locked, false);
+  const child = await linux.exec('until test -f /tmp/complete; do sleep 0.01; done; cat /tmp/complete', { timeout: 5000 });
+  assert.equal(child.stdout, 'payload');
+});
+
+test('statistics separate guest processes, memory, code and standard streams', async ({ linux }) => {
+  const before = await linux.stats();
+  const cat = linux.spawn(['cat']);
+  await cat.pid;
+  const during = await linux.stats();
+  assert.equal(during.processes.totalStarted, before.processes.totalStarted + 1);
+  const writer = cat.stdin.getWriter();
+  await writer.write('ß');
+  await writer.close();
+  assert.equal(await hear(cat.stdout), 'ß');
+  await cat.done;
+  await linux.exec('printf abc >&2', { maxOutput: 3 });
+  const { io, processes, memory, cpu, uptimeMs } = await linux.stats();
+  assert.equal(io.stdinBytesTotal - before.io.stdinBytesTotal, 2);
+  assert.equal(io.stdoutBytesTotal - before.io.stdoutBytesTotal, 2);
+  assert.equal(io.stderrBytesTotal - before.io.stderrBytesTotal, 3);
+  assert.equal(io.pendingInputBytes + io.pendingOutputBytes, 0);
+  assert.ok(processes.totalExited >= before.processes.totalExited + 2);
+  assert.equal(processes.totalStarted - processes.totalExited, processes.running + processes.sleeping + processes.stopped);
+  assert.equal(memory.configuredBytes, (memory.allocatedPages + memory.freePages) * memory.pageSize);
+  assert.ok(memory.pageCacheBytes > 0);
+  assert.ok(cpu.compiledBytesTotal >= cpu.activeWasmBytes && cpu.compiledRegionsTotal >= cpu.activeRegions);
+  assert.ok(cpu.decodedPagesTotal > 0 && uptimeMs >= before.uptimeMs);
+});
+
+test('shutdown releases pending reads and ends statistics', async ({ boot }) => {
+  const other = await boot({ image: 'alpine' });
+  const consoleText = hear(other.console.output);
+  const reader = other.files.createReadStream('/etc/hosts', { chunkSize: 1 }).getReader();
+  const writer = other.files.createWriteStream('/file', { atomic: true }).getWriter();
+  await writer.write((await reader.read()).value!);
+  const closed = [reader.closed, writer.closed].map((p) => assert.rejects(p, { code: 'SHUT_DOWN' }));
+  const input = new ReadableStream<Uint8Array>();
+  const stopped = assert.rejects(other.exec(['cat'], { input }), { code: 'SHUT_DOWN' });
+  await other.shutdown({ timeout: 0 });
+  await stopped;
+  await Promise.all(closed);
+  assert.equal(await consoleText, '');
+  assert.equal(input.locked, false);
+  await assert.rejects(other.stats(), { code: 'SHUT_DOWN' });
+});
+
+test('stream files by range and replace them on close', async ({ linux }) => {
+  const { files } = linux;
+  const bytes = new Uint8Array(2 ** 20 + 23).map((_, i) => i * 13);
+  await files.write('/streams/source', bytes);
+  await files.createReadStream('/streams/source', { offset: 7, length: bytes.length - 11, chunkSize: 50003 })
+    .pipeTo(files.createWriteStream('/streams/copy', { mode: 0o600 }));
+  assert.deepEqual(await files.read('/streams/copy'), bytes.slice(7, -4));
+  assert.equal((await files.stat('/streams/copy')).mode, 0o600);
+  const w = files.createWriteStream('/streams/copy', { atomic: true }).getWriter();
+  await w.write(bytes);
+  assert.equal((await files.stat('/streams/copy')).size, bytes.length - 11);
+  await w.close();
+  assert.deepEqual(await files.read('/streams/copy'), bytes);
+  const aborted = files.createWriteStream('/streams/copy', { atomic: true }).getWriter();
+  await aborted.write(Uint8Array.of(0));
+  await aborted.abort();
+  assert.equal((await files.list('/streams')).length, 2);
+  const append = files.createWriteStream('/streams/copy', { append: true }).getWriter();
+  await append.write(Uint8Array.of(17));
+  await append.close();
+  assert.deepEqual(await files.read('/streams/copy', { offset: bytes.length }), Uint8Array.of(17));
+  const reader = files.createReadStream('/streams/copy', { chunkSize: 1 }).getReader();
+  await reader.read();
+  await files.rename('/streams/copy', '/streams/moved');
+  assert.deepEqual((await reader.read()).value, bytes.slice(1, 2));
+  await reader.cancel();
+});
+
+test('a filesystem snapshot starts independent machines after the source shuts down', async ({ boot }) => {
+  const source = await boot({ image: 'alpine', memory: 64 });
+  await source.exec('echo prepared > /ready; rm /etc/motd');
+  const snapshot = await source.snapshot();
+  await source.files.write('/ready', 'later');
+  await source.shutdown();
+  assert.ok(snapshot.size > 0 && snapshot.size < 64 << 20);
+  const [a, b] = await snapshot.cloneMany(['blue', 'green'].map((hostname) => ({ memory: 64, hostname, network: false })));
+  assert.ok(a && b);
+  if (!a || !b) return;
+  try {
+    assert.equal((await a.exec('cat /ready; hostname > /ready')).stdout, 'prepared\n');
+    assert.equal(await b.files.readText('/ready'), 'prepared\n');
+    assert.equal(await a.files.readText('/ready'), 'blue\n');
+    assert.equal(await b.files.exists('/etc/motd'), false);
+    assert.equal((await b.exec('hostname')).stdout, 'green\n');
+  } finally {
+    await Promise.all([a.shutdown(), b.shutdown()]);
+  }
+});
+
+test('workload accounting follows children and enforces independent limits', async ({ linux }) => {
+  const limited = await linux.exec('ulimit -n', { limits: { openFiles: 30 } });
+  assert.equal(limited.stdout, '30\n');
+  assert.equal(limited.usage?.bytesWritten, 3);
+  assert.ok(limited.usage!.peakMemoryBytes > 0);
+  assert.ok((await linux.exec('echo hi | cat', { limits: { processes: 1 } })).exitCode !== 0);
+  const loop = await linux.exec('while :; do :; done', { limits: { cpuTimeMs: 30 }, timeout: 10000 });
+  assert.equal(loop.signal, 'SIGKILL');
+  assert.equal(loop.usage?.limitReached, 'cpuTimeMs');
+  const writer = linux.spawn('yes > /dev/null & wait', { limits: { writtenBytes: 4096 } });
+  assert.equal((await writer.done).usage?.limitReached, 'writtenBytes');
+  await assert.rejects(linux.exec('echo hi', { limits: { openFiles: 1 } }), { code: 'EINVAL' });
+  assert.equal((await linux.exec('echo hi | cat')).stdout, 'hi\n');
+});
+
+test('a background child can finish writing after the parent settles', async ({ linux }) => {
+  const p = linux.spawn('(sleep 0.1; echo child) & echo parent');
+  await p.done;
+  assert.equal(await hear(p.stdout), 'parent\nchild\n');
+});
+
+test('aborted streams and failed replacements clean up staging files', async ({ linux }) => {
+  const { files } = linux;
+  await files.mkdir('/stage/dir');
+  const failed = files.createWriteStream('/stage/dir', { atomic: true }).getWriter();
+  await failed.write(Uint8Array.of(7));
+  await assert.rejects(failed.close(), { code: 'EISDIR' });
+  const signal = new AbortController();
+  const writer = files.createWriteStream('/stage/out', { signal: signal.signal, atomic: true }).getWriter();
+  await writer.write(Uint8Array.of(9));
+  signal.abort();
+  await assert.rejects(writer.closed, { name: 'AbortError' });
+  assert.deepEqual((await files.list('/stage')).map((e) => e.name), ['dir']);
+  const reader = files.createReadStream('/etc/hosts', { signal: signal.signal }).getReader();
+  await assert.rejects(reader.read(), { name: 'AbortError' });
+});

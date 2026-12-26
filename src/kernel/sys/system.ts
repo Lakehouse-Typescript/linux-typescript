@@ -71,7 +71,7 @@ function prlimit(t: Task, target: Task, resource: number, next: number, old: num
   const before = { ...limits[resource]! };
   if (change) {
     if (change.soft > change.hard) fail(EINVAL);
-    if (resource === RLIMIT_NOFILE && change.hard > t.kernel.settings.nrOpen) fail(EPERM);
+    if (resource === RLIMIT_NOFILE && change.hard > Math.min(t.kernel.settings.nrOpen, target.process.workload?.limits.openFiles ?? Infinity)) fail(EPERM);
     if (change.hard > before.hard && !t.capable(CAP_SYS_RESOURCE)) fail(EPERM);
     limits[resource] = change;
     if (resource === RLIMIT_CPU) ProcessTimers.of(target.process).watchCpuLimit();

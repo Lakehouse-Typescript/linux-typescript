@@ -2,13 +2,15 @@
  * What the owner of the machine does with it from outside: start programs and
  * talk to them, and run routines of the kernel, for example to read a file.
  */
+import { Workload } from './workload.ts';
+import type { ResourceUsage, WorkloadLimits } from './workload.ts';
 import { DevPts, openSlave, PtyMaster } from '../tty/pty.ts';
 import type { Pty } from '../tty/pty.ts';
 import type { WinSize } from '../tty/termios.ts';
 import { VEOF, ICANON } from '../tty/termios.ts';
 import type { DentryNode } from '../fs/dentry.ts';
 import { PathRef } from '../fs/mount.ts';
-import { makePipe } from '../fs/pipe.ts';
+import { makePipe, PipeFile } from '../fs/pipe.ts';
 import { isDir, O_CREAT, O_RDONLY, O_RDWR, O_TRUNC, O_WRONLY } from '../fs/vfs.ts';
 import type { OpenFile } from '../fs/vfs.ts';
 import { walk } from '../fs/walk.ts';
@@ -41,6 +43,7 @@ export const DEFAULT_PATH = '/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/
 
 export interface ProgramSpec {
   argv: ByteString[];
+  limits?: WorkloadLimits;
   /** NAME=value. HOME, PATH and TERM get a value when they are missing. */
   env: ByteString[];
   /** Made when it does not exist. */
@@ -62,7 +65,7 @@ export interface ProgramEvents {
   /** So many bytes of input were passed on. */
   taken(bytes: number): void;
   /** Status as from wait(2). Children may still write. */
-  exited(status: number): void;
+  exited(status: number, usage?: ResourceUsage): void;
   /** After `exited`, once everything that was written before that has been passed on. */
   settled(): void;
 }
@@ -71,6 +74,7 @@ export interface ProgramEvents {
 class Inlet {
   readonly queue = new WaitQueue();
   readonly chunks: Uint8Array[] = [];
+  pending = 0;
   ended = false;
 }
 /** From the machine to the outside. */
@@ -79,6 +83,7 @@ class Outlet {
   readonly stream: 1 | 2;
   /** Bytes that may still be passed on before somebody asks for more. */
   window: number;
+  pending = 0;
   settled = false;
   constructor(stream: 1 | 2, window: number) {
     this.stream = stream;
@@ -107,7 +112,9 @@ export class Program {
   }
 
   write(bytes: Uint8Array): void {
-    if (bytes.length === 0 || this.input.ended) return;
+    if (bytes.length === 0 || this.failed || this.input.ended) return;
+    this.input.pending += bytes.length;
+    this.kernel.outside.io.pendingInputBytes += bytes.length;
     this.input.chunks.push(bytes);
     this.input.queue.wakeAll();
   }
@@ -120,6 +127,9 @@ export class Program {
   more(stream: number, bytes: number): void {
     for (const o of this.outlets) {
       if (o.stream !== stream) continue;
+      const taken = Math.min(bytes, o.pending);
+      o.pending -= taken;
+      this.kernel.outside.io.pendingOutputBytes -= taken;
       o.window += bytes;
       o.queue.wakeAll();
     }
@@ -166,6 +176,7 @@ export class Outside {
   private readonly helpers = new Map<Process, Helper>();
   /** Process 1 only waits, so programs can be its children. */
   quietInit = false;
+  readonly io = { stdinBytesTotal: 0, stdoutBytesTotal: 0, stderrBytesTotal: 0, pendingInputBytes: 0, pendingOutputBytes: 0 };
 
   constructor(kernel: Kernel) {
     this.kernel = kernel;
@@ -256,6 +267,7 @@ export class Outside {
       events.started(0, e.errno, spec.argv[0] ?? '');
       return null;
     }
+    if (spec.limits) new Workload(t.process, spec.limits);
     const outlets = (spec.terminal ? [1 as const] : [1 as const, 2 as const]).map((n) => new Outlet(n, window));
     const program = new Program(this.kernel, t.process, events, outlets);
     t.routine = this.launch(t, spec, program);
@@ -339,6 +351,7 @@ export class Outside {
     } catch (e) {
       if (!(e instanceof Errno)) throw e;
       program.over = program.failed = true;
+      this.clearInput(program.input);
       program.events.started(0, e.errno, what);
       t.process.exiting = true;
       t.process.exitStatus = exitedStatus(e.errno === ENOENT ? 127 : 126);
@@ -447,44 +460,68 @@ export class Outside {
       }
       if (buf.left > 0) input.chunks[0] = chunk.subarray(buf.pos);
       else input.chunks.shift();
-      if (!hinted) events.taken(buf.pos);
+      if (!hinted) {
+        this.io.stdinBytesTotal += buf.pos;
+        this.io.pendingInputBytes -= buf.pos;
+        input.pending -= buf.pos;
+        events.taken(buf.pos);
+      }
     }
-    input.ended = true;
-    input.chunks.length = 0;
+    this.clearInput(input);
     file.drop();
     if (!program.failed) events.closed(0);
+  }
+
+  private clearInput(input: Inlet): void {
+    this.io.pendingInputBytes -= input.pending;
+    input.pending = 0;
+    input.ended = true;
+    input.chunks.length = 0;
   }
 
   /** Pass on what programs write. */
   private *drain(t: Task, file: OpenFile, outlet: Outlet, program: Program): Blocking<void> {
     const queues = [outlet.queue, ...file.pollQueues()];
-    const room = new Uint8Array(PIECE);
+    const pipe = file instanceof PipeFile ? file.pipe : null;
+    const terminal = pipe ? null : new Uint8Array(PIECE);
     for (;;) {
       if (outlet.window <= 0) {
         yield* t.sleep(outlet.queue);
         continue;
       }
-      let n = 0;
-      try {
-        n = yield* settle(file.read(t, new KernelBuf(room.subarray(0, Math.min(PIECE, outlet.window))), 0, true));
-      } catch (e) {
-        if (!(e instanceof Errno)) throw e;
-        if (e.errno === EAGAIN) {
-          if (program.over && !outlet.settled) {
-            outlet.settled = true;
-            this.checkSettled(program);
-          }
-          yield* t.sleep(queues);
-          continue;
+      // A nonblocking pipe read runs in this turn. Allocate just the bytes
+      // available and pass the result straight to the caller.
+      const limit = Math.min(PIECE, outlet.window);
+      const room = pipe ? new Uint8Array(Math.min(limit, pipe.size)) : terminal!.subarray(0, limit);
+      let n = -EAGAIN;
+      if (room.length > 0) {
+        try {
+          n = yield* settle(file.read(t, new KernelBuf(room), 0, true));
+        } catch (e) {
+          if (!(e instanceof Errno)) throw e;
+          if (e.errno !== EAGAIN) break;
         }
-        // The terminal was hung up.
+      } else if (pipe!.writers === 0) break;
+      if (n === -EAGAIN) {
+        if (program.over && !outlet.settled) {
+          outlet.settled = true;
+          this.checkSettled(program);
+        }
+        yield* t.sleep(queues);
+        continue;
       }
       if (n <= 0) break;
       outlet.window -= n;
-      program.events.output(outlet.stream, room.slice(0, n));
+      outlet.pending += n;
+      this.io.pendingOutputBytes += n;
+      if (outlet.stream === 1) this.io.stdoutBytesTotal += n;
+      else this.io.stderrBytesTotal += n;
+      program.events.output(outlet.stream, pipe && n === room.length ? room : room.slice(0, n));
     }
     file.drop();
     if (program.failed) return;
+    this.io.pendingOutputBytes -= outlet.pending;
+    outlet.pending = 0;
     program.events.closed(outlet.stream);
     outlet.settled = true;
     this.checkSettled(program);
@@ -492,7 +529,7 @@ export class Outside {
 
   private ended(program: Program, status: number): void {
     program.over = true;
-    program.events.exited(status);
+    program.events.exited(status, program.process.workload?.usage(this.kernel.now()));
     for (const o of program.outlets) o.queue.wakeAll();
     this.checkSettled(program);
   }

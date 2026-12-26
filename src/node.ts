@@ -1,14 +1,16 @@
 /** Linux in Node. */
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import type { BootOptions, ImageConfig, Linux } from './api.ts';
-import { SparseDisk } from './fs/sparse-disk.ts';
+import type { BootOptions, ImageConfig, Linux, MachineSnapshot } from './api.ts';
+import { MemoryFile, SparseDisk } from './fs/sparse-disk.ts';
 import type { Disk } from './fs/sparse-disk.ts';
 import { NodeFile } from './host/disk-node.ts';
 import { claimDisk, createDisk, diskExists, imageSource, ImageStore, openDisk, temporaryDisk } from './host/images-node.ts';
 import { hostUser, NodeFolder } from './host/folder-node.ts';
 import { NodeNetwork } from './host/net-node.ts';
 import { nodeHost } from './host/node.ts';
+import { isDiskImage } from './image/kind.ts';
+import { diskIn } from './image/convert.ts';
 import { LinuxMachine } from './linux.ts';
 import { checkMachine } from './machine/limits.ts';
 import { Machine } from './machine/machine.ts';
@@ -39,6 +41,10 @@ async function openImage(options: NodeBootOptions): Promise<Disk> {
     if (source.kind === 'disk') return openDisk(source.path, true);
     return store.open(source.kind === 'archive' ? await store.fromArchive(source.path, onProgress) : await store.get(source.name, onProgress));
   }
+  if (image instanceof Uint8Array && isDiskImage(image)) {
+    const disk = diskIn(new MemoryFile(new Uint8Array(image)), true);
+    if (disk) return disk;
+  }
   const saved = await NodeFile.save(image);
   try {
     return imageSource(saved.path).kind === 'disk' ? openDisk(saved.path, true) : await temporaryDisk(saved.path, onProgress);
@@ -49,11 +55,22 @@ async function openImage(options: NodeBootOptions): Promise<Disk> {
 
 /** Start a machine. */
 export async function boot(options: NodeBootOptions = {}): Promise<Linux> {
+  return start(options);
+}
+
+function diskTemplate(bytes: Uint8Array): Pick<MachineSnapshot, 'size' | 'clone'> {
+  return { size: bytes.length, clone: (options = {}) => start(options, bytes) };
+}
+
+async function start(options: NodeBootOptions, snapshot?: Uint8Array): Promise<Linux> {
   const hostname = options.hostname ?? 'linux-ts';
   const memoryMB = options.memory ?? 512;
-  checkMachine(hostname, memoryMB);
+  checkMachine(hostname, memoryMB, options.jit?.maxCodeBytes);
+  // Resolve host paths before claiming a disk or downloading an image.
+  const shares = (options.mounts ?? []).map((m) => ({ guest: m.guest, folder: new NodeFolder(m.host, m.readOnly ?? false), owner: hostUser() }));
   let disk: Disk;
-  if (options.disk !== undefined) {
+  if (snapshot) disk = throwaway(SparseDisk.open('base', new MemoryFile(snapshot), { readOnly: true }));
+  else if (options.disk !== undefined) {
     const path = resolve(options.disk);
     const release = claimDisk(path);
     try {
@@ -75,15 +92,15 @@ export async function boot(options: NodeBootOptions = {}): Promise<Linux> {
   }
   const network = options.network ?? true;
   let timer: ReturnType<typeof setInterval> | undefined;
-  const machine = new Machine({
+  const machine = await Machine.boot({
     host: nodeHost(options.onLog),
     disk,
     keep: options.disk !== undefined,
-    memoryMB,
+    memoryMB, maxCodeBytes: options.jit?.maxCodeBytes, reuseModules: options.jit?.reuseModules,
     hostname,
     network: network === false ? null : new NodeNetwork(),
     loopback: typeof network === 'object' && network.loopback === true,
-    shares: (options.mounts ?? []).map((m) => ({ guest: m.guest, folder: new NodeFolder(m.host, m.readOnly ?? false), owner: hostUser() })),
+    shares,
     init: options.init ?? null,
     env: options.env ?? {},
     // Node goes on as long as there is a timer.
@@ -92,8 +109,7 @@ export async function boot(options: NodeBootOptions = {}): Promise<Linux> {
       else clearInterval(timer);
     },
   });
-  await machine.boot();
-  const linux = new LinuxMachine(machine, options);
+  const linux = new LinuxMachine(machine, options, diskTemplate);
   if (options.disk !== undefined) {
     const settle = (): void => machine.settle();
     process.once('exit', settle);

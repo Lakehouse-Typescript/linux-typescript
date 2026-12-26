@@ -56,6 +56,40 @@ interface Entry {
   readonly page: number;
 }
 
+// Only immutable modules are shared. Memory, imports, addresses and invalidation
+// records belong to the individual machine. Length only narrows the comparison.
+const shared = new Map<number, { bytes: Uint8Array; module: WebAssembly.Module }>();
+const SHARED_BYTES = 4 << 20;
+let sharedBytes = 0;
+
+function moduleFor(bytes: Uint8Array<ArrayBuffer>, reuse: boolean, stats: CpuStats): WebAssembly.Module {
+  const size = bytes.length;
+  if (reuse) {
+    const old = shared.get(size);
+    if (old) {
+      shared.delete(size);
+      if (bytes.every((b, i) => old.bytes[i] === b)) {
+        shared.set(size, old);
+        stats.reusedModules++;
+        return old.module;
+      }
+      sharedBytes -= size;
+    }
+  }
+  const module = new WebAssembly.Module(bytes);
+  stats.builtModules++;
+  if (reuse && size <= SHARED_BYTES) {
+    shared.set(size, { bytes, module });
+    sharedBytes += size;
+    while (sharedBytes > SHARED_BYTES || shared.size > 128) {
+      const oldest = shared.keys().next().value!;
+      shared.delete(oldest);
+      sharedBytes -= oldest;
+    }
+  }
+  return module;
+}
+
 export class Regions {
   private readonly mem: Views;
   private readonly table: WebAssembly.Table;
@@ -75,7 +109,7 @@ export class Regions {
   private readonly byFrame = new Map<number, Set<Compiled>>();
   private readonly freeIndexes: number[] = [];
   private nextIndex = 1;
-  private liveBytes = 0;
+  private readonly maxBytes: number;
   private removedRows = 0;
   /** Hot addresses that wait for company: physical address and where it was last mapped. */
   private readonly pending = new Map<number, number>();
@@ -91,9 +125,10 @@ export class Regions {
     this.fusedMadd = fusedMadd;
     this.stats = stats;
     this.options = options;
+    this.maxBytes = options.maxCodeBytes ?? MAX_BYTES;
     this.finder = new RegionFinder(mem, pages, this.walk, !!options.compileEagerly);
     this.hotLimit = options.compileEagerly ? 0 : HOT;
-    mem.i32[HOT_LIMIT >> 2] = options.interpretOnly ? NEVER : this.hotLimit;
+    mem.i32[HOT_LIMIT >> 2] = options.interpretOnly || this.maxBytes === 0 ? NEVER : this.hotLimit;
   }
 
   /** The dispatcher found that `pc` runs often. Afterwards it is either compiled or counts anew. */
@@ -216,13 +251,16 @@ export class Regions {
     if (!made.length) return;
     funcs.forEach((func, i) => m.export(`r${i}`, func));
     const bytes = m.build();
-    const { exports } = new WebAssembly.Instance(new WebAssembly.Module(bytes), this.imports);
+    const { exports } = new WebAssembly.Instance(moduleFor(bytes, !!this.options.reuseModules, this.stats), this.imports);
     made.forEach(({ index }, i) => this.table.set(index, exports[`r${i}`]));
-    const share = Math.ceil(bytes.length / made.length);
-    for (const { region, index, growth } of made) this.add(region, index, share, mode, growth);
+    // Divide the module charge among its regions, counting each byte once.
+    const share = Math.floor(bytes.length / made.length);
+    let extra = bytes.length % made.length;
+    for (const { region, index, growth } of made) this.add(region, index, share + (extra-- > 0 ? 1 : 0), mode, growth);
     this.stats.compiledRegions += made.length;
-    this.stats.compiledBytes = this.liveBytes;
-    while (this.liveBytes > MAX_BYTES) this.evict(Math.ceil(this.compiled.size / 8));
+    this.stats.compiledBytesTotal += bytes.length;
+    this.stats.activeRegions = this.compiled.size;
+    while (this.stats.activeWasmBytes > this.maxBytes) this.evict(Math.ceil(this.compiled.size / 8));
   }
 
   private physOf(region: Region, offset: number): number {
@@ -248,7 +286,7 @@ export class Regions {
     });
     const compiled: Compiled = { index, pages, descriptor, hasTable: region.table !== undefined, bytes, keys: new Set(), offsets: region.entries.map((block) => region.blocks[block]!.start), growth };
     this.compiled.add(compiled);
-    this.liveBytes += bytes;
+    this.stats.activeWasmBytes += bytes;
     for (const { frame } of pages) {
       const list = this.byFrame.get(frame);
       if (list) list.add(compiled);
@@ -330,8 +368,8 @@ export class Regions {
       list.delete(region);
       if (!list.size) this.byFrame.delete(frame);
     }
-    this.liveBytes -= region.bytes;
-    this.stats.compiledBytes = this.liveBytes;
+    this.stats.activeWasmBytes -= region.bytes;
+    this.stats.activeRegions = this.compiled.size;
     // The function may still be running. It stays alive until it returns.
     this.table.set(region.index, null);
     this.freeIndexes.push(region.index);
@@ -343,6 +381,7 @@ export class Regions {
     for (const region of this.compiled) {
       if (count-- <= 0) break;
       for (const key of region.keys) this.mem.i32[this.heatAt(key)] = 0;
+      this.stats.evictedRegions++;
       this.remove(region);
     }
   }

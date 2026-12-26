@@ -25,14 +25,15 @@ export async function openArchive(platform: ImagePlatform, open: () => AsyncIter
 
 /** Make a disk with these files in an empty file, which is closed if that fails. */
 export async function fillDisk(host: Host, file: DiskFile, { config, layers, whiteouts }: ImageContent): Promise<SparseDisk> {
-  const disk = SparseDisk.create('the image', file, DISK_SIZE);
-  const builder = new DiskBuilder(host, disk);
+  let builder: DiskBuilder | undefined;
   try {
+    const disk = SparseDisk.create('the image', file, DISK_SIZE);
+    builder = new DiskBuilder(host, disk);
     for await (const layer of layers) await builder.addLayer(layer, { whiteouts });
     builder.finish(config);
     return disk;
   } catch (e) {
-    builder.abandon();
+    builder?.abandon();
     file.close();
     throw e;
   }
@@ -58,14 +59,26 @@ async function* pieces(chunks: Iterable<Uint8Array>): AsyncGenerator<Uint8Array>
   yield* chunks;
 }
 function* contentOf(disk: BlockDevice): Generator<{ offset: number; bytes: Uint8Array }> {
-  if (disk instanceof SparseDisk) return yield* disk.stored();
+  if (disk instanceof SparseDisk) {
+    // Replay the overlay last, including explicit zeroes that hide base chunks.
+    if (disk.base) {
+      for (const { offset, bytes } of contentOf(disk.base)) {
+        if (offset < disk.size) yield { offset, bytes: bytes.subarray(0, disk.size - offset) };
+      }
+    }
+    return yield* disk.stored(!!disk.base);
+  }
   const room = new Uint8Array(1 << 18);
   const words = new Uint32Array(room.buffer);
   for (let offset = 0; offset < disk.size; offset += room.length) {
     const bytes = room.subarray(0, Math.min(room.length, disk.size - offset));
     room.fill(0, bytes.length);
     disk.read(offset, bytes);
-    if (words.some((w) => w !== 0)) yield { offset, bytes };
+    for (let i = 0; i < words.length; i++) {
+      if (words[i] === 0) continue;
+      yield { offset, bytes };
+      break;
+    }
   }
 }
 

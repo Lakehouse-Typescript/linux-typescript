@@ -19,7 +19,7 @@ export class CrashDisk implements BlockDevice {
   private cached: { offset: number; data: Uint8Array }[] = [];
   /** Writes are cut into pieces of this size, each of which arrives or not. */
   private readonly piece: number;
-  onEvent: (() => void) | null = null;
+  onEvent: ((operation: 'write' | 'flush') => void) | null = null;
 
   constructor(content: BlockDevice, piece: number) {
     this.size = content.size;
@@ -31,14 +31,19 @@ export class CrashDisk implements BlockDevice {
     this.now.read(offset, dst);
   }
   write(offset: number, src: Uint8Array): void {
-    this.onEvent?.();
+    this.onEvent?.('write');
     this.now.write(offset, src);
     this.cached.push({ offset, data: src.slice() });
   }
   flush(): void {
-    this.onEvent?.();
+    this.onEvent?.('flush');
     for (const { offset, data } of this.cached) this.stable.write(offset, data);
     this.cached = [];
+  }
+
+  /** Only writes acknowledged by a completed flush. */
+  durable(): MemoryDisk {
+    return copy(this.stable);
   }
 
   /** The disk after a crash right now. */

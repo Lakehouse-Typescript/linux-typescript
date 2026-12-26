@@ -1,3 +1,4 @@
+import { cliName } from '../cli-name.ts';
 import { copyFileSync, createWriteStream } from 'node:fs';
 import { SparseDisk } from '../fs/sparse-disk.ts';
 import { NodeFile } from '../host/disk-node.ts';
@@ -16,7 +17,7 @@ export const EXPORT_OPTIONS: OptionSpec[] = [{ name: 'output', short: 'o', value
 
 export async function pull(args: string[]): Promise<number> {
   const o = new Options(PULL_OPTIONS, args);
-  if (o.rest.length === 0) throw new UsageError('which image? Try: linux-ts pull alpine');
+  if (o.rest.length === 0) throw new UsageError(`which image? Try: ${cliName} pull alpine`);
   const store = new ImageStore();
   for (const name of o.rest) {
     const before = store.find(imageNameText(parseImageName(name)))?.digest;
@@ -41,7 +42,7 @@ export async function images(args: string[]): Promise<number> {
   const store = new ImageStore();
   const rows = store.list().map((i) => [i.name, i.digest.replace(/^sha256:/, '').slice(0, 12), `${(i.size / 2 ** 20).toFixed(1)} MB`, age(i.created)]);
   if (rows.length === 0) {
-    process.stderr.write('No images yet. Get one with: linux-ts pull alpine\n');
+    process.stderr.write(`No images yet. Get one with: ${cliName} pull alpine\n`);
     return 0;
   }
   rows.unshift(['IMAGE', 'DIGEST', 'SIZE', 'FETCHED']);
@@ -60,7 +61,7 @@ export async function remove(args: string[]): Promise<number> {
     const known = store.find(name) ? name : store.list().find((i) => i.digest === name || (name.length >= 6 && i.digest.startsWith(`sha256:${name}`)))?.name;
     if (store.remove(known ?? imageNameText(parseImageName(name)))) process.stdout.write(`${known ?? imageNameText(parseImageName(name))} removed\n`);
     else {
-      process.stderr.write(`linux-ts: ${name} is not here\n`);
+      process.stderr.write(`${cliName}: ${name} is not here\n`);
       code = 1;
     }
   }
@@ -88,7 +89,7 @@ export async function exportDisk(from: { digest: string } | { path: string }, st
 export async function exportFiles(args: string[]): Promise<number> {
   const o = new Options(EXPORT_OPTIONS, args);
   const [name] = o.rest;
-  if (name === undefined || o.rest.length > 1) throw new UsageError('which image? Try: linux-ts export alpine -o alpine.tar');
+  if (name === undefined || o.rest.length > 1) throw new UsageError(`which image? Try: ${cliName} export alpine -o alpine.tar`);
   const target = o.get('output');
   if (target === undefined && process.stdout.isTTY) throw new UsageError('an archive is not for the terminal, use -o FILE');
   const store = new ImageStore();

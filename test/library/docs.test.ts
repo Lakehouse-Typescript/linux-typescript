@@ -15,7 +15,7 @@ after(() => rmSync(top, { recursive: true }));
 mkdirSync(join(top, 'site'));
 
 const read = (file: string): string => readFileSync(new URL(file, root), 'utf8');
-const blocks = (file: string): string[] => [...read(file).matchAll(/```ts\n(.*?)```/gs)].map((m) => m[1]!);
+const blocks = (file: string): string[] => [...read(file).matchAll(/```(?:js|ts)\n(.*?)```/gs)].map((m) => m[1]!);
 
 const SERVER = `
 await linux.files.write('/answer', 'while read line && [ \${#line} -gt 1 ]; do :; done; printf "HTTP/1.0 200 OK\\r\\n\\r\\n"');

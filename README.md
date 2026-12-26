@@ -3,7 +3,7 @@
 A Linux-compatible kernel written in TypeScript. It runs unmodified Linux programs, straight from container images, in Node and in the browser.
 
 ```
-$ linux-ts run alpine
+$ linux run alpine
 / # uname -sm
 Linux riscv64
 ```
@@ -14,27 +14,44 @@ Linux riscv64
 * **Fast.** Programs are compiled to WebAssembly while they run. A shell in Alpine is up in half a second, in Node and on a web page.
 * **Self-contained.** No native code, no root rights, no runtime dependencies.
 
+[Install](#install) · [Command line](#command-line) · [Library](#library) · [Browser](#browser) · [Features](FEATURES.md)
+
+## Install
+
+Use Node.js 22.18 or later. Install the package in your project for the library and the local CLI.
+
+```sh
+npm install linux-typescript
+npx linux run alpine uname -sm
+```
+
+The first run downloads the Alpine image from Docker Hub. The command prints `Linux riscv64`.
+
 ## Command line
 
-Needs Node 22.18 or later.
+The installed command is `linux`. Its aliases are `linux-ts` and `linux-typescript`.
+
+Use `npx linux` for a local install, or install the command globally with `npm install -g linux-typescript`.
 
 ```bash
-linux-ts run alpine
+linux run alpine
 ```
 
 ```bash
-linux-ts run -p 8080:80 -v ./site:/www python:3-slim python3 -m http.server 80 -d /www
+linux run -p 8080:80 -v ./site:/www python:3-slim python3 -m http.server 80 -d /www
 ```
 
 ```bash
-linux-ts web alpine
+linux web alpine
 ```
 
 `run` works like `docker run --rm`: the image is downloaded once, the program gets your terminal, and changes are gone afterwards. With `--disk my.img` everything is kept in an ext4 disk image that other tools can read too. `web` opens a page with a terminal where the machine runs inside the browser. [All commands](docs/cli.md)
 
 ## Library
 
-```ts
+Save this example as `example.mjs` and run `node example.mjs`.
+
+```js
 import { boot } from 'linux-typescript';
 
 const linux = await boot({ image: 'alpine' });
@@ -61,7 +78,7 @@ const linux = await boot({ image: '/alpine.disk' });
 document.body.textContent = (await linux.exec('uname -a')).stdout;
 ```
 
-`linux-ts export -o alpine.disk alpine` makes that file, and any static host can serve it. `linux-ts web --output site alpine` writes a whole site with a terminal. [More about browsers](docs/browser.md)
+`linux export -o alpine.disk alpine` makes that file, and any static host can serve it. `linux web --output site alpine` writes a whole site with a terminal. [More about browsers](docs/browser.md)
 
 ## What is inside
 

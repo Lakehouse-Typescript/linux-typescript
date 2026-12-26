@@ -19,6 +19,8 @@ export const TIMEBASE_HZ = 10_000_000;
 export interface CpuOptions {
   /** Bytes at the start of memory that the kernel leaves to the CPU, at least CPU_RESERVED. More of them make large programs faster. */
   reserved?: number;
+  maxCodeBytes?: number;
+  reuseModules?: boolean;
   /** Never compile, only interpret. */
   interpretOnly?: boolean;
   /** Compile everything on first use. Meant for tests. */
@@ -29,7 +31,12 @@ export interface CpuOptions {
 
 export interface CpuStats {
   compiledRegions: number;
-  compiledBytes: number;
+  compiledBytesTotal: number;
+  reusedModules: number;
+  builtModules: number;
+  activeRegions: number;
+  activeWasmBytes: number;
+  evictedRegions: number;
   compileMs: number;
   decodedPages: number;
 }

@@ -4,17 +4,78 @@ import { rmSync, truncateSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { MemoryFile, SparseDisk } from '../../src/fs/sparse-disk.ts';
+import { MemoryFile, RawDisk, SparseDisk } from '../../src/fs/sparse-disk.ts';
 import type { DiskFile } from '../../src/fs/sparse-disk.ts';
 import { nodeHost } from '../../src/host/node.ts';
 import { configOf, DiskBuilder, packDisk } from '../../src/image/build.ts';
 import { emptyConfig } from '../../src/image/config.ts';
+import { fillDisk } from '../../src/image/convert.ts';
 import { packTar } from '../../src/image/tar.ts';
 import { concat } from '../../src/lib/bytes.ts';
 import { bytes, memoryDisk, random } from './support.ts';
 
 const SIZE = 1 << 22;
 const CHUNK = 8192;
+
+test('a failed flush still closes the disk file and its base', async () => {
+  class Fault extends MemoryFile {
+    closed = false;
+    broken = false;
+    override flush(): void {
+      if (this.broken) throw new Error('flush failed');
+    }
+    override close(): void {
+      this.closed = true;
+      super.close();
+    }
+  }
+  for (const sparse of [true, false]) {
+    const file = new Fault();
+    const base = new Fault();
+    const disk = sparse ? SparseDisk.create('d', file, SIZE, { base: new RawDisk('base', base) }) : new RawDisk('d', file);
+    disk.write(0, new Uint8Array(512).fill(1));
+    file.broken = true;
+    assert.throws(() => disk.close(), /flush failed/);
+    assert.ok(file.closed);
+    assert.equal(base.closed, sparse);
+  }
+  const draft = new Fault();
+  draft.broken = true;
+  await assert.rejects(fillDisk(nodeHost(), draft, { config: emptyConfig(), layers: (async function* () {})(), whiteouts: false }), /flush failed/);
+  assert.ok(draft.closed);
+});
+
+test('a sparse disk can retry a failed header write or reopen with the previous header', () => {
+  class Interrupted extends MemoryFile {
+    interrupt = false;
+    override write(at: number, bytes: Uint8Array): void {
+      if (this.interrupt && at === 0) {
+        this.interrupt = false;
+        throw new Error('header write failed');
+      }
+      super.write(at, bytes);
+    }
+  }
+  for (const retry of [false, true]) {
+    const file = new Interrupted();
+    const disk = SparseDisk.create('first', file, SIZE, { chunk: CHUNK });
+    const first = new Uint8Array(CHUNK).fill(11);
+    disk.write(0, first);
+    file.interrupt = true;
+    assert.throws(() => disk.flush(), /header write failed/);
+    if (retry) {
+      disk.flush();
+      assert.equal(new DataView(file.toBytes().buffer).getUint32(24, true) * 4096, file.size);
+    }
+    const reopened = SparseDisk.open('second', file);
+    const second = new Uint8Array(CHUNK).fill(22);
+    reopened.write(CHUNK, second);
+    reopened.flush();
+    const all = new Uint8Array(2 * CHUNK);
+    SparseDisk.open('third', file).read(0, all);
+    assert.deepEqual(all, concat([first, second]));
+  }
+});
 
 test('a sparse disk holds what was written, also after it was opened again', () => {
   for (const withBase of [false, true]) {

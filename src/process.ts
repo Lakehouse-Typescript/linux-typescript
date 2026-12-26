@@ -12,9 +12,10 @@ export const windowSize = (s: TerminalSize): WinSize => ({ rows: s.rows, cols: s
 export const WINDOW = 1 << 20;
 const MAX_OUTPUT = 64 * 2 ** 20;
 
-function exitStatus(status: number): ExitStatus {
+function exitStatus(status: number, usage?: ExitStatus['usage']): ExitStatus {
   const signal = status & 0x7f;
-  return signal ? { exitCode: 128 + signal, signal: signalName(signal) } : { exitCode: (status >> 8) & 0xff, signal: null };
+  const result = signal ? { exitCode: 128 + signal, signal: signalName(signal) } : { exitCode: (status >> 8) & 0xff, signal: null };
+  return usage ? { ...result, usage } : result;
 }
 
 function startError(errno: number, what: string): LinuxError {
@@ -45,14 +46,25 @@ class Input {
     this.program = program;
   }
   /** Resolves when there is room for more. */
-  async write(bytes: Uint8Array): Promise<void> {
-    if (!this.open || bytes.length === 0) return;
-    this.onWay += bytes.length;
-    this.program().write(bytes.slice());
-    while (this.open && this.onWay >= WINDOW) await new Promise<void>((done) => (this.wake = done));
+  async write(data: Uint8Array | string, snapshot = false): Promise<void> {
+    // Direct exec input belongs to the caller again as soon as exec returns.
+    // A stream writer can reuse its chunk once this write resolves.
+    const owned = snapshot || typeof data === 'string';
+    const bytes = typeof data === 'string' ? encoder.encode(data) : snapshot ? new Uint8Array(data) : data;
+    for (let at = 0; this.open && at < bytes.length; ) {
+      const size = Math.min(WINDOW - this.onWay, bytes.length - at);
+      const part = size === bytes.length ? bytes : bytes.subarray(at, at + size);
+      this.onWay += size;
+      at += size;
+      this.program().write(owned ? part : new Uint8Array(part));
+      while (this.open && this.onWay >= WINDOW) await new Promise<void>((done) => (this.wake = done));
+      this.wake = null;
+    }
   }
   end(): void {
-    if (this.open) this.program().end();
+    if (!this.open) return;
+    this.close();
+    this.program().end();
   }
   taken(n: number): void {
     this.onWay -= n;
@@ -114,11 +126,11 @@ export class RunningProcess implements LinuxProcess, Dependent {
   private readonly started = quiet<number>();
   private readonly ended = quiet<ExitStatus>();
   private readonly drained = quiet<ExitStatus>();
-  /** Keep shutdown handling until the result and all three streams are finished. */
+  /** A child can keep a stream open after the program itself has settled. */
   private left = 4;
-  private readonly program: Started;
-  private readonly input = new Input(() => this.program);
-  private readonly outputs = [1 as const, 2 as const].map((n) => new Output((bytes) => this.program.more(n, bytes)));
+  private program: Started | null;
+  private readonly input = new Input(() => this.program!);
+  private readonly outputs = [1 as const, 2 as const].map((n) => new Output((bytes) => this.program?.more(n, bytes)));
   private inputControl: WritableStreamDefaultController | null = null;
   private readonly onGone: () => void;
 
@@ -136,19 +148,29 @@ export class RunningProcess implements LinuxProcess, Dependent {
           return this.less();
         }
         this.input.close();
-        this.inputControl?.error(new LinuxError('EPIPE', 'the program does not read its input any more'));
+        // The stream keeps its error. Create it outside the kernel stack so
+        // retaining stdin after shutdown also lets the guest memory go.
+        queueMicrotask(() => this.inputControl?.error(new LinuxError('EPIPE', 'the program does not read its input any more')));
         this.less();
       },
       taken: (n) => this.input.taken(n),
-      exited: (status) => this.ended.resolve(exitStatus(status)),
+      exited: (status, usage) => {
+        this.ended.resolve(exitStatus(status, usage));
+      },
       settled: () => {
         this.drained.resolve(this.ended.promise);
         this.less();
       },
     };
     this.stdin = new WritableStream<Uint8Array | string>({
-      start: (c) => void (this.inputControl = c),
-      write: (data) => this.input.write(bytesOf(data)),
+      start: (c) => {
+        this.inputControl = c;
+        // Abort can arrive while the underlying write waits for credit.
+        c.signal.addEventListener('abort', () => {
+          this.input.end();
+        }, { once: true });
+      },
+      write: (data) => this.input.write(data),
       close: () => this.input.end(),
       abort: () => this.input.end(),
     });
@@ -158,7 +180,9 @@ export class RunningProcess implements LinuxProcess, Dependent {
     this.less();
   }
   private less(): void {
-    if (--this.left === 0) this.onGone();
+    if (--this.left !== 0) return;
+    this.program = null;
+    this.onGone();
   }
   get pid(): Promise<number> {
     return this.started.promise;
@@ -177,6 +201,7 @@ export class RunningProcess implements LinuxProcess, Dependent {
   }
 
   fail(e: LinuxError): void {
+    this.program = null;
     this.onGone();
     this.started.reject(e);
     this.ended.reject(e);
@@ -188,10 +213,10 @@ export class RunningProcess implements LinuxProcess, Dependent {
   kill(signal: string | number = 'SIGTERM'): void {
     const n = signalNumber(signal);
     if (n === 0) throw new LinuxError('EINVAL', `there is no signal ${signal}`);
-    this.program.signal(n);
+    this.program?.signal(n);
   }
   resize(size: TerminalSize): void {
-    this.program.resize(windowSize(size));
+    this.program?.resize(windowSize(size));
   }
 }
 
@@ -214,45 +239,49 @@ export function collect(backend: Backend, spec: StartSpec, options: ExecOptions 
     reject(signal.reason);
     return promise;
   }
-  let parts: [Uint8Array[], Uint8Array[]] | null = [[], []];
+  const parts: [Uint8Array[], Uint8Array[]] = [[], []];
   const lengths = [0, 0];
   let status: ExitStatus | null = null;
   let timer: ReturnType<typeof setTimeout> | undefined;
   const feed = new Input(() => program);
   let source: ReadableStreamDefaultReader<Uint8Array | string> | null = null;
 
+  let finished = false;
   const closeInput = (): void => {
     feed.close();
     if (!source) return;
     const reader = source;
     source = null;
-    reader.cancel().catch(() => {});
+    // Cancellation settles pending reads. The producer may take longer to clean up.
+    void reader.cancel().catch(() => {});
     reader.releaseLock();
   };
-  const done = (): boolean => {
-    if (!parts) return false;
-    parts = null;
+  const done = (): void => {
+    finished = true;
     clearTimeout(timer);
     signal?.removeEventListener('abort', onAbort);
     unregister();
+    // A background child can still be waiting for EOF on an inherited pipe.
+    feed.end();
     closeInput();
-    return true;
   };
-  const giveUp = (reason: unknown): void => {
-    if (!done()) return;
-    program.signal(9);
+  const fail = (reason: unknown, kill = false): void => {
+    if (finished) return;
+    done();
+    parts[0].length = parts[1].length = 0;
+    if (kill) program.signal(9);
     reject(reason);
   };
+  const giveUp = (reason: unknown): void => fail(reason, true);
   const onAbort = (): void => giveUp(signal!.reason);
   const program = backend.start(spec, {
     started: (_pid, errno, what) => {
-      if (errno === 0 || !done()) return;
-      reject(startError(errno, what));
+      if (errno !== 0) fail(startError(errno, what));
     },
     output: (n, bytes) => {
       // Continue draining inherited pipes without keeping output after exec has finished.
       program.more(n, bytes.length);
-      if (!parts) return;
+      if (finished) return;
       lengths[n - 1]! += bytes.length;
       if (lengths[n - 1]! > maxOutput) return giveUp(new LinuxError('OUTPUT_LIMIT', `${spec.argv[0]} wrote more than ${maxOutput} bytes`));
       parts[n - 1]!.push(bytes);
@@ -261,33 +290,35 @@ export function collect(backend: Backend, spec: StartSpec, options: ExecOptions 
       if (n === 0) closeInput();
     },
     taken: (n) => feed.taken(n),
-    exited: (s) => (status = exitStatus(s)),
+    exited: (s, usage) => (status = exitStatus(s, usage)),
     settled: () => {
-      const collected = parts;
-      if (!collected) return;
+      if (finished) return;
       done();
-      const [out, err] = collected.map(join) as [Uint8Array, Uint8Array];
+      const [out, err] = parts.map(join) as [Uint8Array, Uint8Array];
+      parts[0].length = parts[1].length = 0;
+      if (encoding === 'bytes') return resolve({ ...status!, stdout: out, stderr: err });
       const text = new TextDecoder();
-      resolve(encoding === 'bytes' ? { ...status!, stdout: out, stderr: err } : { ...status!, stdout: text.decode(out), stderr: text.decode(err) });
+      resolve({ ...status!, stdout: text.decode(out), stderr: text.decode(err) });
     },
   });
-  const unregister = register({
-    fail: (e) => {
-      if (done()) reject(e);
-    },
-  });
+  const unregister = register({ fail });
   if (timeout !== undefined) timer = setTimeout(() => giveUp(new LinuxError('ETIMEDOUT', `${spec.argv[0]} was still running after ${timeout} ms`)), timeout);
   signal?.addEventListener('abort', onAbort);
 
   const send = async (): Promise<void> => {
     if (input instanceof ReadableStream) {
-      source = input.getReader();
+      const reader = input.getReader();
+      source = reader;
       while (feed.open) {
-        const { done: last, value } = await source.read();
+        const { done: last, value } = await reader.read();
         if (last || !feed.open) break;
-        await feed.write(bytesOf(value));
+        await feed.write(value);
       }
-    } else if (input !== undefined) await feed.write(bytesOf(input));
+      if (source) {
+        source = null;
+        reader.releaseLock();
+      }
+    } else if (input !== undefined) await feed.write(input, true);
     feed.end();
   };
   send().catch(giveUp);

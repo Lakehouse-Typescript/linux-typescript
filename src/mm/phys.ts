@@ -90,7 +90,7 @@ export class PhysMem {
       this.payers[frame] = payer;
       this.onCharge!(payer, 1);
     }
-    if (zeroed) this.page(frame).fill(0);
+    if (zeroed) this.u8.fill(0, frame * PAGE_SIZE, (frame + 1) * PAGE_SIZE);
     return frame;
   }
 
