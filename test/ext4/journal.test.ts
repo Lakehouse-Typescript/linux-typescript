@@ -3,6 +3,7 @@ import { writeFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { EINVAL, EIO, EROFS, Errno } from '../../src/kernel/errno.ts';
 import { MemoryDisk } from '../../src/fs/block.ts';
+import { formatExt4 } from '../../src/fs/ext4/index.ts';
 import { MB, ROOT, check, contents, get, loadDisk, makeImage, messages, mount, noTools, pattern, read, recovered, run, saveDisk, tempFile, write } from './support.ts';
 
 /** Two blocks of data. The second starts with the magic number of the journal and has to be escaped there. */
@@ -134,6 +135,25 @@ function mountAndLink(disk: MemoryDisk, target: string): void {
   fs.root.symlink('link', target, ROOT);
   fs.commit();
 }
+
+test('recovery after journal writes grow and shrink again', () => {
+  const disk = new MemoryDisk('test', 16 * MB);
+  formatExt4(disk);
+  const fs = mount(disk);
+  const file = fs.root.create('file', 0o100644, ROOT, 0);
+  fs.commit();
+  for (let i = 0; i < 150; i++) fs.root.mkdir(`dir${i}`, 0o755, ROOT);
+  fs.commit();
+  file.setAttributes({ mode: 0o600 });
+  fs.commit();
+  // Take the image before shutdown writes the journaled blocks to their places.
+  const copy = new MemoryDisk('copy', disk.size, disk.toBytes());
+  fs.shutdown();
+  const again = mount(copy);
+  assert.equal(get(again, 'file').mode & 0o777, 0o600);
+  for (let i = 0; i < 150; i++) assert.ok(again.root.lookup(`dir${i}`));
+  again.shutdown();
+});
 
 test('the disk can be mounted after every commit', { skip: noTools }, () => {
   const disk = makeImage(4 * MB, ['-t', 'ext4', '-b', '1024', '-J', 'size=1']);

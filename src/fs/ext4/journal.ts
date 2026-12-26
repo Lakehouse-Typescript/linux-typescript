@@ -69,6 +69,7 @@ export class Journal {
   private sequence: number;
   private head: number;
   private used = 0;
+  private smallBuffer?: Uint8Array;
   private incompat: number;
   private seed: number;
 
@@ -355,7 +356,9 @@ export class Journal {
       this.log(`journal: a transaction of ${cost} blocks does not fit`);
       fail(EIO);
     }
-    const out = new RingWriter(this.disk, this.locate, this.head, this.first, this.end);
+    // Frequent small fsyncs can share a buffer. A large transaction should not keep its buffer for the life of the mount.
+    const buffer = cost <= 16 ? (this.smallBuffer ??= new Uint8Array(this.size * 16)) : new Uint8Array(this.size * 128);
+    const out = new RingWriter(this.disk, this.locate, this.head, this.first, this.end, buffer);
     const header = (type: number): DataView => {
       const v = out.take();
       v.setUint32(0, MAGIC);
@@ -443,13 +446,13 @@ class RingWriter {
   /** Position of the next block. */
   at: number;
 
-  constructor(disk: Disk, locate: Locate, at: number, first: number, end: number) {
+  constructor(disk: Disk, locate: Locate, at: number, first: number, end: number, buffer: Uint8Array) {
     this.disk = disk;
     this.locate = locate;
     this.at = this.from = at;
     this.first = first;
     this.end = end;
-    this.buffer = new Uint8Array(disk.blockSize * 128);
+    this.buffer = buffer;
   }
 
   /** The next block, zeroed. Valid until the next call. */
