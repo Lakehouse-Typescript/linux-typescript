@@ -33,11 +33,70 @@ const ENTRY_SIZE = 20;
 /** Above all positions that a directory can use up. */
 const NEWEST = 2 ** 48;
 
+interface MemEntry {
+  name: ByteString;
+  inode: Inode;
+  cookie: number;
+  slot: number;
+}
+
+class MemDirectory {
+  readonly names = new Map<ByteString, MemEntry>();
+  private lastCookie = 1;
+  // Only listed directories need an index. A deleted name leaves just its cookie for seeks.
+  private order: (MemEntry | number)[] | null = null;
+  private readers = 0;
+
+  put(name: ByteString, inode: Inode): void {
+    const entry = { name, inode, cookie: ++this.lastCookie, slot: this.order?.length ?? 0 };
+    this.names.set(name, entry);
+    this.order?.push(entry);
+  }
+
+  take(name: ByteString): boolean {
+    if (!this.order) return this.names.delete(name);
+    const entry = this.names.get(name);
+    if (!entry) return false;
+    this.names.delete(name);
+    // Leave a running callback its snapshot. Also rebuild once half the slots are empty.
+    if (this.readers || this.order.length >= 2 * this.names.size) this.order = null;
+    else this.order[entry.slot] = entry.cookie;
+    return true;
+  }
+
+  /** Newest first, so a program adding names as it reads still gets to the end. */
+  iterate(cookie: number, emit: DirEmit): void {
+    if (!this.order) {
+      const entries = [...this.names.values()];
+      for (let i = 0; i < entries.length; i++) entries[i]!.slot = i;
+      this.order = entries;
+    }
+    const order = this.order;
+    // Positions decrease in insertion order. Find the last one the reader has yet to see.
+    let lo = 0;
+    let hi = order.length;
+    while (lo < hi) {
+      const mid = Math.floor((lo + hi) / 2);
+      const e = order[mid]!;
+      if (NEWEST - (typeof e === 'number' ? e : e.cookie) >= cookie) lo = mid + 1;
+      else hi = mid;
+    }
+    this.readers++;
+    try {
+      for (let i = lo - 1; i >= 0; i--) {
+        const e = order[i]!;
+        if (typeof e === 'number') continue;
+        if (!emit(e.name, e.inode.ino, dirType(e.inode.mode), NEWEST - e.cookie + 1)) return;
+      }
+    } finally {
+      this.readers--;
+    }
+  }
+}
+
 export class MemInode extends Inode {
   declare readonly sb: MemFs;
-  /** Directory: names in the order they were made, each with a stable position. */
-  private names: Map<ByteString, { inode: Inode; cookie: number }> | null = null;
-  private lastCookie = 1;
+  private directory: MemDirectory | null = null;
   parentIno = 0;
   private target: ByteString = '';
   private xattrs: Map<ByteString, Uint8Array> | null = null;
@@ -59,7 +118,7 @@ export class MemInode extends Inode {
     this.generation = sb.kernel.random(4).reduce((n, b) => n * 256 + b, 0);
     sb.enlist(this);
     if (isDir(mode)) {
-      this.names = new Map();
+      this.directory = new MemDirectory();
       this.nlink = 2;
       this.size = 40;
     } else if (isReg(mode)) {
@@ -74,21 +133,21 @@ export class MemInode extends Inode {
 
   // ---- names
 
-  private dir(): Map<ByteString, { inode: Inode; cookie: number }> {
-    return this.names ?? fail(ENOTDIR);
+  private dir(): MemDirectory {
+    return this.directory ?? fail(ENOTDIR);
   }
   get entryCount(): number {
-    return this.names?.size ?? 0;
+    return this.directory?.names.size ?? 0;
   }
   override lookup(name: ByteString): Inode | null {
-    return this.dir().get(name)?.inode ?? null;
+    return this.dir().names.get(name)?.inode ?? null;
   }
   put(name: ByteString, inode: Inode): void {
-    this.dir().set(name, { inode, cookie: ++this.lastCookie });
+    this.dir().put(name, inode);
     this.size += ENTRY_SIZE;
   }
   take(name: ByteString): void {
-    if (this.dir().delete(name)) this.size -= ENTRY_SIZE;
+    if (this.dir().take(name)) this.size -= ENTRY_SIZE;
   }
   private add(name: ByteString, inode: MemInode): MemInode {
     this.put(name, inode);
@@ -167,16 +226,11 @@ export class MemInode extends Inode {
     f.nlink = 0;
     return f;
   }
-  /** The newest name comes first, so that a program which adds names while it reads them gets to an end. */
   override iterate(cookie: number, emit: DirEmit): void {
-    for (const [name, e] of [...this.dir()].reverse()) {
-      const at = NEWEST - e.cookie;
-      if (at < cookie) continue;
-      if (!emit(name, e.inode.ino, dirType(e.inode.mode), at + 1)) return;
-    }
+    this.dir().iterate(cookie, emit);
   }
   *entries(): Generator<[ByteString, Inode]> {
-    for (const [name, e] of this.dir()) yield [name, e.inode];
+    for (const [name, e] of this.dir().names) yield [name, e.inode];
   }
   override readlink(): ByteString {
     return isDir(this.mode) || isReg(this.mode) ? fail(EINVAL) : this.target;

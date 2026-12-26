@@ -31,6 +31,7 @@ This table names the document behind each part.
 | VLAN tags beside a frame, frames for foreign VLANs | IEEE 802.1Q, packet(7), nft(8), frames recorded on a real system |
 | Mount tree, mount calls | mount(2), umount(2), pivot_root(2), mount_setattr(2), mount_namespaces(7), the kernel document on shared subtrees |
 | tmpfs, page cache, regular files | tmpfs(5), read(2), write(2), fallocate(2), mmap(2), posix_fadvise(2) |
+| tmpfs directory positions | Designed here from the existing tmpfs and DirectoryFile code, measured with `tools/tmpfs-bench.ts` |
 | Page cache ranges for writeback, eviction and ext4 FIEMAP | Designed here from the existing page cache and measured with `tools/ext4-bench.ts` |
 | ext4, ext3, ext2: layout, journal, checksums | the kernel documents on the ext4 disk layout and on ext4 mount options, ext4(5), mke2fs(8), images made and checked with mke2fs, debugfs, dumpe2fs and e2fsck |
 | ext4: journal write buffer | Designed here from the existing journal, measured with `tools/ext4-bench.ts` and checked with e2fsck |
