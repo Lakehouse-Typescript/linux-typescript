@@ -16,6 +16,7 @@ import type { Cpu, CpuHost } from '../cpu/types.ts';
 import type { Devices } from '../fs/devices.ts';
 import type { FileOps } from '../fs/ops.ts';
 import type { FileSystems } from '../fs/registry.ts';
+import { Queue } from '../lib/queue.ts';
 import { getU64 } from '../lib/struct.ts';
 import { redirect } from './user-dispatch.ts';
 import { BUS_ADRERR, FAULT_LATER, FAULT_OOM, FAULT_WATCHED, SIGBUS as FAULT_BUS } from '../mm/address-space.ts';
@@ -97,32 +98,6 @@ const FUEL = 400_000;
 /** Below this distance (nanoseconds) a host timer would be too coarse. */
 const SPIN_NS = 1_500_000;
 
-/** Callbacks may queue more work. Consume from the front without moving the rest each time. */
-class WorkQueue {
-  private items: ((() => void) | undefined)[] = [];
-  private head = 0;
-
-  get length(): number {
-    return this.items.length - this.head;
-  }
-  push(fn: () => void): void {
-    this.items.push(fn);
-  }
-  shift(): () => void {
-    // Keep the backing array for work that keeps scheduling itself.
-    if (this.items.length === 1) return this.items.pop()!;
-    const fn = this.items[this.head]!;
-    this.items[this.head++] = undefined;
-    if (this.head === this.items.length) {
-      this.items.length = this.head = 0;
-    } else if (this.head >= 1024 && this.head * 2 >= this.items.length) {
-      this.items = this.items.slice(this.head);
-      this.head = 0;
-    }
-    return fn;
-  }
-}
-
 export class Kernel implements KernelServices, Machine, CpuHost {
   readonly host: Host;
   readonly phys: PhysMem;
@@ -165,8 +140,8 @@ export class Kernel implements KernelServices, Machine, CpuHost {
   readonly syscalls: (SyscallHandler<Task> | undefined)[] = [];
 
   private readonly cpuView: DataView;
-  private readonly posted = new WorkQueue();
-  private readonly deferred = new WorkQueue();
+  private readonly posted = new Queue<() => void>();
+  private readonly deferred = new Queue<() => void>();
   private turnPlanned = false;
   private cancelAlarm: (() => void) | null = null;
   private running = false;
@@ -351,13 +326,13 @@ export class Kernel implements KernelServices, Machine, CpuHost {
   };
 
   private housekeeping(): void {
-    while (this.posted.length > 0) this.posted.shift()();
+    while (this.posted.length > 0) this.posted.shift()!();
     if (this.clock.next <= this.now()) this.clock.fire();
     this.runDeferred();
   }
   private runDeferred(): void {
     // Work may add more work. A flood must not keep threads from running.
-    for (let i = 0; i < 1000 && this.deferred.length > 0; i++) this.deferred.shift()();
+    for (let i = 0; i < 1000 && this.deferred.length > 0; i++) this.deferred.shift()!();
   }
 
   private sleepUntilNext(): void {

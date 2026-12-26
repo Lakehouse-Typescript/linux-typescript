@@ -1,5 +1,6 @@
 /** An instance of io_uring(7): what is under way, in which order it goes, and what it has registered. */
 import type { OpenFile } from '../../fs/vfs.ts';
+import { Queue } from '../../lib/queue.ts';
 import type { AddressSpace } from '../../mm/address-space.ts';
 import type { Cred } from '../cred.ts';
 import {
@@ -87,7 +88,7 @@ export class Ring {
   /** Memory for the arguments of waiting, see IORING_REGISTER_MEM_REGION. */
   region: { memory: Shared; pages: KernelPages | null; forWaiting: boolean } | null = null;
   /** Results beyond the size of the ring. */
-  readonly overflow: Cqe[] = [];
+  readonly overflow = new Queue<Cqe>();
   /** Started and not finished, or next in a chain that is under way. In the order of submission. */
   readonly active = new Set<Request>();
   /** Wait until those before them are done, see IOSQE_IO_DRAIN. */
@@ -98,7 +99,7 @@ export class Ring {
   /** Results so far, for those. */
   results = 0;
   private skips = false;
-  private readonly todo: (() => void)[] = [];
+  private readonly todo = new Queue<() => void>();
   private readonly submitters = new Set<Task>();
   private busy = false;
   dead = false;
@@ -400,7 +401,7 @@ export class Ring {
   /** Move results that did not fit into the ring, as far as there is room now. */
   flush(): void {
     if (this.overflow.length === 0) return;
-    while (this.overflow.length > 0 && this.rings.put(this.overflow[0]!)) this.overflow.shift();
+    while (this.overflow.length > 0 && this.rings.put(this.overflow.first!)) this.overflow.shift();
     if (this.overflow.length === 0) this.rings.mark(SQ_CQ_OVERFLOW, false);
   }
 
