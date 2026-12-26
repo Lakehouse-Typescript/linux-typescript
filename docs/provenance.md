@@ -42,6 +42,7 @@ This table names the document behind each part.
 | Pipes, FIFOs, splice | pipe(7), fifo(7), splice(2), tee(2), vmsplice(2) |
 | File locks and leases | fcntl(2), flock(2) |
 | inotify, directory notices | inotify(7), fcntl(2) |
+| inotify queue, byte counts and record reuse | IoBuf copy rules in this project, FIONREAD and record padding checked on Linux |
 | fanotify | fanotify(7), fanotify_init(2), fanotify_mark(2) of man-pages 6.17, constants from sys/fanotify.h of musl, probe programs run on a real system |
 | Memory policies, which neighbouring maps become one | mbind(2), get_mempolicy(2), set_mempolicy(2), numa(7), the shapes of maps and the errors on a real 6.18 system |
 | Memory: address spaces, faults, mapping calls | mmap(2), mremap(2), mprotect(2), madvise(2), mlock(2), brk(2), proc(5) on overcommit |

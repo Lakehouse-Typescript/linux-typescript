@@ -262,6 +262,7 @@ const DN_EVENTS: [number, number][] = [
 const DN_MULTISHOT = 0x80000000;
 
 interface Event {
+  next: Event | null;
   wd: number;
   mask: number;
   cookie: number;
@@ -273,7 +274,12 @@ export class InotifyFile extends AnonFile {
   private readonly kernel: Kernel;
   private readonly watches = new Map<number, Watch>();
   private lastWd = 0;
-  private events: Event[] = [];
+  // Link the events so that reading one never moves the rest of a burst.
+  private first: Event | null = null;
+  private last: Event | null = null;
+  private queued = 0;
+  private queuedBytes = 0;
+  private record: StructWriter | null = null;
   private readonly waiting = new WaitQueue();
   private readonly user: { instances: number; watches: number };
 
@@ -321,13 +327,19 @@ export class InotifyFile extends AnonFile {
   }
 
   queue(wd: number, mask: number, cookie: number, name: ByteString): void {
-    const last = this.events[this.events.length - 1];
+    const last = this.last;
     // Equal events in a row are reported once.
     if (last && last.wd === wd && last.mask === mask && last.cookie === cookie && last.name === name && mask !== IN_IGNORED) return;
     const max = this.kernel.settings.maxQueuedEvents;
-    if (this.events.length > max) return;
-    if (this.events.length === max) this.events.push({ wd: -1, mask: IN_Q_OVERFLOW, cookie: 0, name: '' });
-    else this.events.push({ wd, mask, cookie, name });
+    if (this.queued > max) return;
+    const e: Event = this.queued === max
+      ? { wd: -1, mask: IN_Q_OVERFLOW, cookie: 0, name: '', next: null }
+      : { wd, mask, cookie, name, next: null };
+    if (last) last.next = e;
+    else this.first = e;
+    this.last = e;
+    this.queued++;
+    this.queuedBytes += InotifyFile.size(e);
     this.waiting.wakeAll(POLLIN | POLLRDNORM);
   }
 
@@ -336,32 +348,38 @@ export class InotifyFile extends AnonFile {
   }
 
   override read(task: TaskContext, buf: IoBuf, _at: number, nonBlocking: boolean): Maybe<number> {
-    if (this.events.length > 0) return this.give(buf);
+    if (this.first) return this.give(buf);
     if (nonBlocking || this.nonBlocking) return fail(EAGAIN);
     return this.waitAndGive(task, buf);
   }
   private *waitAndGive(task: TaskContext, buf: IoBuf): Blocking<number> {
-    while (this.events.length === 0) if ((yield* task.sleep(this.waiting)) === 'signal') return -RESTART_IF_ALLOWED;
+    while (!this.first) if ((yield* task.sleep(this.waiting)) === 'signal') return -RESTART_IF_ALLOWED;
     return this.give(buf);
   }
   private give(buf: IoBuf): number {
     let done = 0;
-    while (this.events.length > 0) {
-      const e = this.events[0]!;
+    while (this.first) {
+      const e = this.first;
       const size = InotifyFile.size(e);
       if (buf.left < size) {
         if (done === 0) fail(EINVAL);
         break;
       }
-      this.events.shift();
-      const w = new StructWriter(size).u32(e.wd).u32(e.mask).u32(e.cookie).u32(size - 16).str(e.name, size - 16);
-      if (buf.put(w.bytes) < size) return done > 0 ? done : fail(14);
+      this.first = e.next;
+      if (!this.first) this.last = null;
+      this.queued--;
+      this.queuedBytes -= size;
+      // IoBuf copies the bytes. Clear the padding left by a longer name before reuse.
+      if (!this.record || this.record.bytes.length < size) this.record = new StructWriter(size);
+      const w = this.record.at(0).u32(e.wd).u32(e.mask).u32(e.cookie).u32(size - 16).str(e.name, size - 16);
+      w.bytes.fill(0, 16 + e.name.length, size);
+      if (buf.put(w.bytes.length === size ? w.bytes : w.bytes.subarray(0, size)) < size) return done > 0 ? done : fail(14);
       done += size;
     }
     return done;
   }
   override poll(): number {
-    return this.events.length > 0 ? POLLIN | POLLRDNORM : 0;
+    return this.first ? POLLIN | POLLRDNORM : 0;
   }
   override announces(): boolean {
     return true;
@@ -371,7 +389,7 @@ export class InotifyFile extends AnonFile {
   }
   override ioctl(task: TaskContext, request: number, arg: number): number {
     if (request !== FIONREAD) return fail(ENOTTY);
-    task.mem.writeU32(arg, this.events.reduce((n, e) => n + InotifyFile.size(e), 0));
+    task.mem.writeU32(arg, this.queuedBytes);
     return 0;
   }
   override fdInfo(): string {
