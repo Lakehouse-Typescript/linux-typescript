@@ -1,8 +1,18 @@
 {
   "name": "linux-typescript",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Run unmodified RISC-V Linux programs from container images in Node.js and browsers with a TypeScript kernel.",
-  "keywords": ["linux", "riscv64", "wasm", "webassembly", "kernel", "emulator", "containers", "browser", "typescript"],
+  "keywords": [
+    "linux",
+    "riscv64",
+    "wasm",
+    "webassembly",
+    "kernel",
+    "emulator",
+    "containers",
+    "browser",
+    "typescript"
+  ],
   "license": "Apache-2.0",
   "homepage": "https://github.com/Lakehouse-Typescript/linux-typescript#readme",
   "repository": {
