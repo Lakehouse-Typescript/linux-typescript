@@ -53,6 +53,7 @@ This table names the document behind each part.
 | Futexes | futex(2), get_robust_list(2), Documentation/locking/pi-futex.rst. Who gets which priority when, and what the lock word holds, was measured on a real system |
 | Scheduling | sched(7), sched_setattr(2), setpriority(2), ioprio_set(2). The run queue is designed here: weighted fair shares in a heap. When in a period real-time programs make room was measured on a real system |
 | Clocks and timers | time(7), clock_getres(2), clock_nanosleep(2), timer_create(2), timerfd_create(2), adjtimex(2) |
+| Posted and deferred kernel work | Designed here from the existing kernel loop. Measured with `tools/work-bench.ts` |
 | Waiting for files | poll(2), select(2), epoll(7), eventfd(2) |
 | Sparse file descriptors and pselect6 | Designed here from the existing descriptor table. Checked FDSize and select after dup2, close and fork on Linux 6.18.64. Measured with `tools/files-bench.ts` |
 | epoll ready queue | Designed here from the existing wait queues. Event order, empty masks and failed copies checked on Linux 6.18.64. Measured with `tools/epoll-bench.ts` |
