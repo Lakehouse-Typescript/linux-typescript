@@ -177,10 +177,28 @@ export class Registry {
     const service = fields.get('service');
     if (service) url.searchParams.set('service', service);
     url.searchParams.set('scope', fields.get('scope') ?? `repository:${n.repository}:pull`);
-    const r = await this.platform.fetch(url.href, basic ? { headers: { authorization: basic } } : {});
-    if (!r.ok) refuse();
-    const answer = (await r.json()) as { token?: string; access_token?: string };
-    return `Bearer ${answer.token ?? answer.access_token ?? refuse()}`;
+    const serviceName = `token service for ${n.registry}`;
+    for (let attempt = 0; ; attempt++) {
+      if (attempt > 0) await pause(300 * 3 ** (attempt - 1));
+      let r: Response;
+      try {
+        r = await this.platform.fetch(url.href, basic ? { headers: { authorization: basic } } : {});
+      } catch (cause) {
+        if (attempt + 1 < ATTEMPTS) continue;
+        throw new LinuxError('NETWORK', `cannot reach the ${serviceName}`, cause);
+      }
+      if (!r.ok) {
+        await r.body?.cancel();
+        if ((r.status === 429 || r.status >= 500) && attempt + 1 < ATTEMPTS) continue;
+        const denied = r.status === 401 || r.status === 403;
+        throw new LinuxError(denied ? 'EACCES' : 'NETWORK',
+          `cannot fetch ${imageNameText(n)}: the ${serviceName} answered with ${r.status}${denied ? ' (access denied)' : ''}`);
+      }
+      const answer = await r.json().catch(() => null) as { token?: unknown; access_token?: unknown } | null;
+      const token = answer?.token ?? answer?.access_token;
+      if (typeof token !== 'string' || !token) throw new LinuxError('NETWORK', `invalid reply from the ${serviceName}`);
+      return `Bearer ${token}`;
+    }
   }
 
   private async document(n: ImageName, path: string, digest: string | null): Promise<{ bytes: Uint8Array; digest: string }> {

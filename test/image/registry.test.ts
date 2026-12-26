@@ -163,3 +163,21 @@ test('archives: a root filesystem, docker save, an OCI layout', async () => {
   assert.equal(imageSource('alpine').kind, 'name');
   assert.ok(readFileSync(join(dir, 'text')).length > 0);
 });
+
+test('token service retries transient errors and reports the failing status', async () => {
+  for (const status of [403, 429, 503]) {
+    let attempts = 0;
+    const registry = new Registry({ ...nodePlatform, fetch: async (url) => {
+      if (String(url).startsWith('https://example.org/token?')) {
+        attempts++;
+        return new Response(null, { status });
+      }
+      return new Response(null, { status: 401, headers: { 'www-authenticate': 'Bearer realm="https://example.org/token"' } });
+    } });
+    await assert.rejects(registry.find(parseImageName('x')), {
+      code: status === 403 ? 'EACCES' : 'NETWORK',
+      message: new RegExp(`token service.*${status}`),
+    });
+    assert.equal(attempts, status === 403 ? 1 : 4);
+  }
+});
