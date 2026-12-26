@@ -29,7 +29,6 @@ import { signalNumber } from './signals.ts';
 export interface Share {
   /** Directory in the machine where it appears. */
   guest: string;
-  readOnly: boolean;
   folder: HostFolder;
   /** Files of this user of the host belong to root. */
   owner: { uid: number; gid: number };
@@ -236,7 +235,8 @@ export class Machine implements Backend {
     this.gateway.configureGuest();
   }
   /** Show a directory or a file of the host. */
-  private *share(t: Task, { guest, readOnly, folder, owner }: Share): Blocking<void> {
+  private *share(t: Task, { guest, folder, owner }: Share): Blocking<void> {
+    const { readOnly } = folder;
     const { filesystems, files } = this.kernel;
     const path = encodeText(guest);
     const stat = folder.lstat([]);

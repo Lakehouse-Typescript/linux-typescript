@@ -4,6 +4,8 @@ import { appendFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rena
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, test } from 'node:test';
+import { NodeFolder } from '../../src/host/folder-node.ts';
+import { EROFS } from '../../src/kernel/errno.ts';
 import { boot } from '../../src/node.ts';
 import type { Linux } from '../../src/node.ts';
 import { online } from './support.ts';
@@ -100,4 +102,39 @@ test('rights, owners, times and strange names', options, async () => {
   assert.match(await sh('echo > "/data/ü x"; echo > "/data/$(printf "\\377bad")"'), /can't create/);
   assert.ok(readdirSync(dir).includes('ü x'));
   assert.equal(await sh('mkdir /data/many; for i in $(seq 1 300); do echo $i > /data/many/f$i; done; ls /data/many | wc -l; cat /data/many/* | wc -l; rm -r /data/many; ls -d /data/many 2>&1 | grep -c "No such"'), '300\n300\n1');
+});
+
+test('a guest cannot make a read-only share writable', options, async () => {
+  const result = await linux.exec(['mount', '-o', 'remount,rw', '/look']);
+  assert.notEqual(result.exitCode, 0);
+  assert.match(result.stderr, /Permission denied/);
+  assert.equal(await sh('cat /look/a'), text(join(dir, 'a')).trim());
+  await assert.rejects(linux.files.write('/look/new', 'x'), { code: 'EROFS' });
+  assert.equal((await linux.exec(['mount', '-o', 'remount,ro', '/data'])).exitCode, 0);
+  await assert.rejects(linux.files.write('/data/new', 'x'), { code: 'EROFS' });
+  assert.equal((await linux.exec(['mount', '-o', 'remount,rw', '/data'])).exitCode, 0);
+  await linux.files.write('/data/new', 'ok');
+  assert.equal(text(join(dir, 'new')), 'ok');
+});
+
+test('the host folder itself refuses mutations even without a guest', () => {
+  const path = mkdtempSync(join(top, 'readonly-'));
+  writeFileSync(join(path, 'file'), 'original');
+  const folder = new NodeFolder(path, true);
+  const file = ['file'];
+  const handle = folder.open(file, false);
+  try {
+    const mutations = [
+      () => folder.open(file, true), () => folder.create(['new'], 0o600), () => folder.mkdir(['dir'], 0o700),
+      () => folder.symlink(['sym'], 'file'), () => folder.link(file, ['link']), () => folder.rename(file, ['other']),
+      () => folder.unlink(file), () => folder.rmdir(['dir']), () => folder.chmod(file, 0o600),
+      () => folder.chown(file, 0, 0), () => folder.utimes(file, 0n, 0n),
+      () => handle.write(0, Uint8Array.of(1)), () => handle.resize(0),
+    ];
+    for (const mutate of mutations) assert.throws(mutate, { errno: EROFS });
+    assert.deepEqual(folder.list([]), ['file']);
+    assert.equal(text(join(path, 'file')), 'original');
+  } finally {
+    handle.close();
+  }
 });

@@ -5,7 +5,7 @@
  */
 import { PAGE_SIZE } from '../cpu/layout.ts';
 import type { TaskContext } from '../kernel/context.ts';
-import { EILSEQ, EINVAL, EIO, ENOENT, ENOTDIR, ENXIO, EPERM, Errno, ESTALE, fail } from '../kernel/errno.ts';
+import { EACCES, EILSEQ, EINVAL, EIO, ENOENT, ENOTDIR, ENXIO, EPERM, Errno, ESTALE, fail } from '../kernel/errno.ts';
 import type { IoBuf } from '../kernel/iobuf.ts';
 import type { Kernel } from '../kernel/kernel.ts';
 import type { Maybe } from '../kernel/wait.ts';
@@ -48,6 +48,8 @@ export interface HostHandle {
  * filesystem checks what leads there. Errors are those of the kernel.
  */
 export interface HostFolder {
+  /** The host's limit, independent of the current mount flags. */
+  readonly readOnly: boolean;
   /** Whether owners can be changed, because this runs with all rights. */
   readonly privileged: boolean;
   /** Null when there is nothing with this name. */
@@ -111,6 +113,11 @@ export class HostFs extends SuperBlock {
     const top = folder.lstat([]) ?? fail(ENOENT);
     this.root = this.inodeFor(null, '', top);
     this.root.pin();
+  }
+
+  override remount(readOnly: boolean, options: ByteString): void {
+    if (!readOnly && this.folder.readOnly) fail(EACCES);
+    super.remount(readOnly, options);
   }
 
   inodeFor(parent: HostInode | null, name: string, stat: HostStat): HostInode {
@@ -524,7 +531,7 @@ export function hostFsType(kernel: Kernel, folder: HostFolder, self: { uid: numb
     userMountable: false,
     mount: (request: MountRequest) => {
       const fs = new HostFs(type, kernel, folder, self);
-      fs.readOnly = request.readOnly;
+      fs.readOnly = folder.readOnly || request.readOnly;
       return fs;
     },
   };

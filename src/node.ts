@@ -83,7 +83,7 @@ export async function boot(options: NodeBootOptions = {}): Promise<Linux> {
     hostname,
     network: network === false ? null : new NodeNetwork(),
     loopback: typeof network === 'object' && network.loopback === true,
-    shares: (options.mounts ?? []).map((m) => ({ guest: m.guest, readOnly: m.readOnly ?? false, folder: new NodeFolder(m.host), owner: hostUser() })),
+    shares: (options.mounts ?? []).map((m) => ({ guest: m.guest, folder: new NodeFolder(m.host, m.readOnly ?? false), owner: hostUser() })),
     init: options.init ?? null,
     env: options.env ?? {},
     // Node goes on as long as there is a timer.

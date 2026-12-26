@@ -7,7 +7,7 @@ import type { BigIntStats } from 'node:fs';
 import { join, sep } from 'node:path';
 import { LinuxError } from '../error.ts';
 import type { HostFolder, HostHandle, HostStat } from '../fs/hostfs.ts';
-import { EINVAL, EIO, ENOENT, ENOTDIR, Errno, errnoNumber, fail } from '../kernel/errno.ts';
+import { EINVAL, EIO, ENOENT, ENOTDIR, EROFS, Errno, errnoNumber, fail } from '../kernel/errno.ts';
 
 const WINDOWS = process.platform === 'win32';
 /** Not everywhere, but where it exists it is a second lock on the door. */
@@ -53,10 +53,12 @@ class Handle implements HostHandle {
     }
   }
   write(at: number, src: Uint8Array): void {
+    if (!this.writable) fail(EROFS);
     let done = 0;
     while (done < src.length) done += attempt(() => writeSync(this.fd, src, done, src.length - done, at + done));
   }
   resize(size: number): void {
+    if (!this.writable) fail(EROFS);
     attempt(() => ftruncateSync(this.fd, size));
   }
   stat(): HostStat {
@@ -73,10 +75,12 @@ class Handle implements HostHandle {
 export const hostUser = (): { uid: number; gid: number } => ({ uid: process.getuid?.() ?? 0, gid: process.getgid?.() ?? 0 });
 
 export class NodeFolder implements HostFolder {
+  readonly readOnly: boolean;
   private readonly top: string;
   readonly privileged = !WINDOWS && process.getuid?.() === 0;
 
-  constructor(path: string) {
+  constructor(path: string, readOnly: boolean) {
+    this.readOnly = readOnly;
     try {
       this.top = realpathSync(path);
     } catch (e) {
@@ -89,6 +93,10 @@ export class NodeFolder implements HostFolder {
       if (WINDOWS && /[<>:"|?*\\]|[. ]$/.test(name)) fail(EINVAL);
     }
     return path.length === 0 ? this.top : join(this.top, ...path);
+  }
+
+  private checkWritable(): void {
+    if (this.readOnly) fail(EROFS);
   }
 
   lstat(path: string[]): HostStat | null {
@@ -108,9 +116,11 @@ export class NodeFolder implements HostFolder {
     return WINDOWS ? target.replaceAll('\\', '/') : target;
   }
   open(path: string[], writable: boolean): HostHandle {
+    if (writable) this.checkWritable();
     return new Handle(attempt(() => openSync(this.at(path), (writable ? constants.O_RDWR : constants.O_RDONLY) | NO_FOLLOW | NO_WAIT)), writable);
   }
   create(path: string[], mode: number): HostHandle {
+    this.checkWritable();
     const at = this.at(path);
     const fd = attempt(() => openSync(at, constants.O_RDWR | constants.O_CREAT | constants.O_EXCL | NO_FOLLOW, mode));
     // The umask of this process has nothing to do with it.
@@ -118,32 +128,41 @@ export class NodeFolder implements HostFolder {
     return new Handle(fd, true);
   }
   mkdir(path: string[], mode: number): void {
+    this.checkWritable();
     const at = this.at(path);
     attempt(() => mkdirSync(at, { mode }));
     if (!WINDOWS) attempt(() => chmodSync(at, mode));
   }
   symlink(path: string[], target: string): void {
+    this.checkWritable();
     attempt(() => symlinkSync(target, this.at(path)));
   }
   link(from: string[], to: string[]): void {
+    this.checkWritable();
     attempt(() => linkSync(this.at(from), this.at(to)));
   }
   unlink(path: string[]): void {
+    this.checkWritable();
     attempt(() => unlinkSync(this.at(path)));
   }
   rmdir(path: string[]): void {
+    this.checkWritable();
     attempt(() => rmdirSync(this.at(path)));
   }
   rename(from: string[], to: string[]): void {
+    this.checkWritable();
     attempt(() => renameSync(this.at(from), this.at(to)));
   }
   chmod(path: string[], mode: number): void {
+    this.checkWritable();
     if (!WINDOWS) attempt(() => chmodSync(this.at(path), mode));
   }
   chown(path: string[], uid: number, gid: number): void {
+    this.checkWritable();
     attempt(() => lchownSync(this.at(path), uid, gid));
   }
   utimes(path: string[], atime: bigint, mtime: bigint): void {
+    this.checkWritable();
     attempt(() => lutimesSync(this.at(path), Number(atime) / 1e9, Number(mtime) / 1e9));
   }
   statfs(): { blockSize: number; blocks: number; free: number; available: number; files: number; filesFree: number } {
