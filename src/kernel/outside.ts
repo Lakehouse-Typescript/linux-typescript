@@ -199,10 +199,16 @@ export class Outside {
     const { kernel } = this;
     const { host } = this;
     const space = hidden ? (this.space ??= new AddressSpace(kernel)).hold() : new AddressSpace(kernel);
+    let pid: Pid;
+    try {
+      pid = new Pid(hidden ? this.workers : host.process.pid.ns);
+    } catch (e) {
+      space.drop();
+      throw e;
+    }
     const ns: Namespaces = holdNamespaces({ ...host.ns });
     const fs: FsContext = host.fs.copy();
     fs.umask = 0o022;
-    const pid = new Pid(hidden ? this.workers : host.process.pid.ns);
     const parent = hidden || !this.quietInit ? null : host.process;
     return kernel.processes.begin({ pid, parent, hidden, group: hidden ? this.group : kernel.cgroups.root, space, fs, ns, cred: new Cred(kernel.initUserns), limits: defaultLimits(), comm });
   }
@@ -240,8 +246,16 @@ export class Outside {
   }
 
   /** Start a program. `window` is how much output may be on the way before `more` is called. */
-  start(spec: ProgramSpec, events: ProgramEvents, window: number): Program {
-    const t = this.begin(false, 'init');
+  start(spec: ProgramSpec, events: ProgramEvents, window: number): Program | null {
+    // The first page table or PID can fail before there is a task to run launch().
+    let t: Task;
+    try {
+      t = this.begin(false, 'init');
+    } catch (e) {
+      if (!(e instanceof Errno)) throw e;
+      events.started(0, e.errno, spec.argv[0] ?? '');
+      return null;
+    }
     const outlets = (spec.terminal ? [1 as const] : [1 as const, 2 as const]).map((n) => new Outlet(n, window));
     const program = new Program(this.kernel, t.process, events, outlets);
     t.routine = this.launch(t, spec, program);

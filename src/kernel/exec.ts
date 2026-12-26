@@ -8,11 +8,11 @@ import { isDir, isReg, O_CLOEXEC, S_ISGID, S_ISUID } from '../fs/vfs.ts';
 import type { Inode, OpenFile } from '../fs/vfs.ts';
 import { cString, fromBytes, toBytes } from '../lib/bytes.ts';
 import { StructReader, StructWriter } from '../lib/struct.ts';
-import { AddressSpace, pageDown, pageUp } from '../mm/address-space.ts';
+import { AddressSpace, FAULT_OOM, pageDown, pageUp } from '../mm/address-space.ts';
 import { PROT_EXEC, PROT_READ, PROT_WRITE } from '../mm/vma.ts';
 import { CAPS_ALL, CAPS_NONE } from './cred.ts';
 import type { CapSet, Cred } from './cred.ts';
-import { E2BIG, EACCES, ELIBBAD, ELOOP, ENOENT, ENOEXEC, ENOMEM, Errno, fail } from './errno.ts';
+import { E2BIG, EACCES, EFAULT, ELIBBAD, ELOOP, ENOENT, ENOEXEC, ENOMEM, Errno, fail } from './errno.ts';
 import { ET_DYN, ET_EXEC, parseElf, PF_R, PF_W, PF_X, PT_GNU_STACK, PT_INTERP, PT_LOAD, PT_PHDR } from './elf.ts';
 import type { ElfHeader } from './elf.ts';
 import { RLIMIT_NOFILE, RLIMIT_STACK } from './limits.ts';
@@ -215,6 +215,8 @@ export class Exec {
             return { space: made, start: this.load(t, made, program, elf, loader, loaderElf, argv, envp, execName, cred, personality) };
           } catch (e) {
             made.drop();
+            // Copying into the new image reports a short write as EFAULT.
+            if (e instanceof Errno && e.errno === EFAULT && made.faultSignal === FAULT_OOM) fail(ENOMEM);
             throw e;
           }
         });

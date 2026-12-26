@@ -121,3 +121,43 @@ describe('memory calls', { skip: !(await online()) && 'Docker Hub cannot be reac
     await puppet.call(CLOSE, [fd]);
   });
 });
+
+test('out of memory at process creation fails only the request', { skip: !(await online()) && 'Docker Hub cannot be reached' }, async () => {
+  const { machine, linux } = await inside();
+  const { phys } = machine.kernel;
+  const held: number[] = [];
+  const reclaim = phys.reclaim;
+  try {
+    phys.reclaim = null;
+    try {
+      assert.throws(() => {
+        for (;;) held.push(phys.alloc(false));
+      }, { errno: -ENOMEM });
+      await assert.rejects(linux.exec(['/bin/true']), { code: 'ENOMEM' });
+      const child = linux.spawn(['/bin/true']);
+      await assert.rejects(child.pid, { code: 'ENOMEM' });
+      await assert.rejects(child.done, { code: 'ENOMEM' });
+
+      // Return one frame per attempt until the program can start.
+      let started = false;
+      for (let i = 0; i < 64; i++) {
+        phys.put(held.pop()!);
+        try {
+          const result = await linux.exec(['/bin/true']);
+          assert.ok(result.exitCode === 0 || result.signal === 'SIGKILL');
+          started = true;
+          break;
+        } catch (e) {
+          assert.equal((e as { code: string }).code, 'ENOMEM');
+        }
+      }
+      assert.ok(started);
+    } finally {
+      for (const frame of held) phys.put(frame);
+      phys.reclaim = reclaim;
+    }
+    assert.equal((await linux.exec('echo alive')).stdout, 'alive\n');
+  } finally {
+    await linux.shutdown();
+  }
+});
