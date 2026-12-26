@@ -3,6 +3,11 @@ import type { PhysMem } from '../mm/phys.ts';
 import { areaOf } from '../mm/swap.ts';
 import type { Inode } from './vfs.ts';
 
+/** Can we visit fewer pages by counting through the range than by walking the cache? */
+function smallRange(from: number, to: number, count: number): boolean {
+  return to - from < count && Number.isSafeInteger(from) && Number.isSafeInteger(to);
+}
+
 /** Someone who mapped pages of a file into an address space and has to let go when the file shrinks. */
 export interface PageUser {
   /** Forget page `index` of the file, or only its write permission. */
@@ -155,11 +160,29 @@ export class PageCache {
     return this.dirtyPages.has(index);
   }
 
+  /** Dirty pages in file order. A snapshot, as writePage can dirty more pages. */
+  dirtyIn(from: number, to: number): number[] {
+    const list: number[] = [];
+    // A small sync should not visit the rest of a large file.
+    if (smallRange(from, to, this.dirtyPages.size)) {
+      for (let i = from; i < to; i++) if (this.dirtyPages.has(i)) list.push(i);
+    } else {
+      // Sequential writes are already in file order.
+      let ordered = true;
+      for (const i of this.dirtyPages) {
+        if (!(i >= from && i < to)) continue;
+        if (list.length && i < list[list.length - 1]!) ordered = false;
+        list.push(i);
+      }
+      if (!ordered) list.sort((a, b) => a - b);
+    }
+    return list;
+  }
+
   /** Hand dirty pages in [from, to) to the filesystem. */
   writeOut(from = 0, to = Infinity): void {
     if (this.dirtyPages.size === 0) return;
-    const list = [...this.dirtyPages].filter((i) => i >= from && i < to).sort((a, b) => a - b);
-    for (const index of list) {
+    for (const index of this.dirtyIn(from, to)) {
       this.dirtyPages.delete(index);
       // A later store through a mapping has to be noticed again.
       for (const u of this.users) u.unmapPage(index, true);
@@ -180,7 +203,7 @@ export class PageCache {
       if (this.dirtyPages.delete(index)) this.phys.onDirty?.(-1);
       this.phys.put(frame);
     };
-    if (to - from < this.frames.size) {
+    if (smallRange(from, to, this.frames.size)) {
       for (let i = from; i < to; i++) {
         const frame = this.frames.get(i);
         if (frame !== undefined) forget(i, frame);
@@ -205,7 +228,14 @@ export class PageCache {
 
   /** Give back clean pages in [from, to) that nobody maps. Returns how many frames were freed. */
   shrink(limit: number, from = 0, to = Infinity, only?: (frame: number) => boolean): number {
-    return this.permanent ? 0 : this.leave(limit, from, to, only);
+    if (this.permanent) return 0;
+    // DONTNEED names a range. Leave the cursor for memory pressure alone.
+    if (limit === Infinity && !only && smallRange(from, to, this.frames.size)) {
+      let freed = 0;
+      for (let i = from; i < to; i++) if (this.giveUp(i)) freed++;
+      return freed;
+    }
+    return this.leave(limit, from, to, only);
   }
   /** The same for files in memory: their pages go to swap. */
   swapOut(limit: number, only?: (frame: number) => boolean): number {

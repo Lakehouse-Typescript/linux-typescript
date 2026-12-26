@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { MemoryDisk } from '../../src/fs/block.ts';
+import { formatExt4 } from '../../src/fs/ext4/index.ts';
 import { EIO, fail } from '../../src/kernel/errno.ts';
 import type { Ext4Inode } from '../../src/fs/ext4/inode.ts';
 import type { Ext4Super } from '../../src/fs/ext4/filesystem.ts';
@@ -283,4 +284,25 @@ test('a page of which only the first part could be written', { skip: noTools }, 
   assert.deepEqual(read(again, 32 * 1024, 1024), pattern(4096, 1).slice(0, 1024));
   after.shutdown();
   check(after.device);
+});
+
+test('FIEMAP includes both partial pages of a short range without flushing them', () => {
+  const disk = new MemoryDisk('ranges', 16 * MB);
+  formatExt4(disk, { blockSize: 1024 });
+  const fs = mount(disk);
+  const file = open(fs);
+  write(file, 0, pattern(8 * 4096, 1));
+  const pages = file.pages!;
+  const start = 3 * 4096;
+  assert.deepEqual(file.extents(start - 1, start + 1), [
+    { logical: start - 1024, physical: 0, length: 2048, flags: 7 },
+  ]);
+  assert.equal(pages.dirtyCount, 8);
+  pages.writeOut(2, 3);
+  const found = file.extents(start - 1, start + 1);
+  assert.ok(found[0]!.physical > 0);
+  assert.deepEqual(found.map((e) => [e.logical, e.length, e.flags]), [[start - 1024, 1024, 0], [start, 1024, 7]]);
+  assert.equal(pages.dirtyCount, 7);
+  file.unpin();
+  fs.shutdown();
 });

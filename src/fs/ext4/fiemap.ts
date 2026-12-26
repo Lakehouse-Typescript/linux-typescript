@@ -16,13 +16,13 @@ const UNWRITTEN = 0x800;
 const MERGED = 0x1000;
 
 /** Blocks with content that is only in memory so far. */
-function waiting(inode: Ext4Inode): Ranges {
+function waiting(inode: Ext4Inode, from: number, to: number): Ranges {
   const out = new Ranges();
   const { pages } = inode;
   if (!pages || pages.dirtyCount === 0) return out;
   const size = inode.fs.geo.blockSize;
   const end = Math.ceil(inode.size / size);
-  const dirty = [...pages.indexes()].filter((i) => pages.isDirty(i)).sort((a, b) => a - b);
+  const dirty = pages.dirtyIn(Math.floor(from / PAGE), Math.ceil(to / PAGE));
   for (const i of dirty) out.add((i * PAGE) / size, Math.min(end, ((i + 1) * PAGE) / size));
   return out;
 }
@@ -53,7 +53,7 @@ export function extentsOf(inode: Ext4Inode, from: number, to: number, most: numb
 
   const size = fs.geo.blockSize;
   const end = Math.min(LOGICAL_LIMIT, Math.ceil(to / size));
-  const dirty = waiting(inode);
+  const dirty = waiting(inode, from, to);
   const found: StoredExtent[] = [];
   for (let pos = Math.floor(from / size); pos < end && found.length <= most; ) {
     const run = map.lookup(pos);

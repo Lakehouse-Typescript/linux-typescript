@@ -105,6 +105,34 @@ time('delete 1 GiB', 1024, 'MiB', () => {
   file.unpin();
   fs.sync();
 });
+// Sliding windows over one dirty file, as with sync_file_range and POSIX_FADV_DONTNEED.
+const windowFile = fs.root.create('windows', 0o100644, root, 0);
+windowFile.pin();
+const cache = windowFile.pages!;
+const count = (64 << 20) / PAGE;
+windowFile.prepareWrite(0, count * PAGE);
+windowFile.size = count * PAGE;
+for (let i = 0; i < count; i++) {
+  kernel.phys.page(cache.fresh(i)).set(data);
+  cache.markDirty(i);
+}
+time('map 64 MiB in 64 KiB ranges', count / 16, 'ranges', () => {
+  for (let i = 0; i < count; i += 16) {
+    const runs = windowFile.extents!(i * PAGE, (i + 16) * PAGE);
+    if (runs.reduce((n, run) => n + run.length, 0) !== 16 * PAGE) throw new Error('missing extent');
+  }
+});
+time('write back 64 MiB one page at a time', count, 'pages', () => {
+  for (let i = 0; i < count; i++) cache.writeOut(i, i + 1);
+  if (cache.dirtyCount !== 0) throw new Error('still dirty');
+});
+time('evict 64 MiB in 64 KiB ranges', count / 16, 'ranges', () => {
+  for (let i = 0; i < count; i += 16) cache.shrink(Infinity, i, i + 16);
+  if (cache.count !== 0) throw new Error('still cached');
+});
+windowFile.unpin();
+fs.sync();
+
 const small = 10_000;
 time('write and sync 1,000 small files', 1000, 'files', () => {
   for (let i = 0; i < 1000; i++) {
