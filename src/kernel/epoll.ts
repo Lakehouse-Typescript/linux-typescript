@@ -36,19 +36,21 @@ class Interest implements Waiter {
   data: bigint;
   /** Queues it waits on, so that it can leave them. */
   queues: readonly WaitQueue[] = [];
-  /** In the list of files to look at. */
-  listed = false;
+  /** Links in the ready queue, so closing a file need not search for it. */
+  previous: Interest | null = null;
+  next: Interest | null = null;
   constructor(owner: EpollFile, fd: number, file: OpenFile, events: number, data: bigint) {
     this.owner = owner;
     this.fd = fd;
     this.file = file;
-    this.events = events;
+    // A zero mask still reports errors and hangups. Only a fired one-shot has no events.
+    this.events = events | ALWAYS;
     this.data = data;
   }
   notify(events: number): boolean {
     // The mask may be 0 for "unknown". Anything else that is not asked for can be skipped.
     if ((this.events & EVENTS) === 0) return false;
-    if (events !== 0 && (events & (this.events | ALWAYS)) === 0) return false;
+    if (events !== 0 && (events & this.events) === 0) return false;
     // With EPOLLEXCLUSIVE the event is only used up when somebody hears about it.
     return this.owner.mark(this);
   }
@@ -61,7 +63,9 @@ type Watched = OpenFile & { [watchers]?: Set<Interest> };
 export class EpollFile extends AnonFile {
   private readonly kernel: Kernel;
   private readonly interests = new Map<number, Map<OpenFile, Interest>>();
-  private ready: Interest[] = [];
+  private first: Interest | null = null;
+  private last: Interest | null = null;
+  private readonly record = new StructWriter(EVENT_SIZE);
   private readonly queue = new WaitQueue();
   private closing = false;
   /** How to wait for the network actively. Kept for those who ask: here packets come by themselves. */
@@ -72,13 +76,29 @@ export class EpollFile extends AnonFile {
     this.kernel = kernel;
   }
 
+  private listed(i: Interest): boolean {
+    return i === this.first || i.previous !== null;
+  }
+  private append(i: Interest): void {
+    i.previous = this.last;
+    if (this.last) this.last.next = i;
+    else this.first = i;
+    this.last = i;
+  }
+  private unlink(i: Interest): void {
+    if (i.previous) i.previous.next = i.next;
+    else this.first = i.next;
+    if (i.next) i.next.previous = i.previous;
+    else this.last = i.previous;
+    i.previous = i.next = null;
+  }
+
   /** The file of an interest may have something to report. */
   mark(i: Interest): boolean {
     if (this.closing) return false;
     const heard = !this.queue.empty;
-    if (i.listed) return heard;
-    i.listed = true;
-    this.ready.push(i);
+    if (this.listed(i)) return heard;
+    this.append(i);
     this.queue.wake(POLLIN | POLLRDNORM, 1);
     return heard;
   }
@@ -127,7 +147,7 @@ export class EpollFile extends AnonFile {
         const i = have ?? fail(ENOENT);
         const { events, data } = event!;
         if (events & EPOLLEXCLUSIVE || i.events & EPOLLEXCLUSIVE) fail(EINVAL);
-        i.events = events;
+        i.events = events | ALWAYS;
         i.data = data;
         return this.check(t, i);
       }
@@ -140,7 +160,7 @@ export class EpollFile extends AnonFile {
   }
   private check(t: Task, i: Interest): Blocking<void> | null {
     const look = (): void => {
-      if (i.file.poll(t) & (i.events | ALWAYS) & EVENTS && (i.events & EVENTS) !== 0) this.mark(i);
+      if (i.events && (i.file.poll(t) & i.events & EVENTS)) this.mark(i);
     };
     const inquiry = this.inquiry(t, i);
     if (!inquiry) {
@@ -153,12 +173,17 @@ export class EpollFile extends AnonFile {
     })();
   }
   private inquiry(t: Task, i: Interest): Blocking<unknown> | null {
-    return i.file.askReady?.(t, (i.events | ALWAYS) & EVENTS, true) ?? null;
+    return i.file.askReady?.(t, i.events & EVENTS, true) ?? null;
   }
   /** Some files have to ask others before they know whether they are ready. */
   private *inquire(t: Task, most: number): Blocking<void> {
-    for (const i of this.ready.slice(0, most)) {
-      const inquiry = i.listed ? this.inquiry(t, i) : null;
+    // A reply can take long enough for other tasks to change the queue.
+    const pending: Interest[] = [];
+    for (let i = this.first; i && most > 0; i = i.next, most--) {
+      if (i.file.askReady) pending.push(i);
+    }
+    for (const i of pending) {
+      const inquiry = this.listed(i) ? this.inquiry(t, i) : null;
       if (!inquiry) continue;
       i.file.hold();
       try {
@@ -169,7 +194,7 @@ export class EpollFile extends AnonFile {
     }
   }
   override askReady(task: TaskContext): Blocking<void> | null {
-    return this.kernel.servedByPrograms > 0 && this.ready.length > 0 ? this.inquire(task as Task, this.ready.length) : null;
+    return this.kernel.servedByPrograms > 0 && this.first ? this.inquire(task as Task, Infinity) : null;
   }
   forget(i: Interest): void {
     for (const q of i.queues) q.remove(i);
@@ -177,10 +202,9 @@ export class EpollFile extends AnonFile {
     files?.delete(i.file);
     if (files?.size === 0) this.interests.delete(i.fd);
     (i.file as Watched)[watchers]?.delete(i);
-    if (i.listed) {
-      i.listed = false;
-      this.ready = this.ready.filter((r) => r !== i);
-    }
+    // An outstanding readiness check may still return after removal.
+    i.events = 0;
+    if (this.listed(i)) this.unlink(i);
   }
   /** A file is closed for good: it leaves all interest lists. */
   static fileClosed(file: OpenFile): void {
@@ -188,39 +212,30 @@ export class EpollFile extends AnonFile {
     if (set) for (const i of [...set]) i.owner.forget(i);
   }
 
-  /** Look at the listed files and report up to `max` events. */
-  private collect(t: Task, addr: number, max: number): number {
-    if (this.ready.length === 0) return 0;
-    const list = this.ready;
-    this.ready = [];
-    const again: Interest[] = [];
+  /** A null address means poll the epoll file. Address zero is a user pointer. */
+  private collect(t: Task, addr: number | null, max: number): number {
+    // Stop at the original tail. A level-triggered file can only appear once per wait.
+    const last = this.last;
     let n = 0;
-    let index = 0;
-    try {
-      for (; index < list.length && n < max; index++) {
-        const i = list[index]!;
-        i.listed = false;
-        const events = i.file.poll(t) & (i.events | ALWAYS) & EVENTS;
-        if (events === 0 || (i.events & EVENTS) === 0) continue;
-        if (addr !== 0) {
-          const bytes = new StructWriter(EVENT_SIZE).u32(events).u32(0).u64(i.data).bytes;
-          if (t.mem.writeSome(addr + n * EVENT_SIZE, bytes) !== EVENT_SIZE) {
-            again.push(i);
-            if (n === 0) fail(EFAULT);
-            break;
-          }
+    while (this.first && n < max) {
+      const i = this.first;
+      const events = i.file.poll(t) & i.events & EVENTS;
+      if (!events) {
+        this.unlink(i);
+      } else {
+        if (addr === null) return 1;
+        const bytes = this.record.at(0).u32(events).u32(0).u64(i.data).bytes;
+        // Leave the first unsent event at the head for the next wait.
+        if (t.mem.writeSome(addr + n * EVENT_SIZE, bytes) !== EVENT_SIZE) {
+          if (n === 0) fail(EFAULT);
+          break;
         }
         n++;
-        if (addr === 0) again.push(i);
-        else if (i.events & EPOLLONESHOT) i.events &= ~EVENTS;
-        else if (!(i.events & EPOLLET)) again.push(i);
+        this.unlink(i);
+        if (i.events & EPOLLONESHOT) i.events &= ~EVENTS;
+        else if (!(i.events & EPOLLET)) this.append(i);
       }
-    } finally {
-      // Files not looked at stay in front, level triggered ones go to the end.
-      const rest = [...list.slice(index).filter((i) => i.listed), ...again];
-      for (const i of rest) i.listed = true;
-      const added = this.ready;
-      this.ready = [...rest, ...added.filter((i) => !rest.includes(i))];
+      if (i === last) break;
     }
     return n;
   }
@@ -234,7 +249,7 @@ export class EpollFile extends AnonFile {
       const why = yield* t.sleep(this.queue, { deadline, exclusive: true });
       if (why === 'signal') {
         // Pass a wake-up on that this thread will not use.
-        if (this.ready.length > 0) this.queue.wake(POLLIN | POLLRDNORM, 1);
+        if (this.first) this.queue.wake(POLLIN | POLLRDNORM, 1);
         return -EINTR;
       }
     }
@@ -255,7 +270,7 @@ export class EpollFile extends AnonFile {
     return 0;
   }
   override poll(task: TaskContext): number {
-    return this.collect(task as Task, 0, 1) > 0 ? POLLIN | POLLRDNORM : 0;
+    return this.collect(task as Task, null, 1) > 0 ? POLLIN | POLLRDNORM : 0;
   }
   override pollQueues(): readonly WaitQueue[] {
     return [this.queue];
