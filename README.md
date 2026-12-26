@@ -1,6 +1,8 @@
-# linux-typescript
+# Linux TypeScript — Run RISC-V Linux in Node.js and browsers
 
-A Linux-compatible kernel written in TypeScript. It runs unmodified Linux programs, straight from container images, in Node and in the browser.
+Run unmodified RISC-V Linux programs from container images in Node.js and browsers with a TypeScript kernel. Start an Alpine shell or boot a full system. The runtime compiles RISC-V instructions to WebAssembly as programs run.
+
+[Quick start](#install) · [Features](https://github.com/Lakehouse-Typescript/linux-typescript/blob/main/FEATURES.md) · [Command line](#command-line) · [Library](#library) · [Browser](#browser)
 
 ```
 $ linux run alpine
@@ -13,8 +15,6 @@ Linux riscv64
 * **A real kernel.** Processes, signals, virtual memory, ext4 with a journal, TCP/IP, terminals, namespaces, control groups. 99.7% of the system call tests of the Linux Test Project that pass on Linux 6.18 also pass here. [Compared with Linux](docs/development.md#compared-with-linux)
 * **Fast.** Programs are compiled to WebAssembly while they run. A shell in Alpine is up in half a second, in Node and on a web page.
 * **Self-contained.** No native code, no root rights, no runtime dependencies.
-
-[Install](#install) · [Command line](#command-line) · [Library](#library) · [Browser](#browser) · [Features](FEATURES.md)
 
 ## Install
 

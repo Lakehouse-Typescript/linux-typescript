@@ -1,7 +1,7 @@
 {
   "name": "linux-typescript",
   "version": "0.1.0",
-  "description": "A Linux-compatible kernel written in TypeScript. Runs unmodified riscv64 Linux programs in Node and the browser.",
+  "description": "Run unmodified RISC-V Linux programs from container images in Node.js and browsers with a TypeScript kernel.",
   "keywords": ["linux", "riscv64", "wasm", "webassembly", "kernel", "emulator", "containers", "browser", "typescript"],
   "license": "Apache-2.0",
   "homepage": "https://github.com/Lakehouse-Typescript/linux-typescript#readme",

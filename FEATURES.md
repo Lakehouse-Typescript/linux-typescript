@@ -1,4 +1,6 @@
-# Linux features
+# Linux TypeScript features
+
+[Quick start](README.md#install) · [linux-typescript](README.md)
 
 Run riscv64 Linux programs in Node.js or a browser. The same TypeScript kernel powers the library, the command line and the browser worker.
 
