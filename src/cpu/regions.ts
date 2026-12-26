@@ -40,6 +40,7 @@ interface Compiled {
   readonly index: number;
   readonly pages: { delta: number; frame: number }[];
   readonly descriptor: number;
+  readonly hasTable: boolean;
   readonly bytes: number;
   /** Rows of the entry map that belong to this region. */
   readonly keys: Set<number>;
@@ -73,7 +74,6 @@ export class Regions {
   private readonly compiled = new Set<Compiled>();
   private readonly byFrame = new Map<number, Set<Compiled>>();
   private readonly freeIndexes: number[] = [];
-  private readonly freeDescriptors: number[] = [];
   private nextIndex = 1;
   private liveBytes = 0;
   private removedRows = 0;
@@ -94,7 +94,6 @@ export class Regions {
     this.finder = new RegionFinder(mem, pages, this.walk, !!options.compileEagerly);
     this.hotLimit = options.compileEagerly ? 0 : HOT;
     mem.i32[HOT_LIMIT >> 2] = options.interpretOnly ? NEVER : this.hotLimit;
-    for (let i = MAX_REGIONS - 1; i >= 0; i--) this.freeDescriptors.push(REGION_PAGES + i * REGION_PAGES_BYTES);
   }
 
   /** The dispatcher found that `pc` runs often. Afterwards it is either compiled or counts anew. */
@@ -173,7 +172,11 @@ export class Regions {
     const wanted = new Set(batch.map((pc) => this.keyOf(pc, mode)));
     const done = new Set<number>();
     // The rest of the batch does not count: what one region covers needs no region of its own.
-    const isEntry = (phys: number): boolean => this.entries.has(phys + mode) || done.has(phys + mode);
+    const stopsAt = (phys: number, followTables = false): boolean => {
+      if (done.has(phys + mode)) return true;
+      const region = this.entries.get(phys + mode)?.region;
+      return !!region && !(followTables && region.hasTable && region.growth < MAX_GROWTH);
+    };
     const made: { region: Region; index: number; growth: number }[] = [];
     const funcs = [];
     // Grows while it is walked.
@@ -194,17 +197,17 @@ export class Regions {
         return region.offsets.map((offset) => base + offset);
       };
       const others = batch.filter((other) => other !== pc && !done.has(this.keyOf(other, mode)));
-      const region = this.finder.find(pc, others, known, isEntry, precise);
+      const region = this.finder.find(pc, others, known, stopsAt, precise);
       if (!region) continue;
       // Long code gets hot as a whole. Its other parts would only find out one after the other.
       for (const cut of region.cuts) {
         const at = this.keyOf(cut, mode);
         if (list.length >= batch.length + MAX_MORE) break;
-        if (at < 0 || wanted.has(at) || isEntry(at - mode) || !this.finder.wasReached(cut)) continue;
+        if (at < 0 || wanted.has(at) || stopsAt(at - mode) || !this.finder.wasReached(cut)) continue;
         wanted.add(at);
         list.push(cut);
       }
-      if (this.freeDescriptors.length <= made.length) this.evict(MAX_REGIONS >> 3);
+      if (this.compiled.size + made.length >= MAX_REGIONS) this.evict(MAX_REGIONS >> 3);
       const func = compileRegion(m, lib, region, { precise, fusedMadd: this.fusedMadd });
       made.push({ region, index: this.takeIndex(), growth });
       funcs.push(func);
@@ -235,14 +238,15 @@ export class Regions {
 
   private add(region: Region, index: number, bytes: number, mode: number, growth: number): void {
     const { i32 } = this.mem;
-    const descriptor = this.freeDescriptors.pop()!;
+    // Function indexes start at one. Their descriptors live and die with them.
+    const descriptor = REGION_PAGES + (index - 1) * REGION_PAGES_BYTES;
     const pages = region.pages.map(({ delta, code }) => ({ delta, frame: code.frame }));
     i32[descriptor >> 2] = pages.length;
     pages.forEach(({ delta, frame }, i) => {
       i32[(descriptor >> 2) + 1 + i * 2] = delta;
       i32[(descriptor >> 2) + 2 + i * 2] = frame * PAGE_SIZE;
     });
-    const compiled: Compiled = { index, pages, descriptor, bytes, keys: new Set(), offsets: region.entries.map((block) => region.blocks[block]!.start), growth };
+    const compiled: Compiled = { index, pages, descriptor, hasTable: region.table !== undefined, bytes, keys: new Set(), offsets: region.entries.map((block) => region.blocks[block]!.start), growth };
     this.compiled.add(compiled);
     this.liveBytes += bytes;
     for (const { frame } of pages) {
@@ -331,7 +335,6 @@ export class Regions {
     // The function may still be running. It stays alive until it returns.
     this.table.set(region.index, null);
     this.freeIndexes.push(region.index);
-    this.freeDescriptors.push(region.descriptor);
     this.onRemove();
   }
 

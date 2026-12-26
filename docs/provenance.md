@@ -8,6 +8,7 @@ This table names the document behind each part.
 | --- | --- |
 | System call numbers and structure layouts for riscv64 | musl libc headers (MIT), man-pages section 2 |
 | Processor | RISC-V Unprivileged ISA specification, WebAssembly core specification, IEEE 754 |
+| Processor setup and switch loops | Designed here from the existing processor, traces of the programs in `tools/cpu-bench.ts` and comparisons with the interpreter |
 | Common file layer, credentials | man-pages: open(2), path_resolution(7), inode(7), xattr(7), credentials(7), capabilities(7), user_namespaces(7) |
 | Sockets, addresses, socket options | man-pages: socket(2), socket(7), ip(7), ipv6(7), send(2), recv(2), cmsg(3), numbers from musl headers, edge cases from programs run on a real system |
 | IPv4, ARP, ICMP, IGMP, fragments | RFC 791, 792, 815, 826, 1122, 1191, 1812, 2113, 2236, 3168, 3376, 3678, 5227, 6864, icmp(7), arp(7), answers and counters of a real system for about 300 packets, among them bad ones and all IP options |

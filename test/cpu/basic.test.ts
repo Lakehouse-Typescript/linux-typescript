@@ -327,6 +327,23 @@ both('the same frame at two addresses, and two address spaces', (options) => {
   }
 });
 
+both('machines keep their own host and code at the same address', (options) => {
+  const machine = (by: number): Machine => start(options, [asm.csrrs(A0, 0, 0xc01), asm.addi(A1, A1, by), asm.ecall()]);
+  const a = machine(1);
+  const b = machine(3);
+  for (let i = 1; i <= 3; i++) {
+    a.time = BigInt(i);
+    b.time = BigInt(10 * i);
+    for (const m of [a, b]) {
+      m.pc = CODE;
+      assert.equal(m.cpu.run(100), EXIT_ECALL);
+      assert.equal(m.x(A0), m.time);
+    }
+    assert.equal(a.x(A1), BigInt(i));
+    assert.equal(b.x(A1), BigInt(3 * i));
+  }
+});
+
 both('counters', (options) => {
   const m = start(options, [asm.csrrs(A0, 0, 0xc01), asm.csrrs(A1, 0, 0xc02), asm.addi(0, 0, 0), asm.csrrs(A2, 0, 0xc02), asm.ecall()]);
   m.time = 123456789n;
@@ -458,6 +475,19 @@ both('code that is unmapped or replaced does not run any more', (options) => {
   m.unmap(other);
   assert.equal(run(), EXIT_FAULT);
   assert.equal(m.pc, other);
+});
+
+test('switch cases that get hot later join the compiled loop', () => {
+  // The head runs twice as often as either case. Each case jumps directly back to it.
+  const m = start({}, [asm.addi(A0, A0, -1), asm.beq(A0, 0, 12), asm.xori(A1, A1, 16), asm.jalr(0, A1, 0), asm.ecall()]);
+  for (const [at, by] of [[64, 1], [80, 3]] as const) m.code(CODE + at, [asm.addi(A2, A2, by), asm.jal(0, -at - 4)]);
+  m.setX(A0, 100_001);
+  m.setX(A1, CODE + 64);
+  assert.equal(m.cpu.run(1_000_000), EXIT_ECALL);
+  assert.equal(m.x(A2), 200_000n);
+  assert.equal(m.view.getFloat64(STATE_INSTRET, true), 600_003);
+  // One compilation for the head, then one for both cases together.
+  assert.equal(m.cpu.stats.compiledRegions, 2);
 });
 
 both('a loop that only consists of jumps through a register', (options) => {

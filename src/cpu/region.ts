@@ -118,9 +118,9 @@ export class RegionFinder {
    * back into the same code belong to it, like the cases of a switch
    * statement. `known` says which addresses are entries of compiled code, and
    * names the other entries of that code, which become part of this region.
-   * `isEntry` says the same without any consequences.
+   * `stopsAt` tells whether to stop at an existing entry or follow it into a switch.
    */
-  find(pc: number, others: readonly number[], known: (phys: number, va: number) => readonly number[] | undefined, isEntry: (phys: number) => boolean, precise: boolean): Region | undefined {
+  find(pc: number, others: readonly number[], known: (phys: number, va: number) => readonly number[] | undefined, stopsAt: (phys: number, followTables: boolean) => boolean, precise: boolean): Region | undefined {
     const { u16 } = this.mem;
     const pages = new Map<number, CodeFrame | null>();
     const pageOf = (va: number): CodeFrame | undefined => {
@@ -160,7 +160,8 @@ export class RegionFinder {
       if (insns.size >= MAX_INSNS) return true;
       // Always so in the second half, so that long code falls into the same pieces from wherever it is entered.
       const code = (stops ? at !== pc : insns.size > MAX_INSNS / 2) && pageOf(at);
-      return !!code && isEntry(code.frame * PAGE_SIZE + (at % PAGE_SIZE));
+      // A late switch case may lead back to an already compiled indirect jump.
+      return !!code && stopsAt(code.frame * PAGE_SIZE + (at % PAGE_SIZE), insns.size < MAX_INSNS / 2);
     };
     /** Follows the code from an address. Tells whether it met any of `old`. */
     const explore = (root: number, old?: ReadonlyMap<number, Insn>): boolean => {
@@ -168,6 +169,8 @@ export class RegionFinder {
       const queue = [root];
       landings.add(root);
       const lead = (at: number): void => {
+        // An explicit jump to an old leader joins the region just like falling through to it.
+        met ||= !!old?.has(at);
         if (leaders.has(at)) return;
         leaders.add(at);
         queue.push(at);

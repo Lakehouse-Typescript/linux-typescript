@@ -33,6 +33,10 @@ function hasFusedMadd(): boolean {
   return d!(x, x, -1 - 2 ** -29) === 2 ** -60 && s!(y, y, -1 - 2 ** -12) === 2 ** -26;
 }
 
+// Only the generated code is shared. Each machine binds its own memory, table and host.
+let hostFused: boolean | undefined;
+const cores = new Map<boolean, WebAssembly.Module>();
+
 class Processor implements Cpu {
   readonly codeFrames: Uint8Array;
   readonly stats: CpuStats = { compiledRegions: 0, compiledBytes: 0, compileMs: 0, decodedPages: 0 };
@@ -56,8 +60,12 @@ class Processor implements Cpu {
       straddle: (pc: bigint) => this.straddle(pc),
       time: () => host.readTime(),
     };
-    const fused = !options.softwareFma && hasFusedMadd();
-    const module = new WebAssembly.Module(buildCore(fused));
+    const fused = !options.softwareFma && (hostFused ??= hasFusedMadd());
+    let module = cores.get(fused);
+    if (!module) {
+      module = new WebAssembly.Module(buildCore(fused));
+      cores.set(fused, module);
+    }
     const env = { memory, table };
     this.core = new WebAssembly.Instance(module, { env, host: imports as WebAssembly.ModuleImports }).exports as CoreExports;
     this.spaces = new Spaces(this.mem, this.core.unchanged);
