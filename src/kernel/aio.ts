@@ -1,18 +1,18 @@
 /**
  * Asynchronous I/O contexts, see io_submit(2).
  *
- * Storage answers at once here, so reads and writes are done when they are
- * submitted. Only the poll request stays open until something happens.
+ * Reads and writes run during submission and may sleep. A poll request
+ * can stay open after submission until something happens.
  */
 import { PAGE_SIZE } from '../cpu/layout.ts';
 import type { OpenFile } from '../fs/vfs.ts';
 import { StructReader, StructWriter } from '../lib/struct.ts';
 import type { AddressSpace } from '../mm/address-space.ts';
 import { PROT_READ, PROT_WRITE } from '../mm/vma.ts';
-import { EAGAIN, EBADF, EINTR, EINPROGRESS, EINVAL, EPERM, Errno, fail } from './errno.ts';
+import { EAGAIN, EBADF, EFAULT, EINTR, EINPROGRESS, EINVAL, EPERM, Errno, fail } from './errno.ts';
 import { CAP_SYS_ADMIN, CAP_SYS_NICE } from './cred.ts';
 import { EventFile } from './eventfd.ts';
-import { UserBuf } from './iobuf.ts';
+import { UserBuf, type UserMemory } from './iobuf.ts';
 import type { Kernel } from './kernel.ts';
 import { optionalDeadline, readMask, readVecs, useMask } from './sys/common.ts';
 import type { Table } from './sys/common.ts';
@@ -25,6 +25,7 @@ const [PREAD, PWRITE, FSYNC, FDSYNC, POLL, NOOP, PREADV, PWRITEV] = [0, 1, 2, 3,
 const FLAG_RESFD = 1;
 const FLAG_IOPRIO = 2;
 const EVENT_SIZE = 32;
+const PER_PAGE = PAGE_SIZE / EVENT_SIZE;
 const CONTROL_SIZE = 64;
 
 interface Request {
@@ -86,7 +87,11 @@ export class AioContext {
   readonly kernel: Kernel;
   readonly id: number;
   readonly size: number;
-  readonly events: Uint8Array[] = [];
+  // Allocate the ring one page at a time. The requested size can be very large.
+  private readonly pages: StructWriter[] = [];
+  private head = 0;
+  private count = 0;
+  inFlight = 0;
   readonly polls = new Set<PollRequest>();
   readonly arrived = new WaitQueue();
   gone = false;
@@ -98,13 +103,34 @@ export class AioContext {
     kernel.filesystems.aioCount += size;
   }
   get room(): number {
-    return this.size - this.events.length - this.polls.size;
+    return this.size - this.count - this.polls.size - this.inFlight;
   }
-  static event(r: Request, result: number): Uint8Array {
-    return new StructWriter(EVENT_SIZE).u64(r.data).u64(r.at).u64(BigInt.asUintN(64, BigInt(result))).bytes;
+  /** Only consume a batch after every part of it reached user memory. */
+  collect(mem: UserMemory, out: number, most: number): number {
+    const n = Math.min(most, this.count);
+    let slot = this.head;
+    for (let copied = 0; copied < n; ) {
+      const page = this.pages[Math.floor(slot / PER_PAGE)]!.bytes;
+      const offset = slot % PER_PAGE;
+      const take = Math.min(n - copied, PER_PAGE - offset, this.size - slot);
+      const bytes = take * EVENT_SIZE === page.length ? page : page.subarray(offset * EVENT_SIZE, (offset + take) * EVENT_SIZE);
+      mem.write(out + copied * EVENT_SIZE, bytes);
+      copied += take;
+      slot += take;
+      if (slot === this.size) slot = 0;
+    }
+    this.count -= n;
+    this.head = this.count === 0 ? 0 : slot;
+    return n;
   }
   complete(r: Request, result: number): void {
-    if (!this.gone) this.events.push(AioContext.event(r, result));
+    if (!this.gone) {
+      const slot = (this.head + this.count) % this.size;
+      const index = Math.floor(slot / PER_PAGE);
+      const page = this.pages[index] ??= new StructWriter(Math.min(PER_PAGE, this.size - index * PER_PAGE) * EVENT_SIZE);
+      page.at((slot % PER_PAGE) * EVENT_SIZE).u64(r.data).u64(r.at).u64(result).u64(0);
+      this.count++;
+    }
     r.resultFile?.signal();
     r.resultFile?.drop();
     this.arrived.wakeAll();
@@ -201,13 +227,13 @@ function* submitOne(t: Task, c: AioContext, at: number): Blocking<void> {
         if (write ? !file.writable : !file.readable) fail(EBADF);
         if (offset < 0) fail(EINVAL);
         const user = op === PREADV || op === PWRITEV ? new UserBuf(t.mem, readVecs(t.mem, buf, length)) : UserBuf.of(t.mem, buf, length);
-        result = yield* outcome(t, () => transfer(t, file, user, file.seekable ? offset : null, rwFlags, write));
+        result = yield* outcome(t, c, () => transfer(t, file, user, file.seekable ? offset : null, rwFlags, write));
         break;
       }
       case FSYNC:
       case FDSYNC:
         if (buf !== 0 || length !== 0 || offset !== 0 || rwFlags !== 0) fail(EINVAL);
-        result = yield* outcome(t, () => {
+        result = yield* outcome(t, c, () => {
           file.sync(op === FDSYNC);
           return 0;
         });
@@ -233,13 +259,17 @@ function* submitOne(t: Task, c: AioContext, at: number): Blocking<void> {
 }
 
 /** What a read or write came to, errors included. */
-function* outcome(t: Task, fn: () => Maybe<number>): Blocking<number> {
+function* outcome(t: Task, c: AioContext, fn: () => Maybe<number>): Blocking<number> {
+  // A transfer can sleep while another thread submits to the same context.
+  c.inFlight++;
   try {
     const n = yield* settle(t.kernel.servedByPrograms > 0 ? t.kernel.patiently(t, fn) : fn());
     return n <= -512 ? -EINTR : n;
   } catch (e) {
     if (e instanceof Errno) return -e.errno;
     throw e;
+  } finally {
+    c.inFlight--;
   }
 }
 
@@ -248,7 +278,7 @@ function* submit(t: Task, id: number, count: number, list: number): Blocking<num
   if (count < 0) fail(EINVAL);
   for (let i = 0; i < count; i++) {
     try {
-      yield* submitOne(t, c, new StructReader(t.mem.read(list + i * 8, 8)).u64());
+      yield* submitOne(t, c, t.mem.readU64(list + i * 8));
     } catch (e) {
       if (i > 0 && e instanceof Errno) return i;
       throw e;
@@ -263,10 +293,11 @@ function* getEvents(t: Task, id: number, least: number, most: number, out: numbe
   if (least < 0 || most < 0 || least > most) fail(EINVAL);
   let done = 0;
   for (;;) {
-    while (done < most && c.events.length > 0) {
-      t.mem.write(out + done * EVENT_SIZE, c.events[0]!);
-      c.events.shift();
-      done++;
+    try {
+      done += c.collect(t.mem, out + done * EVENT_SIZE, most - done);
+    } catch (e) {
+      if (done > 0 && e instanceof Errno && e.errno === EFAULT) return done;
+      throw e;
     }
     if (done >= least || deadline <= t.kernel.now()) return done;
     if (c.gone) return done > 0 ? done : -EINVAL;
