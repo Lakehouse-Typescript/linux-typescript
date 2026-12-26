@@ -129,14 +129,12 @@ test('the page of linux-ts web', { skip: options.skip || (!existsSync(join(root,
   tab.on('pageerror', (e) => errors.push(e.message));
   await tab.goto(url);
   await waitFor(tab, /\/ #$/);
-  await new Promise((done) => setTimeout(done, 200));
   await tab.keyboard.type('echo $A > /root/x; sync; cat /root/x; stty size');
   await tab.keyboard.press('Enter');
   await waitFor(tab, /\nworks\n\d+ \d+\n\/ #$/);
   // The page goes away without a word, and what was saved is still there.
   await tab.goto(url);
   await waitFor(tab, /\/ #$/);
-  await new Promise((done) => setTimeout(done, 200));
   await tab.keyboard.type('cat /root/x; exit 3');
   await tab.keyboard.press('Enter');
   await tab.waitForFunction((s) => document.getElementById('text')!.textContent === s, 'The program ended with exit code 3.', { timeout: 5000 });

@@ -35,6 +35,28 @@ const encoder = new TextEncoder();
 /** Some programs want bytes from the terminal that are no text. */
 const binary = (s: string): Uint8Array => Uint8Array.from(s, (c) => c.charCodeAt(0));
 
+function connectInput(write: (bytes: Uint8Array) => void): void {
+  // BusyBox ash reads ahead for 50 ms after a cursor position report. Keep
+  // keystrokes out of that read, or they disappear along with the report.
+  let pending: Uint8Array[] | null = null;
+  const send = (bytes: Uint8Array): void => {
+    if (pending) pending.push(bytes);
+    else write(bytes);
+  };
+  terminal.onData((s) => {
+    send(encoder.encode(s));
+    if (pending || !/^\x1b\[\d+;\d+R$/.test(s)) return;
+    pending = [];
+    setTimeout(() => {
+      const queued = pending!;
+      pending = null;
+      for (const bytes of queued) write(bytes);
+    }, 75);
+  });
+  terminal.onBinary((s) => send(binary(s)));
+  terminal.focus();
+}
+
 async function print(output: ReadableStream<Uint8Array>): Promise<void> {
   const reader = output.getReader();
   for (;;) {
@@ -48,9 +70,7 @@ async function print(output: ReadableStream<Uint8Array>): Promise<void> {
 async function attach(linux: Linux, program: LinuxProcess): Promise<string> {
   const writer = program.stdin.getWriter();
   writer.closed.catch(() => {});
-  const type = (b: Uint8Array): void => void writer.write(b).catch(() => {});
-  terminal.onData((s) => type(encoder.encode(s)));
-  terminal.onBinary((s) => type(binary(s)));
+  connectInput((bytes) => void writer.write(bytes).catch(() => {}));
   terminal.onResize(() => program.resize(size()));
   const printed = print(program.stdout);
   const { exitCode, signal } = await program.done;
@@ -61,8 +81,7 @@ async function attach(linux: Linux, program: LinuxProcess): Promise<string> {
 
 async function useConsole({ console: c, ended }: Linux): Promise<string> {
   c.resize(size());
-  terminal.onData((s) => c.write(s));
-  terminal.onBinary((s) => c.write(binary(s)));
+  connectInput((bytes) => c.write(bytes));
   terminal.onResize(() => c.resize(size()));
   void print(c.output);
   const { reason, message } = await ended;
@@ -88,7 +107,6 @@ async function main(): Promise<void> {
   // For those who open the console of the browser.
   Object.assign(window, { linux });
   notice.hidden = true;
-  terminal.focus();
   for (const p of ports) await linux.forward(p).catch((e: Error) => show(e.message));
   let end: string;
   if (linux.init) end = await useConsole(linux);
