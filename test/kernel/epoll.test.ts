@@ -7,7 +7,7 @@ import type { OpenFile } from '../../src/fs/vfs.ts';
 import { nodeHost } from '../../src/host/node.ts';
 import { createKernel, memoryRoot, startInit } from '../../src/kernel/boot.ts';
 import { EpollFile, EPOLL_CTL_ADD, EPOLL_CTL_DEL, EPOLL_CTL_MOD } from '../../src/kernel/epoll.ts';
-import { EFAULT } from '../../src/kernel/errno.ts';
+import { EFAULT, ELOOP } from '../../src/kernel/errno.ts';
 import { EventFile } from '../../src/kernel/eventfd.ts';
 import { KernelBuf } from '../../src/kernel/iobuf.ts';
 import { POLLERR, POLLHUP, POLLIN, POLLRDNORM } from '../../src/kernel/wait.ts';
@@ -126,4 +126,59 @@ test('a late readiness reply cannot restore a removed interest', () => {
   file.drop();
   replacement.drop();
   ep.drop();
+});
+
+test('a new signal reaches an edge-triggered parent even while the inner file stays ready', () => {
+  for (const mode of [0, EPOLLET, EPOLLONESHOT]) {
+    const inner = new EpollFile(kernel, O_RDWR);
+    const outer = new EpollFile(kernel, O_RDWR);
+    const file = new EventFile(kernel, 0, false, O_RDWR);
+    add(inner, 1, file, POLLIN | mode);
+    add(outer, 2, inner, POLLIN | EPOLLET);
+    file.signal();
+    assert.deepEqual(wait(outer), [2n]);
+    assert.deepEqual(wait(outer), []);
+    inner.control(task, EPOLL_CTL_MOD, 1, file, { events: POLLIN | mode, data: 3n });
+    assert.deepEqual(wait(outer), []);
+    file.signal();
+    file.signal();
+    assert.deepEqual(wait(outer), [2n]);
+    assert.deepEqual(wait(outer), []);
+    assert.deepEqual(wait(inner), [3n]);
+    file.signal();
+    assert.deepEqual(wait(outer), mode === EPOLLONESHOT ? [] : [2n]);
+    outer.drop();
+    inner.drop();
+    file.drop();
+  }
+});
+
+test('epoll counts both sides of a new link towards the five-file limit', () => {
+  for (const order of [[0, 1, 2, 3, 4], [4, 3, 2, 1, 0], [0, 1, 4, 3, 2]]) {
+    const files = Array.from({ length: 6 }, () => new EpollFile(kernel, O_RDWR));
+    const link = (i: number) => add(files[i]!, i, files[i + 1]!);
+    for (const i of order.slice(0, 4)) link(i);
+    const last = order[4]!;
+    assert.throws(() => link(last), { errno: ELOOP });
+    const cut = order[0]!;
+    files[cut]!.control(task, EPOLL_CTL_DEL, cut, files[cut + 1]!, null);
+    link(last);
+    for (const file of files) file.drop();
+  }
+});
+
+test('a second descriptor for the same epoll still prevents a cycle after the first is removed', () => {
+  const a = new EpollFile(kernel, O_RDWR);
+  const b = new EpollFile(kernel, O_RDWR);
+  const c = new EpollFile(kernel, O_RDWR);
+  add(a, 1, b);
+  add(a, 2, b);
+  add(b, 3, c);
+  a.control(task, EPOLL_CTL_DEL, 1, b, null);
+  assert.throws(() => add(c, 4, a), { errno: ELOOP });
+  a.control(task, EPOLL_CTL_DEL, 2, b, null);
+  add(c, 4, a);
+  a.drop();
+  b.drop();
+  c.drop();
 });

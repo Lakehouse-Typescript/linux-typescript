@@ -52,7 +52,7 @@ class Interest implements Waiter {
     if ((this.events & EVENTS) === 0) return false;
     if (events !== 0 && (events & this.events) === 0) return false;
     // With EPOLLEXCLUSIVE the event is only used up when somebody hears about it.
-    return this.owner.mark(this);
+    return this.owner.mark(this, 'wake');
   }
 }
 
@@ -63,6 +63,8 @@ type Watched = OpenFile & { [watchers]?: Set<Interest> };
 export class EpollFile extends AnonFile {
   private readonly kernel: Kernel;
   private readonly interests = new Map<number, Map<OpenFile, Interest>>();
+  /** Only epoll watches affect nesting. Different descriptors can name the same child. */
+  private readonly nested = new Set<Interest>();
   private first: Interest | null = null;
   private last: Interest | null = null;
   private readonly record = new StructWriter(EVENT_SIZE);
@@ -94,27 +96,30 @@ export class EpollFile extends AnonFile {
   }
 
   /** The file of an interest may have something to report. */
-  mark(i: Interest): boolean {
+  mark(i: Interest, source: 'wake' | 'check'): boolean {
     if (this.closing) return false;
     const heard = !this.queue.empty;
-    if (this.listed(i)) return heard;
-    this.append(i);
+    // An edge-triggered parent may have consumed its event while ours is still queued.
+    if (!this.listed(i)) this.append(i);
+    else if (source === 'check') return heard;
     this.queue.wake(POLLIN | POLLRDNORM, 1);
     return heard;
   }
 
-  private depth(seen: number): number {
-    if (seen > MAX_DEPTH) return seen;
-    let most = seen;
-    for (const files of this.interests.values()) {
-      for (const f of files.keys()) if (f instanceof EpollFile) most = Math.max(most, f.depth(seen + 1));
+  /** Count files on the longest path, visiting shared branches only once per check. */
+  private depth(direction: 'up' | 'down', stop: EpollFile, known = new Map<EpollFile, number>()): number {
+    if (this === stop) fail(ELOOP);
+    const cached = known.get(this);
+    if (cached !== undefined) return cached;
+    const links = direction === 'up' ? (this as Watched)[watchers] : this.nested;
+    if (!links?.size) return 1;
+    let most = 1;
+    for (const i of links) {
+      const next = direction === 'up' ? i.owner : i.file as EpollFile;
+      most = Math.max(most, 1 + next.depth(direction, stop, known));
     }
+    known.set(this, most);
     return most;
-  }
-  private reaches(target: EpollFile): boolean {
-    if (this === target) return true;
-    for (const files of this.interests.values()) for (const f of files.keys()) if (f instanceof EpollFile && f.reaches(target)) return true;
-    return false;
   }
 
   /** epoll_ctl(2). Not null when a file has to ask first whether it is ready. */
@@ -130,14 +135,13 @@ export class EpollFile extends AnonFile {
           if (file instanceof EpollFile) fail(EINVAL);
           if (events & ~(EPOLLEXCLUSIVE | EPOLLWAKEUP | EPOLLET | EVENTS)) fail(EINVAL);
         }
-        if (file instanceof EpollFile) {
-          if (file.reaches(this)) fail(ELOOP);
-          if (file.depth(1) >= MAX_DEPTH) fail(ELOOP);
-        }
+        // The new link can join two existing chains, in either construction order.
+        if (file instanceof EpollFile && this.depth('up', file) + file.depth('down', this) > MAX_DEPTH) fail(ELOOP);
         const i = new Interest(this, fd, file, events, data);
         let files = this.interests.get(fd);
         if (!files) this.interests.set(fd, (files = new Map()));
         files.set(file, i);
+        if (file instanceof EpollFile) this.nested.add(i);
         ((file as Watched)[watchers] ??= new Set()).add(i);
         i.queues = file.pollQueues(t);
         for (const q of i.queues) q.add(i, (events & EPOLLEXCLUSIVE) !== 0);
@@ -160,7 +164,7 @@ export class EpollFile extends AnonFile {
   }
   private check(t: Task, i: Interest): Blocking<void> | null {
     const look = (): void => {
-      if (i.events && (i.file.poll(t) & i.events & EVENTS)) this.mark(i);
+      if (i.events && (i.file.poll(t) & i.events & EVENTS)) this.mark(i, 'check');
     };
     const inquiry = this.inquiry(t, i);
     if (!inquiry) {
@@ -201,6 +205,7 @@ export class EpollFile extends AnonFile {
     const files = this.interests.get(i.fd);
     files?.delete(i.file);
     if (files?.size === 0) this.interests.delete(i.fd);
+    if (i.file instanceof EpollFile) this.nested.delete(i);
     (i.file as Watched)[watchers]?.delete(i);
     // An outstanding readiness check may still return after removal.
     i.events = 0;

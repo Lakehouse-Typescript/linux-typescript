@@ -54,6 +54,7 @@ This table names the document behind each part.
 | Clocks and timers | time(7), clock_getres(2), clock_nanosleep(2), timer_create(2), timerfd_create(2), adjtimex(2) |
 | Waiting for files | poll(2), select(2), epoll(7), eventfd(2) |
 | epoll ready queue | Designed here from the existing wait queues. Event order, empty masks and failed copies checked on Linux 6.18.64. Measured with `tools/epoll-bench.ts` |
+| Nested epoll watches | epoll_ctl(2), repeated eventfd writes and chains built in different orders on Linux 6.18.64 |
 | Tracing and filters | ptrace(2), seccomp(2), the kernel document on seccomp filters |
 | Namespaces | namespaces(7), pid_namespaces(7), user_namespaces(7), uts_namespaces(7), time_namespaces(7), setns(2), unshare(2), ioctl_ns(2) |
 | Terminals | termios(3), ioctl_tty(2), vhangup(2), pty(7), credentials(7), POSIX.1-2017 chapter 11; hangups, flushing, stopped output and locked settings tried on a real 6.18 system |

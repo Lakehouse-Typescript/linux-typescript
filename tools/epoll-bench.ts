@@ -3,7 +3,7 @@ import { PAGE_SIZE } from '../src/cpu/layout.ts';
 import { O_RDWR } from '../src/fs/vfs.ts';
 import { nodeHost } from '../src/host/node.ts';
 import { createKernel, memoryRoot, startInit } from '../src/kernel/boot.ts';
-import { EpollFile, EPOLL_CTL_ADD } from '../src/kernel/epoll.ts';
+import { EpollFile, EPOLL_CTL_ADD, EPOLL_CTL_DEL } from '../src/kernel/epoll.ts';
 import { EventFile } from '../src/kernel/eventfd.ts';
 import { POLLIN } from '../src/kernel/wait.ts';
 import { PROT_READ, PROT_WRITE } from '../src/mm/vma.ts';
@@ -43,4 +43,26 @@ for (const [count, batch, total] of [
   const times = Array.from({ length: 7 }, () => run(count, batch, total)).sort((a, b) => a - b);
   const operation = total ? `${total} events in batches of ${batch}` : 'close';
   console.log(`${count} ready, ${operation}: median ${times[3]!.toFixed(3)} ms`);
+}
+
+// Checking the depth of a new link should only visit other epoll files.
+for (const count of [0, 4096]) {
+  const outer = new EpollFile(kernel, O_RDWR);
+  const inner = new EpollFile(kernel, O_RDWR);
+  const event = { events: POLLIN, data: 0n };
+  const files = Array.from({ length: count }, () => new EventFile(kernel, 0, false, O_RDWR));
+  files.forEach((file, fd) => inner.control(task, EPOLL_CTL_ADD, fd, file, event));
+  const times = [];
+  for (let s = 0; s < 8; s++) {
+    const start = performance.now();
+    for (let i = 0; i < 1000; i++) {
+      outer.control(task, EPOLL_CTL_ADD, 1, inner, event);
+      outer.control(task, EPOLL_CTL_DEL, 1, inner, null);
+    }
+    if (s > 0) times.push(performance.now() - start);
+  }
+  console.log(`${count} idle counters, 1000 nested add/remove pairs: median ${times.sort((a, b) => a - b)[3]!.toFixed(3)} ms`);
+  outer.drop();
+  inner.drop();
+  for (const file of files) file.drop();
 }
