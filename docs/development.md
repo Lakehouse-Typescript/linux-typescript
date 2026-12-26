@@ -18,6 +18,7 @@ node src/cli.ts run alpine
 | `node tools/boot.ts -t rootfs.tar.gz ls` | a program with a trace of its system calls |
 | `node tools/cpu-bench.ts` | speed of the processor |
 | `node tools/epoll-bench.ts` | epoll wait times by batch size and time to close a busy epoll file |
+| `node tools/files-bench.ts` | copying, listing and marking sparse and dense file descriptor tables |
 | `node tools/inotify-bench.ts` | speed of file notification bursts and FIONREAD |
 | `node tools/tmpfs-bench.ts` | speed of directory reads on tmpfs |
 | `node tools/riscv-tests.ts` | the official instruction tests, from a checkout with binaries |

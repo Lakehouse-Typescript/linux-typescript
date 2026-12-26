@@ -6,9 +6,17 @@ import type { Blocking } from './wait.ts';
 
 export const RLIMIT_NOFILE = 7;
 
+// A single dup3 to a high number should not make fork or exit visit every gap.
+const WIDTH = 256;
+const FIRST_BLOCK = [0] as const;
+type Slots = (OpenFile | undefined)[];
+
 /** The descriptors of a process, possibly shared between threads or processes (CLONE_FILES). */
 export class FdTable implements FileTable {
-  private slots: (OpenFile | undefined)[] = [];
+  private readonly low: Slots = [];
+  private readonly blocks = [this.low];
+  private order: readonly number[] | null = FIRST_BLOCK;
+  private room = 64;
   private readonly closeOnExec = new Set<number>();
   /** Numbers that calls wait with, for a file that is not there yet. */
   private readonly promised = new Set<number>();
@@ -21,16 +29,16 @@ export class FdTable implements FileTable {
   onClose: ((file: OpenFile, fd: number, table: FdTable) => void) | null = null;
 
   get(fd: number, allowPath = false): OpenFile {
-    const f = this.slots[fd];
+    const f = this.peek(fd);
     if (f === undefined || (!allowPath && f.flags & O_PATH)) return fail(EBADF);
     return f;
   }
   peek(fd: number): OpenFile | undefined {
-    return this.slots[fd];
+    return fd < WIDTH ? this.low[fd] : this.blocks[Math.floor(fd / WIDTH)]?.[fd % WIDTH];
   }
   private free(from: number): number {
     let fd = Math.max(from, this.firstFree);
-    while (this.slots[fd] !== undefined || this.promised.has(fd)) fd++;
+    while (this.peek(fd) !== undefined || this.promised.has(fd)) fd++;
     if (from <= this.firstFree) this.firstFree = fd;
     return fd;
   }
@@ -40,7 +48,16 @@ export class FdTable implements FileTable {
     return fd >= this.limit() ? fail(EMFILE) : fd;
   }
   private put(fd: number, file: OpenFile, closeOnExec: boolean): void {
-    this.slots[fd] = file;
+    if (fd < WIDTH) this.low[fd] = file;
+    else {
+      const index = Math.floor(fd / WIDTH);
+      if (!this.blocks[index]) {
+        this.blocks[index] = [];
+        this.order = null;
+      }
+      this.blocks[index]![fd % WIDTH] = file;
+    }
+    if (fd >= this.room) this.room = 2 ** Math.ceil(Math.log2(fd + 1));
     if (closeOnExec) this.closeOnExec.add(fd);
     else this.closeOnExec.delete(fd);
   }
@@ -69,18 +86,31 @@ export class FdTable implements FileTable {
   /** dup2: put a file into a certain slot. Takes over the reference if it works. */
   place(fd: number, file: OpenFile, closeOnExec: boolean): void {
     if (this.promised.has(fd)) fail(EBUSY);
-    const old = this.slots[fd];
+    const old = this.peek(fd);
     this.put(fd, file, closeOnExec);
     if (old) this.finish(old, fd);
   }
   close(fd: number): number {
-    const f = this.slots[fd];
-    if (f === undefined) return fail(EBADF);
-    this.slots[fd] = undefined;
-    this.closeOnExec.delete(fd);
-    if (fd < this.firstFree) this.firstFree = fd;
-    this.finish(f, fd);
+    const slots = this.blocks[Math.floor(fd / WIDTH)];
+    if (!slots) return fail(EBADF);
+    const file = slots[fd % WIDTH];
+    if (file === undefined) return fail(EBADF);
+    this.remove(slots, fd, file);
     return 0;
+  }
+  private remove(slots: Slots, fd: number, file: OpenFile): void {
+    const at = fd % WIDTH;
+    slots[at] = undefined;
+    if (at === slots.length - 1) {
+      while (slots.length && slots[slots.length - 1] === undefined) slots.pop();
+      if (slots.length === 0 && slots !== this.low) {
+        delete this.blocks[Math.floor(fd / WIDTH)];
+        this.order = null;
+      }
+    }
+    if (this.closeOnExec.size) this.closeOnExec.delete(fd);
+    if (fd < this.firstFree) this.firstFree = fd;
+    this.finish(file, fd);
   }
   private finish(f: OpenFile, fd: number): void {
     this.onClose?.(f, fd, this);
@@ -90,33 +120,54 @@ export class FdTable implements FileTable {
     return this.closeOnExec.has(fd);
   }
   setCloseOnExec(fd: number, on: boolean): void {
-    if (this.slots[fd] === undefined) fail(EBADF);
+    if (this.peek(fd) === undefined) fail(EBADF);
     if (on) this.closeOnExec.add(fd);
     else this.closeOnExec.delete(fd);
   }
+  /** Integer keys come out in descriptor order. Fork can share this list until a block changes. */
+  private indexes(): readonly number[] {
+    return this.order ??= Object.keys(this.blocks).map(Number);
+  }
   *[Symbol.iterator](): Generator<[number, OpenFile]> {
-    for (let fd = 0; fd < this.slots.length; fd++) {
-      const f = this.slots[fd];
-      if (f !== undefined) yield [fd, f];
+    const indexes = this.indexes();
+    for (let b = 0; b < indexes.length; b++) {
+      const index = indexes[b]!;
+      const slots = this.blocks[index];
+      if (!slots) continue;
+      for (let i = 0; i < slots.length; i++) {
+        const f = slots[i];
+        if (f !== undefined) yield [index * WIDTH + i, f];
+      }
     }
   }
   /** One more than the highest descriptor in use. */
   get size(): number {
-    let n = this.slots.length;
-    while (n > 0 && this.slots[n - 1] === undefined) n--;
-    this.slots.length = n;
-    return n;
+    const indexes = this.indexes();
+    const index = indexes[indexes.length - 1]!;
+    return index * WIDTH + this.blocks[index]!.length;
   }
-  /** Room before the table has to grow, FDSize in /proc/PID/status. */
+  /** FDSize in /proc/PID/status. Closing a file does not shrink it. */
   get capacity(): number {
-    return Math.max(64, 2 ** Math.ceil(Math.log2(Math.max(1, this.slots.length))));
+    return this.room;
   }
   closeRange(first: number, last: number, onlyMark: boolean): void {
     if (first > last) fail(EINVAL);
-    for (let fd = first; fd <= Math.min(last, this.slots.length - 1); fd++) {
-      if (this.slots[fd] === undefined) continue;
-      if (onlyMark) this.closeOnExec.add(fd);
-      else this.close(fd);
+    if (first >= this.room) return;
+    // A request within one block need not enumerate a large table.
+    const start = Math.floor(first / WIDTH);
+    const indexes = start === Math.floor(last / WIDTH) ? [start] : this.indexes();
+    for (const index of indexes) {
+      const base = index * WIDTH;
+      if (base > last) break;
+      if (base + WIDTH <= first) continue;
+      const slots = this.blocks[index];
+      if (!slots) continue;
+      for (let i = Math.max(0, first - base); i < slots.length && base + i <= last; i++) {
+        const file = slots[i];
+        if (file === undefined) continue;
+        if (onlyMark) this.closeOnExec.add(base + i);
+        else this.remove(slots, base + i, file);
+      }
     }
   }
   /**
@@ -128,7 +179,7 @@ export class FdTable implements FileTable {
     const held: OpenFile[] = [];
     try {
       for (const fd of fds) {
-        const f = this.slots[fd];
+        const f = this.peek(fd);
         if (f === undefined) continue;
         held.push(f.hold());
         const last = f.flushing(t, ending);
@@ -142,11 +193,25 @@ export class FdTable implements FileTable {
   /** An own copy, for fork and unshare. Descriptors from `except` on can be left out. */
   copy(except = Infinity, exceptEnd = Infinity): FdTable {
     const t = new FdTable();
-    this.slots.forEach((f, fd) => {
-      if (f === undefined || (fd >= except && fd <= exceptEnd)) return;
-      t.slots[fd] = f.hold();
-      if (this.closeOnExec.has(fd)) t.closeOnExec.add(fd);
-    });
+    let end = 0;
+    for (const index of this.indexes()) {
+      const base = index * WIDTH;
+      if (base >= except && base + WIDTH - 1 <= exceptEnd) continue;
+      const slots = this.blocks[index]!;
+      const copy: Slots = index === 0 ? t.low : [];
+      for (let i = 0; i < slots.length; i++) {
+        const f = slots[i];
+        const fd = base + i;
+        if (f === undefined || (fd >= except && fd <= exceptEnd)) continue;
+        copy[i] = f.hold();
+        if (this.closeOnExec.has(fd)) t.closeOnExec.add(fd);
+      }
+      if (copy.length === 0) continue;
+      if (index) t.blocks[index] = copy;
+      end = base + copy.length;
+    }
+    if (end > t.room) t.room = 2 ** Math.ceil(Math.log2(end));
+    t.order = except === Infinity ? this.order : null;
     t.onClose = this.onClose;
     return t;
   }
@@ -163,6 +228,6 @@ export class FdTable implements FileTable {
   }
   drop(): void {
     if (--this.users > 0) return;
-    for (let fd = 0; fd < this.slots.length; fd++) if (this.slots[fd] !== undefined) this.close(fd);
+    this.closeRange(0, Infinity, false);
   }
 }

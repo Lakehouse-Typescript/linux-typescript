@@ -573,24 +573,28 @@ function* select(t: Task, count: number, addrs: number[], timeout: number, maskA
     const size = t.mem.readU64(maskArg + 8);
     if (mask !== 0) useMask(t, readMask(t, mask, size));
   }
-  // Descriptors far above the highest open one are not even looked at, see BUGS in select(2).
-  const n = Math.min(count, Math.max(1, Math.ceil(t.files.size / 64)) * 64, 1 << 20);
+  // Linux ignores bits outside the allocated table, but checks holes left by close.
+  const n = Math.min(count, t.files.capacity, 1 << 20);
   const bytes = Math.ceil(n / 64) * 8;
   const wanted = addrs.map((a) => (a === 0 ? null : t.mem.read(a, bytes)));
   const has = (set: Uint8Array | null, fd: number): boolean => set !== null && (set[fd >> 3]! & (1 << (fd & 7))) !== 0;
   const list: Interest[] = [];
   const fds: number[] = [];
-  for (let fd = 0; fd < n; fd++) {
-    let events = 0;
-    if (has(wanted[0]!, fd)) events |= SELECT_IN;
-    if (has(wanted[1]!, fd)) events |= SELECT_OUT;
-    if (has(wanted[2]!, fd)) events |= POLLPRI;
-    if (events === 0) continue;
-    list.push({ file: t.files.get(fd), events, found: 0, also: POLLPRI | POLLNVAL });
-    fds.push(fd);
+  const [read, write, except] = wanted;
+  // Visit each requested descriptor once, even if it is in several sets.
+  for (let i = 0; i < bytes; i++) {
+    const r = read?.[i] ?? 0;
+    const w = write?.[i] ?? 0;
+    const e = except?.[i] ?? 0;
+    for (let bits = r | w | e; bits; bits &= bits - 1) {
+      const bit = bits & -bits;
+      const fd = i * 8 + 31 - Math.clz32(bit);
+      if (fd >= n) break;
+      const events = (r & bit ? SELECT_IN : 0) | (w & bit ? SELECT_OUT : 0) | (e & bit ? POLLPRI : 0);
+      list.push({ file: t.files.get(fd), events, found: 0, also: POLLPRI | POLLNVAL });
+      fds.push(fd);
+    }
   }
-  // Errors only count for the sets they belong to.
-  const only = list.map((i) => i.events);
   let ready = 0;
   const out = wanted.map((w) => (w ? new Uint8Array(w.length) : null));
   for (;;) {
@@ -605,7 +609,8 @@ function* select(t: Task, count: number, addrs: number[], timeout: number, maskA
         out[set]![fd >> 3]! |= 1 << (fd & 7);
         ready++;
       };
-      const found = e.found & only[i]!;
+      // Errors only count for the sets they belong to.
+      const found = e.found & e.events;
       if (has(wanted[0]!, fd) && found & SELECT_IN) mark(0);
       if (has(wanted[1]!, fd) && found & SELECT_OUT) mark(1);
       if (has(wanted[2]!, fd) && found & POLLPRI) mark(2);
