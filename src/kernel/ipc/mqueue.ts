@@ -4,6 +4,7 @@ import { isReg, O_ACCMODE, O_CREAT, O_EXCL, O_NONBLOCK, O_RDONLY, O_WRONLY, S_IF
 import { mayRemove, permitted } from '../../fs/walk.ts';
 import { TextFile, VirtualDir, VirtualFs, VirtualInode } from '../../fs/virtual.ts';
 import type { ByteString } from '../../lib/bytes.ts';
+import { Heap } from '../../lib/heap.ts';
 import { StructReader, StructWriter } from '../../lib/struct.ts';
 import { NetlinkSocket } from '../../net/netlink/socket.ts';
 import { CAP_SYS_RESOURCE } from '../cred.ts';
@@ -34,6 +35,8 @@ const COOKIE_ARRIVED = 1;
 const COOKIE_REMOVED = 2;
 
 interface Message {
+  heapIndex: number;
+  order: number;
   priority: number;
   data: Uint8Array;
 }
@@ -74,7 +77,8 @@ export class QueueInode extends VirtualInode {
   readonly payer: number;
   readonly cost: number;
   /** Highest priority first, older before newer. */
-  readonly messages: Message[] = [];
+  readonly messages = new Heap<Message>((a, b) => a.priority === b.priority ? a.order < b.order : a.priority > b.priority);
+  private nextOrder = 0;
   bytes = 0;
   notice: Notice | null = null;
   readonly senders: Waiting[] = [];
@@ -99,13 +103,14 @@ export class QueueInode extends VirtualInode {
     return new QueueFile(this, path, flags);
   }
   get full(): boolean {
-    return this.messages.length >= this.limits.maxMessages;
+    return this.messages.size >= this.limits.maxMessages;
   }
 
   private insert(m: Message): void {
-    let i = this.messages.length;
-    while (i > 0 && this.messages[i - 1]!.priority < m.priority) i--;
-    this.messages.splice(i, 0, m);
+    // A blocked sender joins its priority only when there is room.
+    if (this.messages.size === 0) this.nextOrder = 0;
+    m.order = this.nextOrder++;
+    this.messages.push(m);
     this.bytes += m.data.length;
   }
   /** Add a message when there is room for it. */
@@ -119,11 +124,11 @@ export class QueueInode extends VirtualInode {
       return;
     }
     this.insert(m);
-    if (this.messages.length === 1) this.notify(from);
+    if (this.messages.size === 1) this.notify(from);
     this.ready.wakeAll(POLLIN | POLLRDNORM);
   }
   take(): Message {
-    const m = this.messages.shift()!;
+    const m = this.messages.pop()!;
     this.bytes -= m.data.length;
     this.atime = this.ctime = this.sb.kernel.realtime();
     const sender = next(this.senders);
@@ -180,7 +185,7 @@ export class QueueFile extends TextFile {
   }
   override poll(): number {
     const q = this.inode;
-    return (q.messages.length > 0 ? POLLIN | POLLRDNORM : 0) | (q.full ? 0 : POLLOUT | POLLWRNORM);
+    return (q.messages.size > 0 ? POLLIN | POLLRDNORM : 0) | (q.full ? 0 : POLLOUT | POLLWRNORM);
   }
   override pollQueues(): readonly WaitQueue[] {
     return [this.inode.ready];
@@ -350,7 +355,7 @@ function send(t: Task, fd: number, at: number, length: number, priority: number,
   if (!file.writable) fail(EBADF);
   const q = file.inode;
   if (length < 0 || length > q.limits.messageSize) fail(EMSGSIZE);
-  const message = { priority, data: t.mem.read(at, length) };
+  const message = { priority, data: t.mem.read(at, length), heapIndex: -1, order: 0 };
   if (!q.full) {
     q.put(t, message);
     return 0;
@@ -370,7 +375,7 @@ function receive(t: Task, fd: number, at: number, length: number, priorityAt: nu
     t.mem.write(at, m.data);
     return m.data.length;
   };
-  if (q.messages.length > 0) return deliver(q.take());
+  if (q.messages.size > 0) return deliver(q.take());
   if (file.nonBlocking) return fail(EAGAIN);
   return (function* () {
     const w: Waiting = { task: t, queue: new WaitQueue(), message: null, done: false };
@@ -412,7 +417,7 @@ function attributes(t: Task, fd: number, newAt: number, oldAt: number): number {
   if (flags !== null && (flags & ~O_NONBLOCK) !== 0) fail(EINVAL);
   const file = queueArg(t, fd);
   const q = file.inode;
-  const old = new StructWriter(64).u64(file.flags & O_NONBLOCK).u64(q.limits.maxMessages).u64(q.limits.messageSize).u64(q.messages.length).bytes;
+  const old = new StructWriter(64).u64(file.flags & O_NONBLOCK).u64(q.limits.maxMessages).u64(q.limits.messageSize).u64(q.messages.size).bytes;
   if (flags !== null) file.flags = (file.flags & ~O_NONBLOCK) | flags;
   if (oldAt !== 0) t.mem.write(oldAt, old);
   return 0;
@@ -421,7 +426,7 @@ function attributes(t: Task, fd: number, newAt: number, oldAt: number): number {
 export const mqCalls: Table = {
   mq_open: (t, name, flags, mode, attr) => open(t, name, flags | 0, mode, attr),
   mq_unlink: (t, name) => unlink(t, name),
-  mq_timedsend: (t, fd, at, length, priority, timeout) => send(t, fd, at, length, priority % 2 ** 32, timeout),
+  mq_timedsend: (t, fd, at, length, priority, timeout) => send(t, fd, at, length, priority >>> 0, timeout),
   mq_timedreceive: (t, fd, at, length, priority, timeout) => receive(t, fd, at, length, priority, timeout),
   mq_notify: (t, fd, event) => notify(t, fd, event),
   mq_getsetattr: (t, fd, next, old) => attributes(t, fd, next, old),

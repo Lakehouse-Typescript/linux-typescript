@@ -18,6 +18,7 @@ node src/cli.ts run alpine
 | `node tools/boot.ts -t rootfs.tar.gz ls` | a program with a trace of its system calls |
 | `node tools/cpu-bench.ts` | speed of the processor |
 | `node tools/work-bench.ts` | time to run posted and deferred kernel callbacks in bursts and chains |
+| `node tools/mqueue-bench.ts` | time to fill and drain POSIX message queues by size and priority distribution |
 | `node tools/aio-bench.ts` | time to read completed asynchronous writes with io_getevents by batch size |
 | `node tools/epoll-bench.ts` | epoll wait times by batch size and time to close a busy epoll file |
 | `node tools/files-bench.ts` | copying, listing and marking sparse and dense file descriptor tables |
