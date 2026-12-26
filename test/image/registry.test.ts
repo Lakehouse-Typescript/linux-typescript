@@ -181,3 +181,31 @@ test('token service retries transient errors and reports the failing status', as
     assert.equal(attempts, status === 403 ? 1 : 4);
   }
 });
+
+test('a missing manifest, an inaccessible image and a broken configuration are distinct', async () => {
+  const image = parseImageName('x');
+  const find = (reply: () => Response) => new Registry({ ...nodePlatform, fetch: async () => reply() }).find(image);
+  await assert.rejects(find(() => new Response(null, { status: 404 })), { code: 'IMAGE_NOT_FOUND' });
+  for (const status of [401, 403]) {
+    await assert.rejects(find(() => new Response(null, { status })), { code: 'EACCES' });
+  }
+  let manifest = true;
+  await assert.rejects(find(() => {
+    if (!manifest) return new Response(null, { status: 404 });
+    manifest = false;
+    return Response.json({ config: { digest: 'sha256:missing' }, layers: [] });
+  }), { code: 'IMAGE_DAMAGED', message: /configuration.*404/ });
+});
+
+test('malformed challenges and empty token responses identify the failing service', async () => {
+  for (const realm of ['', 'invalid', 'https://example.org/token?private=hidden']) {
+    const registry = new Registry({ ...nodePlatform, fetch: async (url) => {
+      if (String(url).startsWith('https://example.org/')) return Response.json({});
+      return new Response(null, { status: 401, headers: { 'www-authenticate': `Bearer realm="${realm}"` } });
+    } });
+    await assert.rejects(registry.find(parseImageName('x')), {
+      code: 'NETWORK',
+      message: realm.startsWith('https:') ? /example\.org \(HTTP 200\)$/ : /invalid token service realm.*401/,
+    });
+  }
+});

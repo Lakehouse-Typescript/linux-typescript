@@ -168,16 +168,17 @@ export class Registry {
     if (kind === 'basic' && basic) return basic;
     const fields = new Map([...challenge.matchAll(/(\w+)="([^"]*)"/g)].map((m) => [m[1]!, m[2]!]));
     const realm = fields.get('realm');
-    const refuse = (): never => {
-      throw new LinuxError('IMAGE_NOT_FOUND', `${imageNameText(n)} does not exist, or needs a login`);
-    };
-    if (kind !== 'bearer' || !realm) return refuse();
-    const url = new URL(realm);
-    if (url.protocol !== 'https:' && !/^(localhost|127\.0\.0\.1)$/.test(url.hostname)) refuse();
+    if (kind !== 'bearer') {
+      throw new LinuxError('EACCES', `cannot fetch ${imageNameText(n)}: ${n.registry} requires authentication (401)`);
+    }
+    const url = realm ? URL.parse(realm) : null;
+    if (!url || (url.protocol !== 'https:' && !(url.protocol === 'http:' && /^(localhost|127\.0\.0\.1)$/.test(url.hostname)))) {
+      throw new LinuxError('NETWORK', `invalid token service realm from ${n.registry} (401)`);
+    }
     const service = fields.get('service');
     if (service) url.searchParams.set('service', service);
     url.searchParams.set('scope', fields.get('scope') ?? `repository:${n.repository}:pull`);
-    const serviceName = `token service for ${n.registry}`;
+    const serviceName = `token service for ${n.registry} at ${url.origin}`;
     for (let attempt = 0; ; attempt++) {
       if (attempt > 0) await pause(300 * 3 ** (attempt - 1));
       let r: Response;
@@ -196,15 +197,22 @@ export class Registry {
       }
       const answer = await r.json().catch(() => null) as { token?: unknown; access_token?: unknown } | null;
       const token = answer?.token ?? answer?.access_token;
-      if (typeof token !== 'string' || !token) throw new LinuxError('NETWORK', `invalid reply from the ${serviceName}`);
+      if (typeof token !== 'string' || !token) throw new LinuxError('NETWORK', `invalid reply from the ${serviceName} (HTTP ${r.status})`);
       return `Bearer ${token}`;
     }
   }
 
   private async document(n: ImageName, path: string, digest: string | null): Promise<{ bytes: Uint8Array; digest: string }> {
     const r = await this.get(n, path, { accept: path.startsWith('/manifests/') ? MANIFEST_TYPES : '*/*' });
-    if (r.status === 404 || r.status === 401 || r.status === 403) throw new LinuxError('IMAGE_NOT_FOUND', `${imageNameText(n)} does not exist, or needs a login`);
-    if (!r.ok) throw new LinuxError('NETWORK', `cannot fetch ${imageNameText(n)}: ${n.registry} answers with ${r.status}`);
+    if (!r.ok) {
+      await r.body?.cancel();
+      if (r.status === 404) {
+        if (path.startsWith('/manifests/')) throw new LinuxError('IMAGE_NOT_FOUND', `${imageNameText(n)}: manifest not found (404)`);
+        throw new LinuxError('IMAGE_DAMAGED', `${imageNameText(n)}: image configuration not found (404)`);
+      }
+      const denied = r.status === 401 || r.status === 403;
+      throw new LinuxError(denied ? 'EACCES' : 'NETWORK', `cannot fetch ${imageNameText(n)}: ${n.registry} answers with ${r.status}`);
+    }
     const bytes = new Uint8Array(await r.arrayBuffer());
     if (bytes.length > MAX_DOCUMENT) throw new LinuxError('IMAGE_DAMAGED', `${imageNameText(n)} has a description of ${bytes.length} bytes`);
     const hash = this.platform.hash();
