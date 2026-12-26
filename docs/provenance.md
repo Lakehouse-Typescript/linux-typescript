@@ -40,6 +40,7 @@ This table names the document behind each part.
 | ext4: extents for FIEMAP | answers of the ioctl and of filefrag(8) on loop mounts of a real system |
 | ext4: reported errors, the option `abort`, flags and chattr +e | the kernel document on ext4 mount options, fanotify(7), chattr(1), events and answers of ioctls on loop mounts of a real system, some of them damaged with debugfs. The conversion between kinds of maps is designed here |
 | Pipes, FIFOs, splice | pipe(7), fifo(7), splice(2), tee(2), vmsplice(2) |
+| Pipe reads, byte counts and splices to files | Designed here with the existing TypeScript queue and IoBuf. Checked packet boundaries, partial writes, borrowed pages, blocked sockets, transfer lengths, read-only offsets and SIGPIPE on Linux 6.18.64. Measured with `tools/pipe-bench.ts` |
 | File locks and leases | fcntl(2), flock(2) |
 | inotify, directory notices | inotify(7), fcntl(2) |
 | inotify queue, byte counts and record reuse | IoBuf copy rules in this project, FIONREAD and record padding checked on Linux |

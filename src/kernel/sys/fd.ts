@@ -307,7 +307,7 @@ function fcntl(t: Task, fd: number, cmd: number, arg: number): Maybe<number> {
       if (!(f instanceof PipeFile)) return fail(EBADF);
       const size = arg >>> 0;
       if (size > 0x80000000) fail(EINVAL);
-      return f.pipe.resize(t, size);
+      return f.resize(t, size);
     }
     case 1032:
       return f instanceof PipeFile ? f.pipe.capacity : fail(EBADF);

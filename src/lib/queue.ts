@@ -9,6 +9,9 @@ export class Queue<T> {
   get first(): T | undefined {
     return this.items[this.head];
   }
+  at(index: number): T | undefined {
+    return this.items[index < 0 ? this.items.length + index : this.head + index];
+  }
   *[Symbol.iterator](): Generator<T> {
     for (let i = this.head; i < this.items.length; i++) yield this.items[i]!;
   }

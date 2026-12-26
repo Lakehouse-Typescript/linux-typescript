@@ -23,6 +23,7 @@ node src/cli.ts run alpine
 | `node tools/msg-bench.ts` | CPU time to fill and drain System V queues in arrival order, by exact type and by lowest eligible type |
 | `node tools/aio-bench.ts` | time to read completed asynchronous writes with io_getevents by batch size |
 | `node tools/epoll-bench.ts` | epoll wait times by batch size and time to close a busy epoll file |
+| `node tools/pipe-bench.ts` | CPU time to drain borrowed pipe pages with reads, FIONREAD and splice to a memory file |
 | `node tools/files-bench.ts` | copying, listing and marking sparse and dense file descriptor tables |
 | `node tools/inotify-bench.ts` | speed of file notification bursts and FIONREAD |
 | `node tools/fanotify-bench.ts` | CPU time to queue and read bursts of named file events |

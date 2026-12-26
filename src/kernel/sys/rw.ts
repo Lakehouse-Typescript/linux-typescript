@@ -181,7 +181,7 @@ interface Places {
 }
 
 /** Copy between two files, piece by piece. Stops early when a side is not ready and something was moved. */
-function* pump(t: Task, from: OpenFile, to: OpenFile, state: Places, length: number, nonBlocking: boolean): Blocking<number> {
+function* pump(t: Task, from: OpenFile, to: OpenFile, state: Places, length: number): Blocking<number> {
   let done = 0;
   const single = from.wholeMessages || to.wholeMessages;
   const chunk = new Uint8Array(single ? length : Math.min(CHUNK, length));
@@ -189,8 +189,8 @@ function* pump(t: Task, from: OpenFile, to: OpenFile, state: Places, length: num
     const buf = new KernelBuf(chunk.subarray(0, Math.min(chunk.length, length - done)));
     let got: number;
     try {
-      const noWait = nonBlocking || done > 0 || from.nonBlocking;
-      got = yield* settle(from instanceof PipeFile ? from.receive(t, buf, noWait, false) : readAt(t, from, buf, state.from, noWait));
+      const noWait = done > 0 || from.nonBlocking;
+      got = yield* settle(readAt(t, from, buf, state.from, noWait));
     } catch (e) {
       if (done > 0 && e instanceof Errno) break;
       throw e;
@@ -200,7 +200,7 @@ function* pump(t: Task, from: OpenFile, to: OpenFile, state: Places, length: num
     while (put < got) {
       let n: number;
       try {
-        n = yield* settle(writeAt(t, to, new KernelBuf(chunk.subarray(put, got)), state.to === null ? null : state.to + put, nonBlocking || to.nonBlocking));
+        n = yield* settle(writeAt(t, to, new KernelBuf(chunk.subarray(put, got)), state.to === null ? null : state.to + put, to.nonBlocking));
       } catch (e) {
         if (!(e instanceof Errno)) throw e;
         n = -e.errno;
@@ -209,7 +209,6 @@ function* pump(t: Task, from: OpenFile, to: OpenFile, state: Places, length: num
         // What was read but not written goes back, as far as that is possible.
         if (state.from !== null) state.from += put;
         else if (from.seekable) from.pos -= got - put;
-        else if (from instanceof PipeFile) from.pipe.putBack(chunk.subarray(put, got));
         if (state.to !== null) state.to += put;
         done += put;
         return done > 0 ? done : n;
@@ -229,6 +228,10 @@ function* pump(t: Task, from: OpenFile, to: OpenFile, state: Places, length: num
 function* placeIn(t: Task, to: PipeFile, noWait: boolean): Blocking<number> {
   const { pipe } = to;
   for (;;) {
+    if (pipe.splicing) {
+      if ((yield* t.sleep(pipe.splicing)) === 'signal') return -RESTART_IF_ALLOWED;
+      continue;
+    }
     if (pipe.readers === 0) {
       t.raise(SIGPIPE);
       return -EPIPE;
@@ -252,7 +255,7 @@ function* intoPipe(t: Task, from: OpenFile, to: PipeFile, state: Places, length:
   let done = 0;
   while (done < got) {
     // Somebody else may have been faster.
-    if (pipe.full && (yield* placeIn(t, to, from.seekable)) !== 0) break;
+    if ((pipe.full || pipe.splicing) && (yield* placeIn(t, to, from.seekable)) !== 0) break;
     const start = pages ? (at + done) % PAGE_SIZE : 0;
     const n = Math.min(got - done, PAGE_SIZE - start);
     const frame = pages?.peek(Math.floor((at + done) / PAGE_SIZE));
@@ -270,11 +273,40 @@ function* intoPipe(t: Task, from: OpenFile, to: PipeFile, state: Places, length:
   return done > 0 ? done : -EAGAIN;
 }
 
+/** Size the transfer after the wait. A single write can wake us with many pages. */
+function* outOfPipe(t: Task, from: PipeFile, to: OpenFile, state: Places, length: number, noWait: boolean): Blocking<number> {
+  const available = yield* from.waitForData(t, noWait || from.nonBlocking);
+  if (available <= 0) return available;
+  const count = Math.min(length, available);
+  const write = (src: IoBuf) => writeAt(t, to, src, state.to, noWait || to.nonBlocking);
+  let done = 0;
+  while (done < count) {
+    let n: number;
+    try {
+      n = yield* from.pipe.forward(to.wholeMessages ? count : Math.min(CHUNK, count - done), write);
+    } catch (e) {
+      if (!(e instanceof Errno)) throw e;
+      n = -e.errno;
+    }
+    if (n <= 0) return done || n;
+    if (state.to !== null) state.to += n;
+    done += n;
+    from.inode.atime = t.kernel.realtime();
+    if (to.wholeMessages || t.interrupted) break;
+  }
+  return done;
+}
+
 /** splice(2) and tee(2) from pipe to pipe: the pages change hands as they are. */
 function* join(t: Task, from: PipeFile, to: PipeFile, length: number, noWait: boolean, keep: boolean): Blocking<number> {
   const a = from.pipe;
   const b = to.pipe;
   for (;;) {
+    const busy = a.splicing ?? b.splicing;
+    if (busy) {
+      if ((yield* t.sleep(busy)) === 'signal') return -RESTART_IF_ALLOWED;
+      continue;
+    }
     if (!b.readers) {
       t.raise(SIGPIPE);
       return -EPIPE;
@@ -323,7 +355,7 @@ function* sendfile(t: Task, outFd: number, inFd: number, offset: number, count: 
   try {
     const most = Math.min(count, MAX_RW);
     yield* bothAllowed(t, from, to, state, most);
-    return copied(t, from, to, yield* to instanceof PipeFile ? intoPipe(t, from, to, state, most, false) : pump(t, from, to, state, most, false));
+    return copied(t, from, to, yield* to instanceof PipeFile ? intoPipe(t, from, to, state, most, false) : pump(t, from, to, state, most));
   } finally {
     from.drop();
     to.drop();
@@ -358,7 +390,7 @@ function* copyFileRange(t: Task, inFd: number, inOffset: number, outFd: number, 
   const state = { from: a, to: b };
   yield* bothAllowed(t, from, to, state, n);
   const direct = from.inode.sb === to.inode.sb && from.copyTo ? yield* from.copyTo(t, a, to, b, n) : null;
-  const done = direct ?? copied(t, from, to, yield* pump(t, from, to, state, n, false));
+  const done = direct ?? copied(t, from, to, yield* pump(t, from, to, state, n));
   if (done > 0) {
     if (inOffset === 0) from.pos = a + done;
     else t.mem.writeU64(inOffset, a + done);
@@ -369,6 +401,9 @@ function* copyFileRange(t: Task, inFd: number, inOffset: number, outFd: number, 
 }
 
 const SPLICE_F_NONBLOCK = 2;
+
+/** The register arrives signed. Between pipes even SIZE_MAX just means all that fits. */
+const pipeLength = (length: number): number => length < 0 ? MAX_RW : Math.min(length, MAX_RW);
 
 function* splice(t: Task, inFd: number, inOffset: number, outFd: number, outOffset: number, length: number, flags: number): Blocking<number> {
   if (flags & ~15) return -EINVAL;
@@ -388,8 +423,9 @@ function* splice(t: Task, inFd: number, inOffset: number, outFd: number, outOffs
   const start = inOffset === 0 ? null : t.mem.readI64(inOffset);
   const end = outOffset === 0 ? null : t.mem.readI64(outOffset);
   if ((start ?? 0) < 0 || (end ?? 0) < 0) return -EINVAL;
+  if (length < 0 && !(a && b)) return -EINVAL;
   const state = { from: start, to: end };
-  const most = Math.min(length, MAX_RW);
+  const most = pipeLength(length);
   from.hold();
   to.hold();
   try {
@@ -397,13 +433,14 @@ function* splice(t: Task, inFd: number, inOffset: number, outFd: number, outOffs
     let n: number;
     if (a && b) n = yield* join(t, from, to, most, noWait, false);
     else if (b) n = yield* intoPipe(t, from, to, state, most, noWait);
-    else n = yield* pump(t, from, to, state, Math.min(most, Math.max(PAGE_SIZE, (from as PipeFile).pipe.size)), noWait);
+    else n = yield* outOfPipe(t, from as PipeFile, to, state, most, noWait);
     if (n > 0) t.kernel.filesystems.touched(to, true);
     if (n > 0) t.kernel.filesystems.touched(from, false);
+    // A failed transfer leaves offsets alone. A fault here must still release both files.
+    if (n >= 0 && start !== null) t.mem.writeU64(inOffset, state.from!);
+    if (n >= 0 && end !== null) t.mem.writeU64(outOffset, state.to!);
     return n;
   } finally {
-    if (start !== null) t.mem.writeU64(inOffset, state.from!);
-    if (end !== null) t.mem.writeU64(outOffset, state.to!);
     from.drop();
     to.drop();
   }
@@ -419,7 +456,7 @@ function* tee(t: Task, inFd: number, outFd: number, length: number, flags: numbe
   from.hold();
   to.hold();
   try {
-    const n = yield* join(t, from, to, Math.min(length, MAX_RW), (flags & SPLICE_F_NONBLOCK) !== 0, true);
+    const n = yield* join(t, from, to, pipeLength(length), (flags & SPLICE_F_NONBLOCK) !== 0, true);
     if (n > 0) t.kernel.filesystems.touched(from, false);
     return n;
   } finally {

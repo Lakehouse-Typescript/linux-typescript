@@ -2,10 +2,11 @@
 import type { TaskContext } from '../kernel/context.ts';
 import { CAP_SYS_ADMIN, CAP_SYS_RESOURCE } from '../kernel/cred.ts';
 import { EAGAIN, EBUSY, EFAULT, EINVAL, ENFILE, ENOTTY, ENXIO, EPERM, EPIPE, fail, RESTART_IF_ALLOWED } from '../kernel/errno.ts';
-import type { IoBuf } from '../kernel/iobuf.ts';
+import { IoBuf } from '../kernel/iobuf.ts';
 import { SIGPIPE } from '../kernel/signals.ts';
-import { POLLERR, POLLHUP, POLLIN, POLLOUT, POLLRDNORM, POLLWRNORM, WaitQueue } from '../kernel/wait.ts';
+import { after, POLLERR, POLLHUP, POLLIN, POLLOUT, POLLRDNORM, POLLWRNORM, settle, WaitQueue } from '../kernel/wait.ts';
 import type { Blocking, Maybe } from '../kernel/wait.ts';
+import { Queue } from '../lib/queue.ts';
 import type { PhysMem } from '../mm/phys.ts';
 import { HiddenInode } from './anon.ts';
 import type { HiddenFs } from './anon.ts';
@@ -32,9 +33,52 @@ interface Slot {
 
 const spare: Uint8Array[] = [];
 
+/** A destination may inspect more bytes than it accepts, or fail after taking them. */
+class PipeInput extends IoBuf {
+  private readonly slots: Queue<Slot>;
+  private index = 0;
+  private offset = 0;
+  override left: number;
+
+  constructor(slots: Queue<Slot>, length: number) {
+    super();
+    this.slots = slots;
+    this.left = length;
+  }
+  override put(): never {
+    return fail(EINVAL);
+  }
+  override take(dst: Uint8Array): number {
+    return this.advance(dst.length, dst);
+  }
+  override skip(n: number): void {
+    this.advance(n);
+  }
+  private advance(n: number, dst?: Uint8Array): number {
+    const length = Math.min(n, this.left);
+    let done = 0;
+    while (done < length) {
+      const s = this.slots.at(this.index)!;
+      const start = s.start + this.offset;
+      const part = Math.min(s.end - start, length - done);
+      if (dst) dst.set(s.bytes.subarray(start, start + part), done);
+      done += part;
+      if (start + part === s.end) {
+        this.index++;
+        this.offset = 0;
+      } else this.offset += part;
+    }
+    this.left -= done;
+    return done;
+  }
+}
+
 export class Pipe {
-  private slots: Slot[] = [];
+  private readonly slots = new Queue<Slot>();
+  private bytes = 0;
   private limit: number;
+  /** A splice to a file may sleep with the first pages still in use. */
+  splicing: WaitQueue | null = null;
   /** Open ends. */
   readers = 0;
   writers = 0;
@@ -57,12 +101,11 @@ export class Pipe {
   /** Both ends are closed. */
   end(): void {
     while (this.slots.length > 0) this.dropFirst();
+    this.bytes = 0;
     this.quota.add(this.owner, -this.limit);
   }
   get size(): number {
-    let n = 0;
-    for (const s of this.slots) n += s.end - s.start;
-    return n;
+    return this.bytes;
   }
   get capacity(): number {
     return this.limit * SLOT;
@@ -81,7 +124,7 @@ export class Pipe {
 
   /** The last page, if it has room for what a write of n bytes leaves after whole pages. */
   private tail(n: number): Slot | null {
-    const last = this.slots[this.slots.length - 1];
+    const last = this.slots.at(-1);
     const rest = n % SLOT;
     return last && rest > 0 && !last.closed && last.end + rest <= SLOT ? last : null;
   }
@@ -112,10 +155,11 @@ export class Pipe {
       done += want;
       slot = null;
     }
-    if (done > 0) this.hasMore();
+    if (done > 0) this.hasMore(done);
     return done;
   }
-  private hasMore(): void {
+  private hasMore(n: number): void {
+    this.bytes += n;
     this.dataQueue.wake(POLLIN | POLLRDNORM);
   }
   private hasRoom(): void {
@@ -125,20 +169,20 @@ export class Pipe {
   /** Take a page as it is. One use of the frame comes with it. */
   lend(lender: PhysMem, frame: number, start: number, end: number): void {
     this.slots.push({ bytes: lender.page(frame), start, end, packet: false, closed: true, lender, frame });
-    this.hasMore();
+    this.hasMore(end - start);
   }
   /** Take bytes of something that has no pages, at most one page of them. */
   add(bytes: Uint8Array): void {
     const own = spare.pop() ?? new Uint8Array(SLOT);
     own.set(bytes);
     this.slots.push({ bytes: own, start: 0, end: bytes.length, packet: false, closed: true, lender: null, frame: 0 });
-    this.hasMore();
+    this.hasMore(bytes.length);
   }
   /** Move or copy up to `length` bytes to another pipe, without looking at them. */
   give(to: Pipe, length: number, keep: boolean): number {
     let done = 0;
     for (let i = 0; done < length && i < this.slots.length && !to.full; ) {
-      const s = this.slots[i]!;
+      const s = this.slots.at(i)!;
       const n = Math.min(length - done, s.end - s.start);
       done += n;
       if (!keep && s.end - s.start === n) {
@@ -157,20 +201,40 @@ export class Pipe {
       if (keep) i++;
       else s.start += n;
     }
-    if (done > 0) to.hasMore();
+    if (!keep) this.bytes -= done;
+    if (done > 0) to.hasMore(done);
     if (done > 0 && !keep) this.hasRoom();
     return done;
   }
-  /** Give back what was taken but could not be passed on. */
-  putBack(bytes: Uint8Array): void {
-    for (let end = bytes.length; end > 0; ) {
-      const start = Math.max(0, end - SLOT);
-      const own = new Uint8Array(SLOT);
-      own.set(bytes.subarray(start, end));
-      this.slots.unshift({ bytes: own, start: 0, end: end - start, packet: false, closed: true, lender: null, frame: 0 });
-      end = start;
+
+  /** Commit only the prefix the other file wrote. Keep packet boundaries and page loans on failure. */
+  *forward(length: number, write: (src: IoBuf) => Maybe<number>): Blocking<number> {
+    const result = write(new PipeInput(this.slots, length));
+    if (typeof result === 'number') return this.accept(result);
+    const waiting = new WaitQueue();
+    this.splicing = waiting;
+    try {
+      return this.accept(yield* result);
+    } finally {
+      this.splicing = null;
+      waiting.wakeAll();
     }
-    this.hasMore();
+  }
+  private accept(n: number): number {
+    for (let left = n; left > 0; ) {
+      const s = this.slots.first!;
+      const part = Math.min(left, s.end - s.start);
+      this.consume(s, part);
+      left -= part;
+    }
+    if (n > 0) this.hasRoom();
+    return n;
+  }
+
+  private consume(s: Slot, n: number): void {
+    this.bytes -= n;
+    s.start += n;
+    if (s.start === s.end) this.dropFirst();
   }
 
   private dropFirst(): void {
@@ -183,7 +247,7 @@ export class Pipe {
   pull(buf: IoBuf, packets = true): number {
     let done = 0;
     while (buf.left > 0 && this.slots.length > 0) {
-      const s = this.slots[0]!;
+      const s = this.slots.first!;
       const want = Math.min(buf.left, s.end - s.start);
       let got: number;
       try {
@@ -193,10 +257,9 @@ export class Pipe {
         if (done > 0) break;
         throw e;
       }
-      s.start += got;
       done += got;
       const packet = packets && s.packet;
-      if (s.start === s.end || packet) this.dropFirst();
+      this.consume(s, packet ? s.end - s.start : got);
       if (packet) break;
     }
     if (done > 0) this.hasRoom();
@@ -275,6 +338,23 @@ export class PipeFile extends OpenFile {
     return this.named ? '' : `pipe:[${this.inode.ino}]`;
   }
 
+  /** A close in another thread must not free the pipe while a control call waits. */
+  private *afterSplice(t: TaskContext, resume: () => Maybe<number>): Blocking<number> {
+    this.hold();
+    try {
+      while (this.pipe.splicing) {
+        if ((yield* t.sleep(this.pipe.splicing)) === 'signal') return -RESTART_IF_ALLOWED;
+      }
+      return yield* settle(resume());
+    } finally {
+      this.drop();
+    }
+  }
+  resize(t: TaskContext, bytes: number): Maybe<number> {
+    if (this.pipe.splicing) return this.afterSplice(t, () => this.pipe.resize(t, bytes));
+    return this.pipe.resize(t, bytes);
+  }
+
   override read(task: TaskContext, buf: IoBuf, _at: number, nonBlocking: boolean): Maybe<number> {
     return this.receive(task, buf, nonBlocking || this.nonBlocking, true);
   }
@@ -282,29 +362,32 @@ export class PipeFile extends OpenFile {
   receive(task: TaskContext, buf: IoBuf, nonBlocking: boolean, packets: boolean): Maybe<number> {
     const { pipe } = this;
     if (buf.left === 0) return 0;
-    if (!pipe.empty) return this.took(task, pipe.pull(buf, packets));
-    if (pipe.writers === 0) return 0;
-    if (nonBlocking) return fail(EAGAIN);
-    return this.waitForData(task, buf, packets);
+    if (!pipe.empty && !pipe.splicing) return this.took(task, pipe.pull(buf, packets));
+    if (pipe.empty && pipe.writers === 0) return 0;
+    if (pipe.empty && nonBlocking) return fail(EAGAIN);
+    return after(this.waitForData(task, nonBlocking), (n) => n > 0 ? this.took(task, pipe.pull(buf, packets)) : n);
   }
   private took(task: TaskContext, n: number): number {
     this.inode.atime = task.kernel.realtime();
     return n;
   }
-  private *waitForData(task: TaskContext, buf: IoBuf, packets: boolean): Blocking<number> {
+  /** Bytes available once any earlier splice has finished. */
+  *waitForData(task: TaskContext, nonBlocking: boolean): Blocking<number> {
     const { pipe } = this;
-    while (pipe.empty) {
-      if (pipe.writers === 0) return 0;
-      if ((yield* task.sleep(pipe.dataQueue)) === 'signal') return pipe.empty ? -RESTART_IF_ALLOWED : this.took(task, pipe.pull(buf, packets));
+    while (pipe.splicing || pipe.empty) {
+      if (pipe.empty && pipe.writers === 0) return 0;
+      if (pipe.empty && nonBlocking) return fail(EAGAIN);
+      if ((yield* task.sleep(pipe.splicing ?? pipe.dataQueue)) === 'signal') return -RESTART_IF_ALLOWED;
     }
-    return this.took(task, pipe.pull(buf, packets));
+    return pipe.size;
   }
 
   override write(task: TaskContext, buf: IoBuf, _at: number, nonBlocking: boolean): Maybe<number> {
     const { pipe } = this;
-    if (pipe.readers === 0) return this.broken(task);
     const total = buf.left;
     if (total === 0) return 0;
+    if (pipe.splicing) return this.afterSplice(task, () => this.write(task, buf, _at, nonBlocking));
+    if (pipe.readers === 0) return this.broken(task);
     const packet = (this.flags & O_DIRECT) !== 0;
     this.inode.mtime = this.inode.ctime = task.kernel.realtime();
     const wait = !(nonBlocking || this.nonBlocking);
@@ -317,15 +400,15 @@ export class PipeFile extends OpenFile {
     }
     return this.waitForRoom(task, buf, total, packet, n);
   }
-  private broken(task: TaskContext): number {
+  private broken(task: TaskContext, done = 0): number {
     task.raise(SIGPIPE);
-    return fail(EPIPE);
+    return done || fail(EPIPE);
   }
   private *waitForRoom(task: TaskContext, buf: IoBuf, total: number, packet: boolean, done: number): Blocking<number> {
     const { pipe } = this;
     while (done < total) {
-      if (pipe.readers === 0) return done > 0 ? done : this.broken(task);
-      if (!pipe.full) {
+      if (pipe.readers === 0) return this.broken(task, done);
+      if (!pipe.full && !pipe.splicing) {
         try {
           done += pipe.push(buf, packet, false);
         } catch (e) {
@@ -334,7 +417,7 @@ export class PipeFile extends OpenFile {
         }
         continue;
       }
-      if ((yield* task.sleep(pipe.roomQueue)) === 'signal') return done > 0 ? done : -RESTART_IF_ALLOWED;
+      if ((yield* task.sleep(pipe.splicing ?? pipe.roomQueue)) === 'signal') return done > 0 ? done : -RESTART_IF_ALLOWED;
     }
     return done;
   }
@@ -360,8 +443,9 @@ export class PipeFile extends OpenFile {
     const mode = this.flags & O_ACCMODE;
     return mode === O_RDONLY ? [dataQueue] : mode === O_WRONLY ? [roomQueue] : [dataQueue, roomQueue];
   }
-  override ioctl(task: TaskContext, request: number, arg: number): number {
+  override ioctl(task: TaskContext, request: number, arg: number): Maybe<number> {
     if (request !== FIONREAD) return fail(ENOTTY);
+    if (this.pipe.splicing) return this.afterSplice(task, () => this.ioctl(task, request, arg));
     task.mem.writeU32(arg, this.pipe.size);
     return 0;
   }
