@@ -9,7 +9,7 @@ import type { OpenFile } from '../fs/vfs.ts';
 import { StructReader, StructWriter } from '../lib/struct.ts';
 import type { AddressSpace } from '../mm/address-space.ts';
 import { PROT_READ, PROT_WRITE } from '../mm/vma.ts';
-import { EAGAIN, EBADF, EINTR, EINPROGRESS, EINVAL, EPERM, Errno, fail } from './errno.ts';
+import { EAGAIN, EBADF, EFAULT, EINTR, EINPROGRESS, EINVAL, EPERM, Errno, fail } from './errno.ts';
 import { CAP_SYS_ADMIN, CAP_SYS_NICE } from './cred.ts';
 import { EventFile } from './eventfd.ts';
 import { UserBuf } from './iobuf.ts';
@@ -86,7 +86,9 @@ export class AioContext {
   readonly kernel: Kernel;
   readonly id: number;
   readonly size: number;
-  readonly events: Uint8Array[] = [];
+  private events = new StructWriter(8 * EVENT_SIZE);
+  private head = 0;
+  private queued = 0;
   readonly polls = new Set<PollRequest>();
   readonly arrived = new WaitQueue();
   gone = false;
@@ -98,13 +100,34 @@ export class AioContext {
     kernel.filesystems.aioCount += size;
   }
   get room(): number {
-    return this.size - this.events.length - this.polls.size;
+    return this.size - this.queued - this.polls.size;
   }
-  static event(r: Request, result: number): Uint8Array {
-    return new StructWriter(EVENT_SIZE).u64(r.data).u64(r.at).u64(BigInt.asUintN(64, BigInt(result))).bytes;
+  private enqueue(r: Request, result: number): void {
+    const { bytes } = this.events;
+    if (this.queued * EVENT_SIZE === bytes.length) {
+      // Keep a large io_setup cheap until the program fills the queue.
+      this.events = new StructWriter(bytes.length * 2).raw(bytes.subarray(this.head)).raw(bytes.subarray(0, this.head));
+      this.head = 0;
+    }
+    const tail = (this.head + this.queued * EVENT_SIZE) % this.events.bytes.length;
+    this.events.at(tail).u64(r.data).u64(r.at).u64(result).u64(0);
+    this.queued++;
+  }
+  take(t: Task, out: number, most: number): number {
+    const count = Math.min(most, this.queued);
+    if (count === 0) return 0;
+    const { bytes } = this.events;
+    const length = count * EVENT_SIZE;
+    const first = Math.min(length, bytes.length - this.head);
+    // On EFAULT the caller can retry the whole batch, even when it wraps.
+    t.mem.write(out, bytes.subarray(this.head, this.head + first));
+    if (first < length) t.mem.write(out + first, bytes.subarray(0, length - first));
+    this.head = (this.head + length) % bytes.length;
+    this.queued -= count;
+    return count;
   }
   complete(r: Request, result: number): void {
-    if (!this.gone) this.events.push(AioContext.event(r, result));
+    if (!this.gone) this.enqueue(r, result);
     r.resultFile?.signal();
     r.resultFile?.drop();
     this.arrived.wakeAll();
@@ -263,10 +286,11 @@ function* getEvents(t: Task, id: number, least: number, most: number, out: numbe
   if (least < 0 || most < 0 || least > most) fail(EINVAL);
   let done = 0;
   for (;;) {
-    while (done < most && c.events.length > 0) {
-      t.mem.write(out + done * EVENT_SIZE, c.events[0]!);
-      c.events.shift();
-      done++;
+    try {
+      done += c.take(t, out + done * EVENT_SIZE, most - done);
+    } catch (e) {
+      if (done > 0 && e instanceof Errno && e.errno === EFAULT) return done;
+      throw e;
     }
     if (done >= least || deadline <= t.kernel.now()) return done;
     if (c.gone) return done > 0 ? done : -EINVAL;
