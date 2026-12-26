@@ -18,6 +18,7 @@ export const ipcCalls: Table = {
   semctl: (t, id, num, cmd, arg) => semctl(t, int(id), int(num), int(cmd), arg),
   msgget: (t, key, flags) => msgget(t, int(key), int(flags)),
   msgsnd: (t, id, at, size, flags) => msgsnd(t, int(id), at, size, int(flags)),
-  msgrcv: (t, id, at, size, type, flags) => msgrcv(t, int(id), at, size, BigInt(type), int(flags)),
+  // The signed long selector can distinguish adjacent types above 2**53.
+  msgrcv: (t, id, at, size, _type, flags) => msgrcv(t, int(id), at, size, BigInt.asIntN(64, t.argBig(3)), int(flags)),
   msgctl: (t, id, cmd, buf) => msgctl(t, int(id), int(cmd), buf),
 };

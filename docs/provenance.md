@@ -69,6 +69,7 @@ This table names the document behind each part.
 | Shared directories | lstat(2), openat(2), statfs(2), the volumes chapter of the Docker manual, trials with a real host |
 | The proc filesystem | proc(5), user_namespaces(7) on id maps, the kernel documents on proc and the sysctl directories; layouts compared with the output of a real 6.18 system |
 | POSIX message priorities | mq_send(3), mq_receive(3), priority limits observed on Linux 6.18, the existing TypeScript heap and `tools/mqueue-bench.ts` |
+| System V message selection | Signed 64-bit selectors checked on Linux with msgget(2), msgsnd(2) and msgrcv(2). Arrival order and per-type queues use the existing TypeScript heap for the lowest type. |
 | System V IPC, POSIX message queues | sysvipc(7), shmget(2), shmop(2), shmctl(2), semget(2), semop(2), semctl(2), msgget(2), msgop(2), msgctl(2), mq_overview(7), mq_open(3), mq_notify(3), getrlimit(2); id numbers and error order observed on a real 6.18 system |
 | Asynchronous I/O contexts | io_setup(2), io_submit(2), io_getevents(2), io_cancel(2), io_destroy(2) |
 | AIO completion queue | Designed here. Checked retries after a failed copy and partial counts after a wait on Linux 6.18.64. Measured with `tools/aio-bench.ts` |
