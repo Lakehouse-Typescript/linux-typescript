@@ -44,6 +44,7 @@ This table names the document behind each part.
 | inotify, directory notices | inotify(7), fcntl(2) |
 | inotify queue, byte counts and record reuse | IoBuf copy rules in this project, FIONREAD and record padding checked on Linux |
 | fanotify | fanotify(7), fanotify_init(2), fanotify_mark(2) of man-pages 6.17, constants from sys/fanotify.h of musl, probe programs run on a real system |
+| fanotify queue and record reuse | Designed here using the existing fanotify layout and IoBuf copy rules. Compared event bytes with the previous implementation |
 | Memory policies, which neighbouring maps become one | mbind(2), get_mempolicy(2), set_mempolicy(2), numa(7), the shapes of maps and the errors on a real 6.18 system |
 | Memory: address spaces, faults, mapping calls | mmap(2), mremap(2), mprotect(2), madvise(2), mlock(2), brk(2), proc(5) on overcommit |
 | Processes, threads, waiting | clone(2), clone3 in clone(2), _exit(2), wait(2), credentials(7), pthreads(7), set_robust_list(2), pidfd_open(2) |

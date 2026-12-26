@@ -20,6 +20,7 @@ node src/cli.ts run alpine
 | `node tools/epoll-bench.ts` | epoll wait times by batch size and time to close a busy epoll file |
 | `node tools/files-bench.ts` | copying, listing and marking sparse and dense file descriptor tables |
 | `node tools/inotify-bench.ts` | speed of file notification bursts and FIONREAD |
+| `node tools/fanotify-bench.ts` | CPU time to queue and read bursts of named file events |
 | `node tools/tmpfs-bench.ts` | speed of directory reads on tmpfs |
 | `node tools/riscv-tests.ts` | the official instruction tests, from a checkout with binaries |
 | `node tools/ltp.ts` | the Linux Test Project, from a build for riscv64 |

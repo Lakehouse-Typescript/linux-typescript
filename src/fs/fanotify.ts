@@ -154,6 +154,8 @@ const NO_HANDLE: FileHandle = { type: 0xff, bytes: new Uint8Array(0) };
 const idOf = (inode: Inode): FileId => ({ fsid: fsidOf(inode.sb), handle: inode.handle(true) ?? NO_HANDLE });
 
 interface FanEvent {
+  prev: FanEvent | null;
+  next: FanEvent | null;
   mask: number;
   /** Who did it. */
   pid: Pid | null;
@@ -178,7 +180,8 @@ interface Question {
   readonly answered: WaitQueue;
 }
 const blank = (mask: number, pid: Pid | null): FanEvent => ({
-  mask, pid, onDir: false, path: null, dir: null, name: null, newDir: null, newName: '', object: null, range: null, error: null, mount: 0, question: null,
+  prev: null, next: null, mask, pid, onDir: false, path: null, dir: null, name: null,
+  newDir: null, newName: '', object: null, range: null, error: null, mount: 0, question: null,
 });
 
 const markList = Symbol('fanotify marks');
@@ -346,7 +349,11 @@ export class FanotifyGroup extends AnonFile {
   readonly marks = new Map<MarkTarget, Mark>();
   private readonly user: { groups: number; marks: number };
   private readonly most: number;
-  private events: FanEvent[] = [];
+  // Read from the front, merge from the back and withdraw questions anywhere.
+  private first: FanEvent | null = null;
+  private last: FanEvent | null = null;
+  private queued = 0;
+  private record?: StructWriter;
   private overflowed = false;
   /** Questions the listener has read and not yet answered. */
   private readonly open = new Set<FanEvent>();
@@ -475,10 +482,12 @@ export class FanotifyGroup extends AnonFile {
   addError(sb: SuperBlock, errno: number, inode: Inode | null): void {
     // One event per filesystem is kept: the first error, and how many there were.
     const fsid = fsidOf(sb);
-    const have = this.events.find((e) => e.error && e.error.fsid[0] === fsid[0] && e.error.fsid[1] === fsid[1]);
-    if (have) {
-      have.error!.count++;
-      return;
+    for (let have = this.first; have; have = have.next) {
+      const { error } = have;
+      if (error && error.fsid[0] === fsid[0] && error.fsid[1] === fsid[1]) {
+        error.count++;
+        return;
+      }
     }
     const e = blank(FAN_FS_ERROR, null);
     e.error = { fsid, errno, count: 1 };
@@ -494,27 +503,42 @@ export class FanotifyGroup extends AnonFile {
   }
   private push(e: FanEvent): boolean {
     if (!e.question && !e.error) {
-      const last = this.events.length - 1;
-      for (let i = last; i >= 0 && i > last - MERGE_DEPTH; i--) {
-        const have = this.events[i]!;
+      let left = MERGE_DEPTH;
+      for (let have = this.last; have && left-- > 0; have = have.prev) {
         if (!FanotifyGroup.same(have, e)) continue;
         have.mask |= e.mask;
         e.path?.release();
         return true;
       }
     }
-    if (this.events.length >= this.most) {
+    if (this.queued >= this.most) {
       e.path?.release();
       if (!this.overflowed) {
         this.overflowed = true;
-        this.events.push(blank(FAN_Q_OVERFLOW, null));
+        this.append(blank(FAN_Q_OVERFLOW, null));
       }
       this.waiting.wakeAll(POLLIN | POLLRDNORM);
       return false;
     }
-    this.events.push(e);
+    this.append(e);
     this.waiting.wakeAll(POLLIN | POLLRDNORM);
     return true;
+  }
+
+  private append(e: FanEvent): void {
+    e.prev = this.last;
+    if (this.last) this.last.next = e;
+    else this.first = e;
+    this.last = e;
+    this.queued++;
+  }
+  private unlink(e: FanEvent): void {
+    if (e.prev) e.prev.next = e.next;
+    else this.first = e.next;
+    if (e.next) e.next.prev = e.prev;
+    else this.last = e.prev;
+    e.prev = e.next = null;
+    this.queued--;
   }
 
   /** Wait for the listener's answer: 0 or an error. */
@@ -536,10 +560,8 @@ export class FanotifyGroup extends AnonFile {
     return q.answer;
   }
   private withdraw(e: FanEvent): void {
-    this.open.delete(e);
-    const i = this.events.indexOf(e);
-    if (i < 0) return;
-    this.events.splice(i, 1);
+    if (this.open.delete(e)) return;
+    this.unlink(e);
     e.path?.release();
   }
   private static decide(e: FanEvent, answer: number): void {
@@ -551,18 +573,24 @@ export class FanotifyGroup extends AnonFile {
   // Reading and answering
   // -------------------------------------------------------------------------
 
-  private recordsOf(e: FanEvent, pidfd: number): Uint8Array[] {
-    const out: Uint8Array[] = [];
+  /** Measure before opening descriptors, then write the same layout into one buffer. */
+  private layout(e: FanEvent, w?: StructWriter, pidfd = -1): number {
+    let total = METADATA_SIZE;
     const file = (type: number, id: FileId | null, fsid: readonly [number, number], name: ByteString | null): void => {
       const handle = id?.handle ?? NO_HANDLE;
       const { length } = handle.bytes;
       const size = Math.ceil((20 + length + (name === null ? 0 : name.length + 1)) / 4) * 4;
-      const w = new StructWriter(size).u8(type).u8(0).u16(size).u32(fsid[0]).u32(fsid[1]).u32(length).u32(handle.type).raw(handle.bytes);
-      if (name !== null) w.str(name, size - 20 - length);
-      out.push(w.bytes);
+      total += size;
+      if (!w) return;
+      w.u8(type).u8(0).u16(size).u32(fsid[0]).u32(fsid[1]).u32(length).u32(handle.type).raw(handle.bytes);
+      if (name !== null) w.str(name, name.length);
+      // Clear the terminator and padding left by the previous record.
+      w.bytes.fill(0, w.pos, total);
+      w.at(total);
     };
     if (e.error) {
-      out.push(new StructWriter(12).u8(INFO_ERROR).u8(0).u16(12).u32(e.error.errno).u32(e.error.count).bytes);
+      total += 12;
+      w?.u8(INFO_ERROR).u8(0).u16(12).u32(e.error.errno).u32(e.error.count);
       file(INFO_FID, e.object, e.error.fsid, null);
     } else {
       if (e.mask & FAN_RENAME) {
@@ -574,34 +602,40 @@ export class FanotifyGroup extends AnonFile {
       }
       if (e.object) file(INFO_FID, e.object, e.object.fsid, null);
     }
-    if (e.range) out.push(new StructWriter(24).u8(INFO_RANGE).u8(0).u16(24).u32(0).u64(e.range.offset).u64(e.range.count).bytes);
-    if (e.mount) out.push(new StructWriter(16).u8(INFO_MNT).u8(0).u16(16).u32(0).u64(e.mount).bytes);
-    if (this.settings & FAN_REPORT_PIDFD) out.push(new StructWriter(8).u8(INFO_PIDFD).u8(0).u16(8).u32(pidfd).bytes);
-    return out;
-  }
-  private sizeOf(e: FanEvent): number {
-    return this.recordsOf(e, 0).reduce((n, r) => n + r.length, METADATA_SIZE);
+    if (e.range) {
+      total += 24;
+      w?.u8(INFO_RANGE).u8(0).u16(24).u32(0).u64(e.range.offset).u64(e.range.count);
+    }
+    if (e.mount) {
+      total += 16;
+      w?.u8(INFO_MNT).u8(0).u16(16).u32(0).u64(e.mount);
+    }
+    if (this.settings & FAN_REPORT_PIDFD) {
+      total += 8;
+      w?.u8(INFO_PIDFD).u8(0).u16(8).u32(pidfd);
+    }
+    return total;
   }
 
   override read(task: TaskContext, buf: IoBuf, _at: number, nonBlocking: boolean): Maybe<number> {
-    if (this.events.length > 0) return this.give(task as Task, buf);
+    if (this.first) return this.give(task as Task, buf);
     if (nonBlocking || this.nonBlocking) return fail(EAGAIN);
     return this.waitAndGive(task as Task, buf);
   }
   private *waitAndGive(t: Task, buf: IoBuf): Blocking<number> {
-    while (this.events.length === 0) if ((yield* t.sleep(this.waiting)) === 'signal') return -RESTART_IF_ALLOWED;
+    while (!this.first) if ((yield* t.sleep(this.waiting)) === 'signal') return -RESTART_IF_ALLOWED;
     return this.give(t, buf);
   }
   private give(t: Task, buf: IoBuf): number {
     let done = 0;
-    while (this.events.length > 0) {
-      const e = this.events[0]!;
-      const size = this.sizeOf(e);
+    while (this.first) {
+      const e = this.first;
+      const size = this.layout(e);
       if (buf.left < size) {
         if (done === 0) fail(EINVAL);
         break;
       }
-      this.events.shift();
+      this.unlink(e);
       if (e.mask & FAN_Q_OVERFLOW) this.overflowed = false;
       try {
         this.giveOne(t, buf, e, size);
@@ -635,9 +669,10 @@ export class FanotifyGroup extends AnonFile {
       const visible = e.pid !== null && (!this.restricted || own);
       const pid = visible ? Math.max(0, e.pid!.in(t.pidRef.ns)) : 0;
       if (this.settings & FAN_REPORT_PIDFD) pidfd = this.pidfdFor(t, e.pid, pid);
-      const w = new StructWriter(size).u32(size).u8(3).u8(0).u16(METADATA_SIZE).u64(e.mask >>> 0).u32(fd).u32(pid);
-      for (const r of this.recordsOf(e, pidfd)) w.raw(r);
-      if (buf.put(w.bytes) < size) fail(14);
+      if (!this.record || this.record.bytes.length < size) this.record = new StructWriter(size);
+      const w = this.record.at(0).u32(size).u8(3).u8(0).u16(METADATA_SIZE).u64(e.mask >>> 0).u32(fd).u32(pid);
+      this.layout(e, w, pidfd);
+      if (buf.put(w.bytes.length === size ? w.bytes : w.bytes.subarray(0, size)) < size) fail(14);
     } catch (error) {
       if (fd >= 0) t.files.close(fd);
       if (pidfd >= 0) t.files.close(pidfd);
@@ -689,14 +724,14 @@ export class FanotifyGroup extends AnonFile {
   }
 
   override poll(): number {
-    return this.events.length > 0 ? POLLIN | POLLRDNORM : 0;
+    return this.first ? POLLIN | POLLRDNORM : 0;
   }
   override pollQueues(): readonly WaitQueue[] {
     return [this.waiting];
   }
   override ioctl(task: TaskContext, request: number, arg: number): number {
     if (request !== FIONREAD) return fail(ENOTTY);
-    task.mem.writeU32(arg, this.events.length * METADATA_SIZE);
+    task.mem.writeU32(arg, this.queued * METADATA_SIZE);
     return 0;
   }
   override fdInfo(): string {
@@ -724,10 +759,14 @@ export class FanotifyGroup extends AnonFile {
   protected override release(): void {
     this.closed = true;
     for (const m of [...this.marks.values()]) this.removeMark(m);
-    for (const e of [...this.open, ...this.events]) if (e.question) FanotifyGroup.decide(e, 0);
-    for (const e of this.events) e.path?.release();
-    this.events = [];
+    for (const e of this.open) FanotifyGroup.decide(e, 0);
     this.open.clear();
+    while (this.first) {
+      const e = this.first;
+      this.unlink(e);
+      if (e.question) FanotifyGroup.decide(e, 0);
+      e.path?.release();
+    }
     this.user.groups--;
     this.all.groups.delete(this);
   }
