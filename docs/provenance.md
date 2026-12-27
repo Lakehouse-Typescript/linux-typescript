@@ -113,6 +113,7 @@ This table names the document behind each part.
 | Events of processes, statistics of tasks | `Documentation/driver-api/connector.rst`, `Documentation/accounting/taskstats.rst` and `taskstats-struct.rst`, layouts of the Go packages vishvananda/netlink (Apache-2.0) and golang.org/x/sys (BSD), messages of a real 6.18 system |
 | System calls that a program handles itself | `Documentation/admin-guide/syscall-user-dispatch.rst`, programs run on a real 6.18 system |
 | Program input, output, stream ownership and cleanup | Local Node and Chromium experiments with Web Streams, reusable byte arrays and controlled transfer acknowledgements |
+| Queued process streams and partial terminal reads | Existing TypeScript work queue and terminal byte queue, checked with Alpine cat, controlled output bursts and short copies in guest memory |
 | Guest memory after shutdown | Local Node heap snapshots and repeated boots with weak references to guest memory |
 | Init exit status and console completion | Short-lived Alpine init programs in Node, over a message channel and in Chromium, plus CLI runs with redirected output |
 | Startup and shutdown cleanup | Local experiments with missing mounts, shared host file handles, failed port forwards and interrupted atomic writes on a persistent disk |

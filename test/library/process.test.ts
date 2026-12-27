@@ -140,6 +140,28 @@ test('exec releases input when the reader closes and ignores output after the re
 
 const spec: StartSpec = { argv: ['cat'], cwd: '/', env: {}, user: '', terminal: null, window: WINDOW };
 
+test('queued output keeps chunk order and returns the unread credit once on cancel', async () => {
+  const guest = program();
+  const p = new RunningProcess(guest.backend, spec, () => {});
+  const reader = p.stdout.getReader();
+  const e = guest.events;
+  e.started(1, 0, '');
+  for (let i = 0; i < 2048; i++) e.output(1, Uint8Array.of(i, i >> 8));
+  assert.equal(guest.credits.length, 0);
+  for (let i = 0; i < 1025; i++) {
+    const { value } = await reader.read();
+    assert.deepEqual(value, Uint8Array.of(i, i >> 8));
+  }
+  assert.deepEqual(guest.credits.splice(0), Array(1025).fill(2));
+  e.output(1, Uint8Array.of(42));
+  await reader.cancel();
+  assert.deepEqual(guest.credits, [1023 * 2 + 1]);
+  e.output(1, Uint8Array.of(1, 2, 3));
+  e.closed(1);
+  assert.deepEqual(guest.credits, [1023 * 2 + 1, 3]);
+  assert.equal((await reader.read()).done, true);
+});
+
 function controlled() {
   let events!: StartEvents;
   let pending = 0, peak = 0, kills = 0, credit = 0;

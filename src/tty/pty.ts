@@ -36,8 +36,7 @@ export class Pty implements TerminalPort {
   readonly terminal: Terminal;
   readonly fs: DevPts;
   readonly inode: MemInode;
-  private chunks: Uint8Array[] = [];
-  private held = 0;
+  private readonly pending = new ByteQueue();
   /** Typed at the controlling side, for when the terminal has room. */
   private readonly typed = new ByteQueue();
   private passing = false;
@@ -83,18 +82,17 @@ export class Pty implements TerminalPort {
   }
   flush(input: boolean, output: boolean): void {
     if (input) this.typed.clear();
-    if (!output || this.held <= OUT_OF_REACH) return;
+    if (!output || this.waiting <= OUT_OF_REACH) return;
     const kept = new KernelBuf(new Uint8Array(OUT_OF_REACH));
     this.pull(kept);
-    this.chunks = [kept.bytes];
-    this.held = OUT_OF_REACH;
+    this.pending.clear();
+    this.pending.push(kept.bytes);
   }
   /** The same, asked by the controlling side. */
   flushFar(input: boolean, output: boolean): void {
     if (output) this.typed.clear();
     if (!input) return;
-    this.chunks = [];
-    this.held = 0;
+    this.pending.clear();
     this.roomQueue.wakeAll(POLLOUT | POLLWRNORM);
   }
 
@@ -104,12 +102,11 @@ export class Pty implements TerminalPort {
     return t;
   }
   room(): number {
-    return CAPACITY - this.held;
+    return CAPACITY - this.waiting;
   }
   output(b: Uint8Array): void {
     if (!this.masterOpen) return;
-    this.chunks.push(b.slice());
-    this.held += b.length;
+    this.pending.push(b);
     this.dataQueue.wakeAll(POLLIN | POLLRDNORM);
   }
   notice(bits: number): void {
@@ -121,20 +118,14 @@ export class Pty implements TerminalPort {
     this.dataQueue.wakeAll(POLLHUP | POLLIN);
   }
   get waiting(): number {
-    return this.held;
+    return this.pending.length;
   }
   pull(buf: IoBuf): number {
-    let done = 0;
-    while (buf.left > 0 && this.chunks.length > 0) {
-      const c = this.chunks[0]!;
-      const n = buf.put(c.length > buf.left ? c.subarray(0, buf.left) : c);
-      done += n;
-      if (n < c.length) this.chunks[0] = c.subarray(n);
-      else this.chunks.shift();
-      if (n === 0) break;
-    }
-    this.held -= done;
+    if (buf.left === 0 || this.waiting === 0) return 0;
+    // A short copy is a successful read. Retrying its tail could lose that count.
+    const done = buf.put(this.pending.peek(buf.left));
     if (done > 0) {
+      this.pending.drop(done);
       this.terminal.sendEcho();
       this.roomQueue.wakeAll(POLLOUT | POLLWRNORM);
     }

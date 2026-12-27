@@ -17,6 +17,7 @@ import type { OpenFile } from '../fs/vfs.ts';
 import { walk } from '../fs/walk.ts';
 import type { ByteString } from '../lib/bytes.ts';
 import { concat, fromBytes } from '../lib/bytes.ts';
+import { Queue } from '../lib/queue.ts';
 import { AddressSpace } from '../mm/address-space.ts';
 import { Cgroup } from './cgroup.ts';
 import { CAPS_NONE, Cred } from './cred.ts';
@@ -74,7 +75,7 @@ export interface ProgramEvents {
 /** From outside into the machine. */
 class Inlet {
   readonly queue = new WaitQueue();
-  readonly chunks: Uint8Array[] = [];
+  readonly chunks = new Queue<Uint8Array>();
   pending = 0;
   ended = false;
 }
@@ -448,25 +449,24 @@ export class Outside {
     const queues = [input.queue, ...file.pollQueues()];
     const unread = (): boolean => (file.poll(t) & (POLLERR | POLLHUP)) !== 0;
     let hinted = false;
+    // Keep the cursor across partial writes and waits for room.
+    let buf: KernelBuf | undefined;
     while (!unread()) {
-      let chunk = input.chunks[0];
-      if (!chunk && input.ended) {
+      if (!buf) {
+        const chunk = input.chunks.shift();
         const { pty } = program;
-        // The way to say "end" to a program that reads from a terminal.
-        if (!pty || hinted || !(pty.terminal.termios.lflag & ICANON)) {
-          if (!pty) break;
+        if (chunk) buf = new KernelBuf(chunk);
+        else if (input.ended && !pty) break;
+        else if (input.ended && pty && !hinted && (pty.terminal.termios.lflag & ICANON)) {
+          // Type the end-of-file character once on a canonical terminal.
+          hinted = true;
+          buf = new KernelBuf(Uint8Array.of(pty.terminal.termios.cc[VEOF]!));
+        } else {
           yield* t.sleep(queues);
           continue;
         }
-        hinted = true;
-        chunk = Uint8Array.of(pty.terminal.termios.cc[VEOF]!);
-        input.chunks.push(chunk);
       }
-      if (!chunk) {
-        yield* t.sleep(queues);
-        continue;
-      }
-      const buf = new KernelBuf(chunk);
+      const before = buf.pos;
       try {
         yield* settle(file.write(t, buf, 0, true));
       } catch (e) {
@@ -476,13 +476,13 @@ export class Outside {
         yield* t.sleep(queues);
         continue;
       }
-      if (buf.left > 0) input.chunks[0] = chunk.subarray(buf.pos);
-      else input.chunks.shift();
+      const n = buf.pos - before;
+      if (buf.left === 0) buf = undefined;
       if (!hinted) {
-        this.io.stdinBytesTotal += buf.pos;
-        this.io.pendingInputBytes -= buf.pos;
-        input.pending -= buf.pos;
-        events.taken(buf.pos);
+        this.io.stdinBytesTotal += n;
+        this.io.pendingInputBytes -= n;
+        input.pending -= n;
+        events.taken(n);
       }
     }
     this.clearInput(input);
@@ -494,7 +494,7 @@ export class Outside {
     this.io.pendingInputBytes -= input.pending;
     input.pending = 0;
     input.ended = true;
-    input.chunks.length = 0;
+    input.chunks.clear();
   }
 
   /** Pass on what programs write. */

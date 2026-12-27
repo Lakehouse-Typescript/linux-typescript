@@ -1,5 +1,13 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { PAGE_SIZE } from '../../src/cpu/layout.ts';
+import { walk } from '../../src/fs/walk.ts';
+import { nodeHost } from '../../src/host/node.ts';
+import { createKernel, memoryRoot, startInit } from '../../src/kernel/boot.ts';
+import { EFAULT } from '../../src/kernel/errno.ts';
+import { KernelBuf, UserBuf } from '../../src/kernel/iobuf.ts';
+import { PROT_READ, PROT_WRITE } from '../../src/mm/vma.ts';
+import { DevPts } from '../../src/tty/pty.ts';
 import { inside, online } from '../library/support.ts';
 import { Puppet } from '../support/puppet.ts';
 
@@ -10,6 +18,34 @@ const TIOCSLCKTRMIOS = 0x5457;
 const [EPERM, EIO, EAGAIN] = [-1, -5, -11];
 const ECHO = 8;
 const options = { skip: !(await online()) && 'Docker Hub cannot be reached' };
+
+test('a short terminal read leaves exactly the unread bytes, even across writes', (t) => {
+  const kernel = createKernel({ host: nodeHost(), memoryMB: 64, interpretOnly: true });
+  t.after(() => kernel.halt());
+  const task = startInit(kernel, memoryRoot(kernel));
+  const { sb } = walk(task, '/dev/pts').mount;
+  assert.ok(sb instanceof DevPts);
+  const pty = sb.open(task);
+  const capacity = pty.room();
+  const start = 0x10000;
+  task.space!.map({ start, length: PAGE_SIZE, prot: PROT_READ | PROT_WRITE });
+  const end = start + PAGE_SIZE;
+  const data = Uint8Array.of(1, 2, 3, 4, 5, 6);
+  for (const n of [2, 3, 4]) {
+    pty.output(data.subarray(0, 3));
+    pty.output(data.subarray(3));
+    assert.throws(() => pty.pull(UserBuf.of(task.mem, end, 6)), { errno: EFAULT });
+    assert.equal(pty.waiting, 6);
+    assert.equal(pty.pull(UserBuf.of(task.mem, end - n, 6)), n);
+    assert.deepEqual(task.mem.read(end - n, n), data.subarray(0, n));
+    assert.equal(pty.waiting, 6 - n);
+    const rest = new KernelBuf(new Uint8Array(6 - n));
+    assert.equal(pty.pull(rest), 6 - n);
+    assert.deepEqual(rest.bytes, data.subarray(n));
+    assert.equal(pty.waiting, 0);
+    assert.equal(pty.room(), capacity);
+  }
+});
 
 /** Both sides of a new terminal. The answers are those of a real 6.18 system. */
 class Pair {

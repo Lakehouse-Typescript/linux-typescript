@@ -130,6 +130,23 @@ test('stdin accepts reusable buffers and offset views', options, async () => {
   }
 });
 
+test('a partial pipe write stays ahead of queued input and counts each byte once', options, async () => {
+  const before = (await linux.stats()).io;
+  const cat = linux.spawn(['cat']);
+  const output = new Response(cat.stdout).bytes();
+  const writer = cat.stdin.getWriter();
+  const large = 3 * 65536 + 7;
+  const bytes = Uint8Array.from({ length: large + 2049 }, (_, i) => i * 71);
+  await writer.write(bytes.subarray(0, large));
+  for (let i = large; i < bytes.length; i++) await writer.write(bytes.subarray(i, i + 1));
+  await writer.close();
+  assert.deepEqual(await output, bytes);
+  assert.equal((await cat.done).exitCode, 0);
+  const { io } = await linux.stats();
+  assert.equal(io.stdinBytesTotal - before.stdinBytesTotal, bytes.length);
+  assert.equal(io.pendingInputBytes, 0);
+});
+
 test('a stream can hand over successive slices of a reusable Node buffer', options, async () => {
   const block = Buffer.allocUnsafe(8197).subarray(5);
   let next = 65;

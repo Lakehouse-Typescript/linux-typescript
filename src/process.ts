@@ -1,6 +1,7 @@
 /** Programs in a machine, as streams and promises. */
 import type { ExecOptions, ExecResult, ExitStatus, LinuxProcess, TerminalSize } from './api.ts';
 import { kernelError, LinuxError } from './error.ts';
+import { Queue } from './lib/queue.ts';
 import type { Backend, Started, StartEvents, StartSpec } from './machine/backend.ts';
 import { signalName, signalNumber } from './machine/signals.ts';
 import type { WinSize } from './tty/termios.ts';
@@ -80,7 +81,7 @@ class Input {
 /** Output that waits until somebody reads it. */
 class Output {
   readonly stream: ReadableStream<Uint8Array>;
-  private readonly chunks: Uint8Array[] = [];
+  private readonly chunks = new Queue<Uint8Array>();
   private readonly more: (n: number) => void;
   private controller: ReadableStreamDefaultController<Uint8Array> | null = null;
   private reader: (() => void) | null = null;
@@ -103,7 +104,11 @@ class Output {
         },
         cancel: () => {
           this.ignored = true;
-          for (const c of this.chunks.splice(0)) this.more(c.length);
+          // A single credit lets a worker resume without one message per discarded chunk.
+          let unread = 0;
+          for (const c of this.chunks) unread += c.length;
+          this.chunks.clear();
+          if (unread) this.more(unread);
           this.reader?.();
         },
       },
