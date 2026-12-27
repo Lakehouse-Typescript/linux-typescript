@@ -11,6 +11,7 @@ import { VEOF, ICANON } from '../tty/termios.ts';
 import type { DentryNode } from '../fs/dentry.ts';
 import { PathRef } from '../fs/mount.ts';
 import { makePipe, PipeFile } from '../fs/pipe.ts';
+import { RegularFile } from '../fs/regular.ts';
 import { isDir, O_CREAT, O_RDONLY, O_RDWR, O_TRUNC, O_WRONLY } from '../fs/vfs.ts';
 import type { OpenFile } from '../fs/vfs.ts';
 import { walk } from '../fs/walk.ts';
@@ -166,9 +167,35 @@ function powerOffSignal(p: Process): number {
   return SIGTERM;
 }
 
+/** Keep one small parsed account file per machine. Always read it again, even
+ * when its size and timestamps match: a mount or its contents can change. */
+class AccountTable {
+  private text = '';
+  private rows: string[][] = [];
+
+  *read(t: Task, path: string): Blocking<string[][]> {
+    let text: string;
+    try {
+      text = fromBytes(yield* readWhole(t, path));
+    } catch (e) {
+      if (e instanceof Errno) return [];
+      throw e;
+    }
+    if (text === this.text) return this.rows;
+    const rows = text.split('\n').filter((l) => l !== '' && !l.startsWith('#')).map((l) => l.split(':'));
+    if (text.length <= PIECE) {
+      this.text = text;
+      this.rows = rows;
+    }
+    return rows;
+  }
+}
+
 export class Outside {
   private readonly kernel: Kernel;
   private readonly workers: PidNamespace;
+  private readonly passwd = new AccountTable();
+  private readonly groups = new AccountTable();
   private readonly group: Cgroup;
   /** Workers have no memory of their own, this one is empty. */
   private space: AddressSpace | null = null;
@@ -364,22 +391,13 @@ export class Outside {
   /** Take on the identity of a user, as in "USER" of a container image. Returns the home directory. */
   private *become(t: Task, user: string): Blocking<string> {
     const [name = '', groupName] = user.split(':');
-    const table = function* (path: string): Blocking<string[][]> {
-      try {
-        const text = fromBytes(yield* readWhole(t, path));
-        return text.split('\n').filter((l) => l !== '' && !l.startsWith('#')).map((l) => l.split(':'));
-      } catch (e) {
-        if (e instanceof Errno) return [];
-        throw e;
-      }
-    };
     const isNumber = (s: string): boolean => /^\d+$/.test(s);
-    const users = yield* table('/etc/passwd');
+    const users = yield* this.passwd.read(t, '/etc/passwd');
     const wanted = name === '' ? '0' : name;
     const entry = users.find((u) => u[0] === wanted) ?? users.find((u) => isNumber(wanted) && u[2] === wanted);
     if (!entry && !isNumber(wanted)) fail(EINVAL);
     const uid = entry ? Number(entry[2]) : Number(wanted);
-    const groups = yield* table('/etc/group');
+    const groups = yield* this.groups.read(t, '/etc/group');
     let gid = entry ? Number(entry[3]) : 0;
     let more: number[] = [];
     if (groupName) {
@@ -592,16 +610,19 @@ export function* readWhole(t: Task, path: ByteString, offset = 0, length = Infin
   try {
     const parts: Uint8Array[] = [];
     for (let at = offset; length > 0; ) {
-      // Files in /proc have no size, so this goes on until nothing comes.
+      // Probe EOF with one byte on regular files, including host files that
+      // might have grown. Files in /proc can report zero size and still have data.
       const known = file.inode.size - at;
-      const buf = new KernelBuf(new Uint8Array(Math.min(length, known > 0 ? Math.min(known + 1, 2 ** 24) : PIECE)));
+      const room = file instanceof RegularFile ? Math.max(1, known) : known > 0 ? known + 1 : PIECE;
+      const buf = new KernelBuf(new Uint8Array(Math.min(length, room, 2 ** 24)));
       const n = yield* patiently(t, () => file.read(t, buf, at, false));
       if (n <= 0) break;
-      parts.push(buf.bytes.subarray(0, n));
+      parts.push(n === buf.bytes.length ? buf.bytes : buf.bytes.subarray(0, n));
       at += n;
       length -= n;
     }
-    return parts.length === 1 ? parts[0]!.slice() : concat(parts);
+    if (parts.length === 1 && parts[0]!.length === parts[0]!.buffer.byteLength) return parts[0]!;
+    return concat(parts);
   } finally {
     file.drop();
   }

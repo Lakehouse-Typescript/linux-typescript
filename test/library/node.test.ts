@@ -165,3 +165,28 @@ test('a persistent disk snapshot sees dirty files and stays independent', option
 test('invalid JIT budgets fail before boot', async () => {
   for (const n of [-1, Infinity, 1.5, NaN]) await assert.rejects(boot({ jit: { maxCodeBytes: n } }), { code: 'EINVAL' });
 });
+
+test('concurrent launches see same-size account file edits and removals', options, async () => {
+  const guest = await boot({ memory: 64, network: false });
+  try {
+    const accounts = async (n: number) => {
+      await guest.files.write('/etc/passwd', `alice:x:100${n}:2000::/home/alice:/bin/sh\n`);
+      await guest.files.write('/etc/group', `staff:x:300${n}:alice\n`);
+    };
+    const check = async (n: number) => {
+      const result = await guest.exec('id -u; id -G', { user: 'alice' });
+      assert.equal(result.exitCode, 0);
+      assert.equal(result.stdout, `100${n}\n2000 300${n}\n`);
+    };
+    for (const n of [1, 2]) {
+      await accounts(n);
+      await Promise.all(Array.from({ length: 8 }, () => check(n)));
+    }
+    await guest.files.remove('/etc/group');
+    await assert.rejects(guest.exec('true', { user: 'alice:staff' }), { code: 'EINVAL' });
+    await guest.files.remove('/etc/passwd');
+    await assert.rejects(guest.exec('true', { user: 'alice' }), { code: 'EINVAL' });
+  } finally {
+    await guest.shutdown();
+  }
+});

@@ -1,12 +1,15 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { PAGE_SIZE } from '../../src/cpu/layout.ts';
+import { RegularFile } from '../../src/fs/regular.ts';
 import { O_RDWR } from '../../src/fs/vfs.ts';
 import { nodeHost } from '../../src/host/node.ts';
 import { createKernel, memoryRoot, startInit } from '../../src/kernel/boot.ts';
 import { EBADF, EBUSY, EINVAL, EMFILE } from '../../src/kernel/errno.ts';
 import { EventFile } from '../../src/kernel/eventfd.ts';
 import { FdTable } from '../../src/kernel/files.ts';
+import { KernelBuf } from '../../src/kernel/iobuf.ts';
+import { readWhole, writeWhole } from '../../src/kernel/outside.ts';
 import { fdCalls } from '../../src/kernel/sys/fd.ts';
 import { settle } from '../../src/kernel/wait.ts';
 import { PROT_READ, PROT_WRITE } from '../../src/mm/vma.ts';
@@ -127,4 +130,23 @@ test('pselect6 checks closed descriptors up to FDSize, even after the highest on
   const child = files.copy();
   assert.equal(child.capacity, 64);
   child.drop();
+});
+
+test('a whole regular file uses its own buffer and a small EOF probe', async (t) => {
+  const k = createKernel({ host: nodeHost(), memoryMB: 64, interpretOnly: true });
+  startInit(k, memoryRoot(k));
+  const data = Uint8Array.of(1, 2, 3, 4);
+  await k.outside.run('write', (task) => writeWhole(task, '/sample', data));
+  const reads = t.mock.method(RegularFile.prototype, 'read');
+  const read = (offset = 0, length = Infinity) => k.outside.run('read', (task) => readWhole(task, '/sample', offset, length));
+  const result = await read();
+  assert.deepEqual(result, data);
+  const buffers = reads.mock.calls.map((call) => (call.arguments[1] as KernelBuf).bytes);
+  assert.equal(result, buffers[0]);
+  assert.equal(buffers[1]!.length, 1);
+  result.fill(0);
+  assert.deepEqual(await read(1, 2), Uint8Array.of(2, 3));
+  assert.deepEqual(await read(4), new Uint8Array());
+  assert.deepEqual(await read(5), new Uint8Array());
+  assert.ok((await k.outside.run('proc', (task) => readWhole(task, '/proc/meminfo'))).length > 1);
 });
