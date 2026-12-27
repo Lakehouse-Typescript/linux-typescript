@@ -5,7 +5,10 @@ import { inside, online } from '../library/support.ts';
 import { Puppet } from '../support/puppet.ts';
 
 const [MOUNT, UMOUNT2, OPENAT, CLOSE, READ, WRITE, VMSPLICE, SPLICE, PIPE2] = [40, 39, 56, 57, 63, 64, 75, 76, 59];
-const [ENOENT, ENODEV, ENOSYS] = [2, 19, 38];
+const [GETDENTS64, MPROTECT] = [61, 226];
+// Consecutive offsets round to the same JavaScript number.
+const COOKIE_BASE = 1n << 60n;
+const [ENOENT, EFAULT, ENODEV, ENOSYS] = [2, 14, 19, 38];
 const POSIX_ACL = 1 << 20;
 const [DIRECTORY, FILE] = [0o40755, 0o100644];
 const OPS: Record<number, string> = {
@@ -13,10 +16,10 @@ const OPS: Record<number, string> = {
 };
 
 /** One 64-bit number after the other, or two 32-bit numbers in the place of one. */
-function numbers(...list: (number | [number, number])[]): Uint8Array {
+function numbers(...list: (number | bigint | [number, number])[]): Uint8Array {
   const v = new DataView(new ArrayBuffer(list.length * 8));
   list.forEach((n, i) => {
-    if (typeof n === 'number') return v.setBigUint64(i * 8, BigInt(n), true);
+    if (!Array.isArray(n)) return v.setBigUint64(i * 8, BigInt(n), true);
     v.setUint32(i * 8, n[0], true);
     v.setUint32(i * 8 + 4, n[1], true);
   });
@@ -111,13 +114,16 @@ class Server {
         file!.bytes = bytes;
         return numbers([size, 0]);
       }
-      case 'READDIR':
-        return joined(...files.slice(at).map(({ name }, i) => {
+      case 'READDIR': {
+        const offset = v.getBigUint64(8, true);
+        const first = offset === 0n ? 0 : Number(offset - COOKIE_BASE);
+        return joined(...files.slice(first).map(({ name }, i) => {
           const entry = new Uint8Array(24 + Math.ceil(name.length / 8) * 8);
-          entry.set(numbers(at + i + 2, at + i + 1, [name.length, 8]));
+          entry.set(numbers(first + i + 2, COOKIE_BASE + BigInt(first + i + 1), [name.length, 8]));
           entry.set(new TextEncoder().encode(name), 24);
           return entry;
         }));
+      }
       case 'FLUSH':
       case 'RELEASE':
       case 'RELEASEDIR':
@@ -144,6 +150,27 @@ describe('FUSE', { skip: !(await online()) && 'Docker Hub cannot be reached' }, 
   test('a program serves files', async () => {
     assert.equal(await sh('ls /m; cat /m/hello; cat /m/none'), "box\nhello\nHello world\ncat: can't open '/m/none': No such file or directory\n");
     assert.equal(await sh('stat -c "%s %a %h %i" /m/hello; grep -c " /m fuse " /proc/mounts'), '12 644 1 2\n1\n');
+  });
+
+  test('getdents64 retries at the exact 64-bit offset after a partial copy', async () => {
+    const p = await Puppet.start(linux);
+    try {
+      const fd = await p.call(OPENAT, [-100, '/m', 0, 0]);
+      assert.ok(fd >= 0);
+      const end = Puppet.at(4);
+      assert.equal(await p.call(MPROTECT, [end, 4096, 0]), 0);
+      assert.equal(await p.call(GETDENTS64, [fd, end - 32, 4096]), 32);
+      const first = await p.peek(end - 32, 32);
+      assert.equal(word(first.subarray(19)), 'hello');
+      assert.equal(new DataView(first.buffer).getBigUint64(8, true), COOKIE_BASE + 1n);
+      assert.equal(await p.call(GETDENTS64, [fd, end, 4096]), -EFAULT);
+      const next = new Uint8Array(24);
+      assert.equal(await p.call(GETDENTS64, [fd, next, next.length]), 24);
+      assert.equal(word(next.subarray(19)), 'box');
+      assert.equal(new DataView(next.buffer).getBigUint64(8, true), COOKIE_BASE + 2n);
+    } finally {
+      await p.end();
+    }
   });
 
   test('others write to them', async () => {

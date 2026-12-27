@@ -591,11 +591,11 @@ export class FuseDirectory extends DirectoryFile {
     this.handle = handle;
     handle.taken = true;
   }
-  private get position(): bigint {
+  override get position(): bigint {
     return Number(this.at) === this.pos ? this.at : (this.exact.get(this.pos) ?? BigInt(this.pos));
   }
-  private moveTo(at: bigint): void {
-    this.at = at;
+  override set position(at: number | bigint) {
+    this.at = BigInt(at);
     this.pos = Number(at);
   }
   override seek(_task: TaskContext, offset: number, whence: number, exact = BigInt(offset)): number {
@@ -603,7 +603,7 @@ export class FuseDirectory extends DirectoryFile {
     if (whence === SEEK_CUR) at += this.position;
     else if (whence !== SEEK_SET && whence !== SEEK_END) fail(EINVAL);
     if (at < 0n || at >= 1n << 63n) fail(EINVAL);
-    this.moveTo(at);
+    this.position = at;
     return this.at as unknown as number;
   }
   override list(_parentIno: number, emit: EntryEmit, room = 32768): void {
@@ -618,7 +618,7 @@ export class FuseDirectory extends DirectoryFile {
       const next = Number(e.next);
       if (!Number.isSafeInteger(next)) this.exact.set(next, e.next);
       if (!emit(e.name, e.ino, e.type, e.next as unknown as number)) return;
-      this.moveTo(e.next);
+      this.position = e.next;
     }
   }
   private fromCache(at: bigint): ListEntry[] | null {

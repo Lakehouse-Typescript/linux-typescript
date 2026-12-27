@@ -39,6 +39,7 @@ This table names the document behind each part.
 | tmpfs, page cache, regular files | tmpfs(5), read(2), write(2), fallocate(2), mmap(2), posix_fadvise(2) |
 | Cached reads and short overwrites | Existing TypeScript page cache and IoBuf. Compared pwritev with a faulting second buffer on Linux 6.18.64 and in a RISC-V guest |
 | Sparse tmpfs seeks | Designed here from the resident and swapped page maps. Checked SEEK_DATA and SEEK_HOLE in a guest and measured with `tools/tmpfs-bench.ts` |
+| Directory reads and retries | Compared getdents64 at a protected page boundary on Linux 6.18.64. Checked 64-bit directory offsets with a FUSE server in a RISC-V guest and measured batches with `tools/getdents-bench.ts` |
 | tmpfs directory positions | Designed here from the existing tmpfs and DirectoryFile code, measured with `tools/tmpfs-bench.ts` |
 | Page cache ranges for writeback, eviction and ext4 FIEMAP | Designed here from the existing page cache and measured with `tools/ext4-bench.ts` |
 | ext4, ext3, ext2: layout, journal, checksums | the kernel documents on the ext4 disk layout and on ext4 mount options, ext4(5), mke2fs(8), images made and checked with mke2fs, debugfs, dumpe2fs and e2fsck |

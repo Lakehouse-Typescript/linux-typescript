@@ -8,7 +8,7 @@ import {
   isDir, isReg, O_APPEND, O_DSYNC, O_PATH, O_SYNC, S_IFBLK, S_IFIFO, S_IFMT, SEEK_HOLE,
 } from '../../fs/vfs.ts';
 import type { OpenFile } from '../../fs/vfs.ts';
-import { StructWriter } from '../../lib/struct.ts';
+import { StructReader, StructWriter } from '../../lib/struct.ts';
 import {
   EACCES,
   EAGAIN, EBADF, EFAULT, EFBIG, EINVAL, EISDIR, ENODEV, ENOENT, ENOTDIR, EOPNOTSUPP, EOVERFLOW, EPERM, ESPIPE, EXDEV, Errno, fail, EPIPE, ETXTBSY,
@@ -19,6 +19,7 @@ import { CAP_FOWNER } from '../cred.ts';
 import { MAY_WRITE, permitted } from '../../fs/walk.ts';
 import { KernelBuf, UserBuf } from '../iobuf.ts';
 import type { IoBuf, IoVec } from '../iobuf.ts';
+import type { Kernel } from '../kernel.ts';
 import { RLIMIT_FSIZE } from '../limits.ts';
 import { SIGPIPE, SIGXFSZ } from '../signals.ts';
 import type { Task } from '../task.ts';
@@ -523,37 +524,74 @@ function* vmsplice(t: Task, fd: number, vecs: number, count: number, flags: numb
 // Directories
 // ---------------------------------------------------------------------------
 
+// A synchronous listing borrows one batch. A nested call gets its own.
+const dirBuffers = new WeakMap<Kernel, StructWriter | undefined>();
+
+/** Only on a fault. Padding after the terminating NUL need not be writable. */
+function copiedEntries(f: DirectoryFile, bytes: Uint8Array, copied: number, before: number | bigint): number {
+  const r = new StructReader(bytes);
+  let done = 0;
+  let last = -1;
+  while (done + 20 <= copied) {
+    const size = r.at(done + 16).u16();
+    if (done + size > copied && bytes.indexOf(0, done + 19) >= copied) break;
+    last = done;
+    done += size;
+  }
+  f.position = last < 0 ? before : r.at(last + 8).big();
+  return done;
+}
+
 function getdents(t: Task, fd: number, addr: number, count: number): number {
   const f = t.files.get(fd);
   if (!(f instanceof DirectoryFile)) return fail(ENOTDIR);
-  if ((f.path!.dentry as { lost?: boolean }).lost) fail(ENOENT);
-  const room = Math.min(count >>> 0, 1 << 20);
-  const w = new StructWriter(room);
-  let tooSmall = false;
   const place = placeOf(f);
+  if (place.dentry.lost) fail(ENOENT);
+  const room = Math.min(count >>> 0, 1 << 20);
   const up = place.dentry === t.fs.root.dentry && place.mount === t.fs.root.mount ? place.dentry : dirAbove(place);
-  const before = f.pos;
-  f.list(up.inode.ino, (name, ino, type, next) => {
-    const size = Math.ceil((19 + name.length + 1) / 8) * 8;
-    if (w.pos + size > room) {
-      tooSmall = w.pos === 0;
-      return false;
-    }
-    const start = w.pos;
-    w.u64(ino).u64(next).u16(size).u8(type).str(name, size - 19);
-    w.at(start + size);
-    return true;
-  }, room);
-  if (tooSmall) fail(EINVAL);
+  const mem = t.mem;
+  const w = dirBuffers.get(t.kernel) ?? new StructWriter(32768);
+  dirBuffers.set(t.kernel, undefined);
+  const start = f.position;
+  let before = start;
+  let done = 0;
+  const flush = (): boolean => {
+    const batch = w.bytes.subarray(0, w.pos);
+    const n = mem.writeSome(addr + done, batch);
+    const full = n === batch.length;
+    done += full ? n : copiedEntries(f, batch, n, before);
+    before = f.position;
+    // Names need a NUL and clean padding on the next pass.
+    batch.fill(0);
+    w.at(0);
+    if (!done) fail(EFAULT);
+    return full;
+  };
   try {
-    t.mem.write(addr, w.bytes.subarray(0, w.pos));
+    f.list(up.inode.ino, (name, ino, type, next) => {
+      const size = (20 + name.length + 7) & ~7;
+      if (done + w.pos + size > room) {
+        if (done + w.pos === 0) fail(EINVAL);
+        return false;
+      }
+      if (w.pos + size > w.bytes.length && !flush()) return false;
+      w.u64(ino).u64(next).u16(size).u8(type).str(name, size - 19);
+      return true;
+    }, room);
+    if (w.pos) flush();
   } catch (e) {
-    f.pos = before;
+    f.position = start;
     throw e;
+  } finally {
+    if (w.pos) {
+      w.bytes.fill(0, 0, w.pos);
+      w.at(0);
+    }
+    dirBuffers.set(t.kernel, w);
   }
-  if (f.path) t.touchAtime(place);
+  t.touchAtime(place);
   t.kernel.filesystems.touched(f, false);
-  return w.pos;
+  return done;
 }
 function dirAbove(place: ReturnType<typeof placeOf>): (typeof place)['dentry'] {
   let { mount, dentry } = place;

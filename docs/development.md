@@ -35,6 +35,7 @@ node src/cli.ts run alpine
 | `node tools/files-bench.ts` | copying, listing and marking sparse and dense file descriptor tables |
 | `node tools/inotify-bench.ts` | speed of file notification bursts and FIONREAD |
 | `node tools/fanotify-bench.ts` | CPU time to queue and read bursts of named file events |
+| `node tools/getdents-bench.ts` | CPU time per getdents64 scan of small and large tmpfs directories with different buffer sizes |
 | `node tools/tmpfs-bench.ts` | time to walk data and holes in sparse files and read directories on tmpfs |
 | `node tools/riscv-tests.ts` | the official instruction tests, from a checkout with binaries |
 | `node tools/ltp.ts` | the Linux Test Project, from a build for riscv64 |

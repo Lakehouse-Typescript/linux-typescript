@@ -277,6 +277,14 @@ export class Limited implements IoBuf {
 export type EntryEmit = (name: ByteString, ino: number, type: number, next: number) => boolean;
 
 export class DirectoryFile extends OpenFile {
+  /** Save and restore a directory position, even when it needs all 64 bits. */
+  get position(): number | bigint {
+    return this.pos;
+  }
+  set position(at: number | bigint) {
+    this.pos = Number(at);
+  }
+
   override get seekable(): boolean {
     return true;
   }
