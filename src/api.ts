@@ -223,3 +223,4 @@ export interface Linux extends AsyncDisposable {
   /** Ask all programs to end, store everything and switch off. After `timeout` milliseconds (default 2000) programs are killed. */
   shutdown(options?: { timeout?: number }): Promise<void>;
 }
+export { isLinuxError } from './error-catalog.ts';

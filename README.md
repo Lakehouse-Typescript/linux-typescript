@@ -101,9 +101,10 @@ document.body.textContent = (await linux.exec('uname -a')).stdout;
 
 ## Handle errors
 
-Import `LinuxError` and `isLinuxError` from
-`linux-typescript/errors`. Use `isLinuxError(error, 'ENOENT')` to narrow a caught value and its
-`code` in TypeScript. The guard checks the error class and the exact code.
+Import `LinuxError` and `isLinuxError` from `linux-typescript` or
+`linux-typescript/errors`. Use `isLinuxError(error, 'ENOENT')` to narrow a
+caught value and its `code` in TypeScript. The guard checks the error class
+and the exact code.
 
 ## Exercise memory mappings
 
