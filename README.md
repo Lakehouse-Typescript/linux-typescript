@@ -105,6 +105,17 @@ Import `LinuxError` and `isLinuxError` from
 `linux-typescript/errors`. Use `isLinuxError(error, 'ENOENT')` to narrow a caught value and its
 `code` in TypeScript. The guard checks the error class and the exact code.
 
+## Exercise memory mappings
+
+Compare a mapping that crosses a gap with one that ends at a file boundary.
+The memory suite also checks range arithmetic and process creation under
+memory pressure.
+
+```sh
+npm ci
+node --experimental-strip-types --test test/kernel/memory.test.ts
+```
+
 ## License
 
 Apache-2.0
