@@ -10,7 +10,8 @@ import { nodeHost } from '../../src/host/node.ts';
 import { configOf, DiskBuilder, packDisk } from '../../src/image/build.ts';
 import { emptyConfig } from '../../src/image/config.ts';
 import { fillDisk } from '../../src/image/convert.ts';
-import { packTar } from '../../src/image/tar.ts';
+import { packTar, TarReader } from '../../src/image/tar.ts';
+import type { TarEntry } from '../../src/image/tar.ts';
 import { concat } from '../../src/lib/bytes.ts';
 import { bytes, memoryDisk, random } from './support.ts';
 
@@ -177,6 +178,39 @@ test('after a crash, a sparse disk has everything from before the last flush', (
       for (let s = 0; s < CHUNK; s += 512) assert.ok(got[s] === flushed[k] || written.get(k)?.has(got[s]!), `chunk ${k}: ${got[s]} instead of ${flushed[k]}`);
     }
   }
+});
+
+test('late whiteouts keep new nested files after reopening an ext4 image', async () => {
+  const disk = memoryDisk(1 << 30);
+  const builder = new DiskBuilder(nodeHost(), disk);
+  const layer = (files: Parameters<typeof packTar>[0]): Promise<number> => builder.addLayer((async function* () {
+    const tar = packTar(files);
+    for (let i = 0; i < tar.length; i += 127) yield tar.subarray(i, i + 127);
+  })(), { whiteouts: true });
+  await layer([{ name: 'a/b/c/old' }, { name: 'd/e/old' }, { name: 'outside' }]);
+  await layer([
+    { name: 'a/b', mode: 0o040750, mtime: 123n }, { name: 'a/b/c/new', data: bytes('new') },
+    { name: 'd/e/link', link: 'a/b/c/new', hard: true },
+    { name: 'a/.wh..wh..opq' }, { name: '.wh.d' }, { name: 'd/e/later' },
+  ]);
+  builder.finish(null);
+  const entries = new Map<string, TarEntry>();
+  const content: Uint8Array[] = [];
+  const reader = new TarReader({
+    entry(e) { entries.set(e.name, e); },
+    data(chunk) { content.push(chunk.slice()); },
+    done() {},
+  });
+  for (const part of packDisk(nodeHost(), disk)) reader.write(part);
+  reader.end();
+  const paths = [...entries.values()].filter((e) => e.type !== '5').map((e) => e.name);
+  assert.deepEqual(paths.sort(), ['./a/b/c/new', './d/e/later', './d/e/link', './outside']);
+  assert.equal(entries.get('./a/b/')?.mode, 0o750);
+  assert.equal(entries.get('./a/b/')?.mtime, 123n);
+  const pair = [entries.get('./a/b/c/new')!, entries.get('./d/e/link')!];
+  assert.deepEqual(pair.map((e) => e.type).sort(), ['0', '1']);
+  assert.equal(pair.find((e) => e.type === '1')!.link, pair.find((e) => e.type === '0')!.name);
+  assert.deepEqual(concat(content), bytes('new'));
 });
 
 for (const [size, variable] of [['', 'A=ü'], [' and a long config', `A=${'ü'.repeat(9000)}`]] as const) test(`a built disk${size} passes e2fsck and gives back its files`, () => {

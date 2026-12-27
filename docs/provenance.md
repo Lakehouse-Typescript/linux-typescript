@@ -84,6 +84,7 @@ This table names the document behind each part.
 | Archive input and temporary storage | Local file descriptor counts across repeated image imports, controlled async iterators and the existing scratch storage interface |
 | Short archive reads | Plain and gzip images with pax names, using a Node buffer refilled between reads and a decoder that queues input |
 | Container images | OCI image, distribution and image layout specifications, the token authentication document of the distribution project, the image format that `docker save` documents |
+| Whiteouts in image layers | [OCI image layer changesets](https://github.com/opencontainers/image-spec/blob/main/layer.md#whiteouts), checked with named and opaque markers before and after nested entries on tmpfs and ext4 |
 | Sparse disks | an own format, described in `src/fs/sparse-disk.ts` |
 | Shared directories | lstat(2), openat(2), statfs(2), the volumes chapter of the Docker manual, trials with a real host |
 | The proc filesystem | proc(5), user_namespaces(7) on id maps, the kernel documents on proc and the sysctl directories; layouts compared with the output of a real 6.18 system |

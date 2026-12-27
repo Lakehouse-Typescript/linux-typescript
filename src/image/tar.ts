@@ -214,23 +214,6 @@ export interface TarOptions {
   whiteouts?: boolean;
 }
 
-function removeAll(dir: Inode, name: ByteString, victim: Inode): void {
-  if (!isDir(victim.mode)) return dir.unlink(name, victim);
-  clear(victim);
-  dir.rmdir(name, victim);
-}
-function clear(dir: Inode, keep: (name: ByteString) => boolean = () => false): void {
-  const names: ByteString[] = [];
-  dir.iterate(2, (name) => names.push(name) > 0);
-  for (const n of names) {
-    if (keep(n)) continue;
-    const victim = dir.lookup(n)!;
-    victim.pin();
-    removeAll(dir, n, victim);
-    victim.unpin();
-  }
-}
-
 /**
  * Puts the entries of an archive into a filesystem, straight into its inodes.
  * Links in the archive are never followed, so nothing lands outside of `root`.
@@ -243,8 +226,8 @@ export class TarUnpacker implements TarSink {
   private readonly dirs = new Map<string, Inode>();
   /** Filling a directory changes its times, so they are set at the end. */
   private readonly times = new Map<Inode, bigint>();
-  /** What came from this archive. A whiteout only hides what was there before. */
-  private readonly fresh = new Set<string>();
+  /** Paths added by this layer, and any attributes it supplied for directories. */
+  private readonly fresh = new Map<ByteString, Set<ByteString> | null>();
   private file: Inode | null = null;
   private at = 0;
   private after: (() => void) | null = null;
@@ -284,20 +267,50 @@ export class TarUnpacker implements TarSink {
     this.dirs.set(key, next);
     return next;
   }
-  /** A directory and everything below it is gone. */
-  private forget(path: string): void {
-    for (const [key, dir] of [...this.dirs]) {
-      if (key !== path && !key.startsWith(`${path}/`)) continue;
-      this.dirs.delete(key);
-      this.times.delete(dir);
-      dir.unpin();
+  private remember(key: ByteString, h: TarEntry): void {
+    this.fresh.set(key, h.type === '5' && h.xattrs.size ? new Set(h.xattrs.keys()) : null);
+    // Archives can omit the directory entries leading to a new file.
+    for (let end = key.lastIndexOf('/'); end > 0; end = key.lastIndexOf('/', end - 1)) {
+      const parent = key.slice(0, end);
+      if (this.fresh.has(parent)) break;
+      this.fresh.set(parent, null);
     }
   }
-  private remove(dir: Inode, path: string, name: ByteString, victim: Inode): void {
-    victim.pin();
-    if (isDir(victim.mode)) this.forget(path);
-    removeAll(dir, name, victim);
-    victim.unpin();
+  private clear(dir: Inode, prefix: ByteString, whiteout: boolean): void {
+    const names: ByteString[] = [];
+    dir.iterate(2, (name) => names.push(name) > 0);
+    for (const name of names) this.remove(dir, prefix + name, name, whiteout);
+  }
+  private remove(dir: Inode, path: ByteString, name: ByteString, whiteout: boolean, victim?: Inode): void {
+    const attrs = whiteout ? this.fresh.get(path) : undefined;
+    if (attrs !== undefined) {
+      // Every new directory is pinned. New files need no lookup at all.
+      const kept = this.dirs.get(path);
+      if (!kept) return;
+      // Keep the new children and attributes, even if the directory itself was reused.
+      this.clear(kept, path + '/', true);
+      for (const key of kept.listXattr()) if (!attrs?.has(key)) kept.removeXattr(key);
+      if (!this.times.has(kept)) {
+        // Without a directory header, use the defaults of a newly created parent.
+        const now = BigInt(Date.now()) * 1_000_000n;
+        kept.setAttributes({ mode: 0o755, uid: 0, gid: 0, atime: now, mtime: now });
+      }
+      return;
+    }
+    const old = victim ?? dir.lookup(name);
+    if (!old) return;
+    old.pin();
+    try {
+      if (!isDir(old.mode)) return dir.unlink(name, old);
+      this.clear(old, path + '/', false);
+      dir.rmdir(name, old);
+      if (this.dirs.delete(path)) {
+        this.times.delete(old);
+        old.unpin();
+      }
+    } finally {
+      old.unpin();
+    }
   }
 
   entry(h: TarEntry): void {
@@ -317,19 +330,17 @@ export class TarUnpacker implements TarSink {
     if (this.whiteouts && last.startsWith('.wh.')) {
       const prefix = key.slice(0, key.length - last.length);
       if (last === '.wh..wh..opq') {
-        for (const name of [...this.dirs.keys()]) if (name.startsWith(prefix) && name !== '' && !this.fresh.has(name)) this.forget(name);
-        clear(dir, (name) => this.fresh.has(prefix + name));
+        this.clear(dir, prefix, true);
       } else {
         const name = last.slice(4);
-        const gone = dir.lookup(name);
-        if (gone && !this.fresh.has(prefix + name)) this.remove(dir, prefix + name, name, gone);
+        this.remove(dir, prefix + name, name, true);
       }
       return;
     }
     const before = dir.lookup(last);
     const keeps = before !== null && h.type === '5' && isDir(before.mode);
-    if (before && !keeps) this.remove(dir, key, last, before);
-    this.fresh.add(key);
+    if (before && !keeps) this.remove(dir, key, last, false, before);
+    if (this.whiteouts) this.remember(key, h);
     let made: Inode;
     switch (h.type) {
       case '5':
@@ -382,6 +393,7 @@ export class TarUnpacker implements TarSink {
     for (const dir of this.dirs.values()) dir.unpin();
     this.dirs.clear();
     this.times.clear();
+    this.fresh.clear();
   }
 }
 

@@ -99,6 +99,39 @@ test('layers hide what lower layers brought', () => {
   assert.equal(find(root, 'd/new')!.size, 3);
 });
 
+for (const marker of ['.wh..wh..opq', '.wh.assets']) {
+  test(`${marker} hides only lower entries, even below a directory reused by the new layer`, () => {
+    const root = emptyRoot();
+    const layer = (files: Parameters<typeof packTar>[0]): number => unpackTar(packTar(files), root, { whiteouts: true });
+    for (const explicit of [true, false]) for (const early of [true, false]) {
+      const base = `case-${explicit}-${early}`;
+      const path = `${base}/assets`;
+      layer([
+        { name: path, mode: 0o040700, uid: 12, mtime: 456n, xattrs: new Map([['user.old', bytes('old')]]) },
+        { name: path + '/js/old' }, { name: path + '/obsolete/file' }, { name: base + '/sibling' },
+      ]);
+      const additions = [
+        ...(explicit ? [{ name: path, mode: 0o040750, uid: 42, mtime: 123n, xattrs: new Map([['user.new', bytes('new')]]) }] : []),
+        { name: path + '/js/new', data: bytes('new') }, { name: path + '/empty', mode: DIR },
+      ];
+      const whiteout = { name: base + '/' + marker };
+      layer(early ? [whiteout, ...additions] : [...additions, whiteout]);
+      assert.equal(find(root, path + '/js/new')?.size, 3, base);
+      assert.ok(!find(root, path + '/js/old'), base);
+      assert.ok(!find(root, path + '/obsolete'), base);
+      assert.ok(find(root, path + '/empty'), base);
+      assert.equal(!!find(root, base + '/sibling'), marker === '.wh.assets', base);
+      assert.ok(!find(root, whiteout.name));
+      const dir = find(root, path)!;
+      assert.equal(dir.mode, explicit ? 0o040750 : DIR, base);
+      assert.equal(dir.uid, explicit ? 42 : 0, base);
+      assert.deepEqual(dir.listXattr(), explicit ? ['user.new'] : [], base);
+      if (explicit) assert.equal(dir.mtime, 123n);
+      else assert.notEqual(dir.mtime, 456n);
+    }
+  });
+}
+
 test('names cannot lead out of the directory', () => {
   const root = emptyRoot();
   const inside = root.mkdir('inside', 0o755, { uid: 0, gid: 0 });
