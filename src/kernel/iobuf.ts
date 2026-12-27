@@ -123,6 +123,10 @@ export class UserBuf extends IoBuf {
   override get left(): number {
     return this.rest;
   }
+  /** Bytes remaining in the current iovec, for files that handle each write separately. */
+  get segmentLength(): number {
+    return (this.vecs[this.index]?.length ?? 0) - this.offset;
+  }
   override aligned(n: number): boolean {
     return this.vecs.every((v) => v.length === 0 || (v.addr % n === 0 && v.length % n === 0));
   }

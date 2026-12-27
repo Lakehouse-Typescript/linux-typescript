@@ -3,6 +3,7 @@ import { AnonFile } from '../fs/anon.ts';
 import { StructWriter } from '../lib/struct.ts';
 import type { TaskContext } from './context.ts';
 import { EAGAIN, ECANCELED, EFAULT, EINVAL, ENOTTY, Errno, fail, RESTART_IF_ALLOWED } from './errno.ts';
+import { UserBuf } from './iobuf.ts';
 import type { IoBuf } from './iobuf.ts';
 import type { Kernel } from './kernel.ts';
 import type { Timer } from './services.ts';
@@ -10,12 +11,19 @@ import { lowestSignal, SI_TIMER, UNBLOCKABLE } from './signals.ts';
 import type { SigInfo, SigSet } from './signals.ts';
 import type { Task } from './task.ts';
 import { steadyClock } from './timers.ts';
-import { POLLERR, POLLIN, POLLOUT, POLLRDNORM, POLLWRNORM, WaitQueue } from './wait.ts';
+import { POLLERR, POLLIN, POLLOUT, POLLRDNORM, POLLWRNORM, settle, WaitQueue } from './wait.ts';
 import type { Blocking, Maybe } from './wait.ts';
 
 const MAX = 0xfffffffffffffffen;
 
+/** Only the synchronous copy uses these bytes. A sleeping writer holds its own bigint. */
+class CounterBuffer {
+  readonly bytes = new Uint8Array(8);
+  readonly view = new DataView(this.bytes.buffer);
+}
+
 export class EventFile extends AnonFile {
+  private buffer: CounterBuffer | null = null;
   private count: bigint;
   private readonly semaphore: boolean;
   private readonly queue = new WaitQueue();
@@ -30,7 +38,10 @@ export class EventFile extends AnonFile {
     const value = this.semaphore ? 1n : this.count;
     this.count -= value;
     this.queue.wakeAll(POLLOUT | POLLWRNORM);
-    return buf.put(new StructWriter(8).u64(value).bytes);
+    const { bytes, view } = this.buffer ??= new CounterBuffer();
+    view.setBigUint64(0, value, true);
+    if (buf.put(bytes) !== 8) fail(EFAULT);
+    return 8;
   }
   override read(task: TaskContext, buf: IoBuf, _at: number, nonBlocking: boolean): Maybe<number> {
     if (buf.left < 8) fail(EINVAL);
@@ -49,22 +60,43 @@ export class EventFile extends AnonFile {
     this.queue.wakeAll(POLLIN | POLLRDNORM | mark);
   }
   override write(task: TaskContext, buf: IoBuf, _at: number, nonBlocking: boolean): Maybe<number> {
-    if (buf.left < 8) fail(EINVAL);
-    const value = new DataView(buf.takeAll(8).buffer).getBigUint64(0, true);
+    if (buf instanceof UserBuf && buf.segmentLength !== buf.left) return this.writeVector(task, buf, nonBlocking);
+    if (buf.left !== 8) fail(EINVAL);
+    return this.writeOne(task, buf, nonBlocking);
+  }
+  // Linux calls eventfd_write once per iovec. A later error leaves earlier writes in place.
+  private *writeVector(task: TaskContext, buf: UserBuf, nonBlocking: boolean): Blocking<number> {
+    let done = 0;
+    while (buf.left) {
+      if (buf.segmentLength !== 8) return done || fail(EINVAL);
+      try {
+        const n = yield* settle(this.writeOne(task, buf, nonBlocking));
+        if (n < 0) return done || n;
+        done += n;
+      } catch (e) {
+        if (done && e instanceof Errno) break;
+        throw e;
+      }
+    }
+    return done;
+  }
+  private writeOne(task: TaskContext, buf: IoBuf, nonBlocking: boolean): Maybe<number> {
+    const { bytes, view } = this.buffer ??= new CounterBuffer();
+    if (buf.take(bytes) !== 8) fail(EFAULT);
+    const value = view.getBigUint64(0, true);
     if (value > MAX) fail(EINVAL);
-    const put = (): number => {
-      this.count += value;
-      if (value > 0n) this.queue.wakeAll(POLLIN | POLLRDNORM);
-      return 8;
-    };
-    const fits = (): boolean => this.count + value <= MAX;
-    if (fits()) return put();
+    if (this.count + value <= MAX) return this.add(value);
     if (nonBlocking || this.nonBlocking) return fail(EAGAIN);
-    const { queue } = this;
-    return (function* (): Blocking<number> {
-      while (!fits()) if ((yield* task.sleep(queue)) === 'signal') return -RESTART_IF_ALLOWED;
-      return put();
-    })();
+    return this.waitAndAdd(task, value);
+  }
+  private *waitAndAdd(task: TaskContext, value: bigint): Blocking<number> {
+    while (this.count + value > MAX) if ((yield* task.sleep(this.queue)) === 'signal') return -RESTART_IF_ALLOWED;
+    return this.add(value);
+  }
+  private add(value: bigint): number {
+    this.count += value;
+    this.queue.wakeAll(POLLIN | POLLRDNORM);
+    return 8;
   }
   override poll(): number {
     let mask = 0;

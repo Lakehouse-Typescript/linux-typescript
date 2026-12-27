@@ -108,6 +108,21 @@ test('deletion, last close and stale readiness leave the other events in order',
   for (const [i, file] of files.entries()) if (i !== 2) file.drop();
 });
 
+test('a zero eventfd write wakes an edge-triggered waiter when the counter is readable', () => {
+  const ep = new EpollFile(kernel, O_RDWR);
+  const file = new EventFile(kernel, 1, false, O_RDWR);
+  try {
+    add(ep, 1, file, POLLIN | EPOLLET);
+    assert.deepEqual(wait(ep), [1n]);
+    assert.deepEqual(wait(ep), []);
+    assert.equal(file.write(task, new KernelBuf(new Uint8Array(8)), 0, true), 8);
+    assert.deepEqual(wait(ep), [1n]);
+  } finally {
+    file.drop();
+    ep.drop();
+  }
+});
+
 test('a late readiness reply cannot restore a removed interest', () => {
   class Delayed extends EventFile {
     override *askReady(): Generator<undefined, void, undefined> {

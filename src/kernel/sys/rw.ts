@@ -14,6 +14,7 @@ import {
   EAGAIN, EBADF, EFAULT, EFBIG, EINVAL, EISDIR, ENODEV, ENOENT, ENOTDIR, EOPNOTSUPP, EOVERFLOW, EPERM, ESPIPE, EXDEV, Errno, fail, EPIPE, ETXTBSY,
   RESTART_IF_ALLOWED,
 } from '../errno.ts';
+import { EventFile } from '../eventfd.ts';
 import { FS_TRUNCATE } from '../landlock.ts';
 import { CAP_FOWNER } from '../cred.ts';
 import { MAY_WRITE, permitted } from '../../fs/walk.ts';
@@ -126,7 +127,19 @@ function vectored(t: Task, fd: number, vecs: number, count: number, at: number |
   const f = t.files.get(fd);
   if (at !== null && !f.seekable) fail(ESPIPE);
   if (write ? !f.writable : !f.readable) fail(EBADF);
-  return transfer(t, f, new UserBuf(t.mem, readVecs(t.mem, vecs, count)), at, flags, write);
+  const parts = readVecs(t.mem, vecs, count);
+  const buf = new UserBuf(t.mem, parts);
+  // Linux completes an empty readv or writev before calling the file's I/O handler.
+  if (!buf.left) {
+    account(t, 0, write);
+    return 0;
+  }
+  if (write && f instanceof EventFile) {
+    if (flags & ~RWF_HIPRI) fail(EOPNOTSUPP);
+    // The first scalar write sees even a leading empty iovec. UserBuf skips it.
+    if (parts[0]!.length === 0) fail(EINVAL);
+  }
+  return transfer(t, f, buf, at, flags, write);
 }
 
 /** RWF_NOWAIT: only what is in memory already, see preadv2(2). */
