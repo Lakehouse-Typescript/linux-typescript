@@ -99,6 +99,12 @@ document.body.textContent = (await linux.exec('uname -a')).stdout;
 
 [Whole systems](docs/systems.md) · [How it works](docs/architecture.md) · [Where the code comes from](docs/provenance.md) · [Development](docs/development.md)
 
+## Handle errors
+
+Import `LinuxError` and `isLinuxError` from
+`linux-typescript/errors`. Use `isLinuxError(error, 'ENOENT')` to narrow a caught value and its
+`code` in TypeScript. The guard checks the error class and the exact code.
+
 ## License
 
 Apache-2.0
