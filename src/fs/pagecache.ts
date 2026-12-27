@@ -37,6 +37,8 @@ export class PageCache {
   private hand: Iterator<[index: number, frame: number]> | null = null;
   /** Pages in swap by index, as entries of a page table. */
   private away: Map<number, number> | null = null;
+  /** Built only when a seek crosses a large hole. Includes pages in swap. */
+  private ordered: number[] | null = null;
 
   constructor(phys: PhysMem, inode: Inode, permanent = false) {
     this.phys = phys;
@@ -76,7 +78,26 @@ export class PageCache {
     return this.away !== null && this.away.has(index);
   }
 
-  private add(index: number, frame: number): void {
+  /** First allocated page in [from, end), or end if the rest is a hole. */
+  nextIndex(from: number, end: number): number {
+    if (!this.ordered) {
+      const list = [...this.frames.keys()];
+      if (this.away) for (const i of this.away.keys()) list.push(i);
+      this.ordered = list.sort((a, b) => a - b);
+    }
+    const list = this.ordered;
+    let lo = 0;
+    let hi = list.length;
+    while (lo < hi) {
+      const mid = Math.floor((lo + hi) / 2);
+      if (list[mid]! < from) lo = mid + 1;
+      else hi = mid;
+    }
+    return Math.min(list[lo] ?? end, end);
+  }
+
+  private add(index: number, frame: number, fromSwap = false): void {
+    if (!fromSwap) this.ordered = null;
     if (this.frames.size === 0) this.phys.caches.add(this);
     this.frames.set(index, frame);
     this.pay(frame, 1);
@@ -133,7 +154,7 @@ export class PageCache {
       throw e;
     }
     this.forgetSwapped(index, entry);
-    this.add(index, frame);
+    this.add(index, frame, true);
     return frame;
   }
   private forgetSwapped(index: number, entry: number): void {
@@ -197,6 +218,7 @@ export class PageCache {
 
   /** Forget pages in [from, to), dirty or not, and take them out of all mappings. */
   drop(from = 0, to = Infinity): void {
+    this.ordered = null;
     const forget = (index: number, frame: number): void => {
       for (const u of this.users) u.unmapPage(index, false);
       this.remove(index);
@@ -265,7 +287,7 @@ export class PageCache {
       if (entry === 0) return false;
       (this.away ??= new Map()).set(index, entry);
       phys.swap.caches.add(this);
-    }
+    } else this.ordered = null;
     this.remove(index);
     phys.put(frame);
     return true;

@@ -313,8 +313,14 @@ export class MemInode extends Inode {
   }
   override seekHole(offset: number, hole: boolean): number {
     const pages = this.pages!;
+    const first = Math.floor(offset / PAGE_SIZE);
     const end = Math.ceil(this.size / PAGE_SIZE);
-    for (let i = Math.floor(offset / PAGE_SIZE); i < end; i++) {
+    for (let i = first; i < end; i++) {
+      // For nearby data, probing a few pages is cheaper than indexing the file.
+      if (!hole && i >= first + 16) {
+        i = pages.nextIndex(i, end);
+        if (i === end) break;
+      }
       if (this.isHole(pages, i) === hole) return Math.max(offset, i * PAGE_SIZE);
     }
     return hole ? this.size : -1;

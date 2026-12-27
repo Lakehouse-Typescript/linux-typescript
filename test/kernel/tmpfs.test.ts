@@ -1,9 +1,12 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { DirectoryFile } from '../../src/fs/regular.ts';
-import { MemFs, TmpFsType } from '../../src/fs/tmpfs.ts';
+import { PAGE_SIZE } from '../../src/cpu/layout.ts';
+import { MemoryDisk } from '../../src/fs/block.ts';
+import { DirectoryFile, readPages, RegularFile, writePages } from '../../src/fs/regular.ts';
+import { FALLOC_FL_KEEP_SIZE, FALLOC_FL_PUNCH_HOLE, MemFs, TmpFsType } from '../../src/fs/tmpfs.ts';
 import type { Inode } from '../../src/fs/vfs.ts';
-import { FakeKernel } from '../support/fake.ts';
+import { KernelBuf, UserBuf } from '../../src/kernel/iobuf.ts';
+import { FakeKernel, FakeMemory } from '../support/fake.ts';
 
 const owner = { uid: 0, gid: 0 };
 
@@ -19,6 +22,83 @@ function names(dir: Inode, cookie = 2): string[] {
   dir.iterate(cookie, (name) => out.push(name) > 0);
   return out;
 }
+
+test('a short write into a tmpfs hole stores the accessible bytes and keeps the tail zero', () => {
+  const file = directory(0).create('sparse', 0o100644, owner, 0);
+  file.resize(PAGE_SIZE);
+  const mem = new FakeMemory(PAGE_SIZE);
+  mem.bytes.fill(7);
+  const buf = UserBuf.of(mem, PAGE_SIZE - 597, PAGE_SIZE);
+  assert.equal(writePages(file, buf, 0), 597);
+  assert.equal(buf.left, PAGE_SIZE - 597);
+  assert.equal(file.size, PAGE_SIZE);
+  const out = new KernelBuf(new Uint8Array(PAGE_SIZE).fill(1));
+  assert.equal(readPages(file, out, 0), PAGE_SIZE);
+  assert.deepEqual(out.bytes, new Uint8Array(PAGE_SIZE).fill(7, 0, 597));
+});
+
+test('tmpfs seeks skip large gaps and follow writes, preallocation, punched holes and truncation', () => {
+  const file = directory(0).create('sparse', 0o100644, owner, 0);
+  const pages = file.pages!;
+  const far = 2 ** 45;
+  const near = 2 ** 32;
+  const put = (at: number) => writePages(file, new KernelBuf(Uint8Array.of(0)), at);
+  put(far + 17);
+  file.allocate(0, near, PAGE_SIZE);
+  // A linear walk to the last page would need more than 8 billion probes.
+  const has = pages.has.bind(pages);
+  let probes = 0;
+  pages.has = (i) => {
+    assert.ok(++probes < 1024, 'walked the gap page by page');
+    return has(i);
+  };
+  assert.equal(file.seekHole(1, false), far);
+  assert.equal(file.seekHole(near + 1, true), near + 1);
+  assert.equal(file.seekHole(far + 1, false), far + 1);
+  assert.equal(file.seekHole(far, true), file.size);
+  put(near + 7);
+  assert.equal(file.seekHole(1, false), near);
+  assert.equal(file.seekHole(near + 1, true), near + PAGE_SIZE);
+  put(near / 2);
+  assert.equal(file.seekHole(1, false), near / 2);
+  file.allocate(FALLOC_FL_PUNCH_HOLE | FALLOC_FL_KEEP_SIZE, near / 2, PAGE_SIZE);
+  assert.equal(file.seekHole(1, false), near);
+  pages.truncate(near);
+  file.resize(near);
+  file.resize(far + 1);
+  assert.equal(file.seekHole(0, false), -1);
+});
+
+test('tmpfs seeks find swapped pages without reading them and forget discarded swap slots', () => {
+  const dir = directory(0);
+  const file = dir.create('sparse', 0o100644, owner, 0);
+  const pages = file.pages!;
+  const swap = pages.phys.swap;
+  const device = new MemoryDisk('swap', 8 * PAGE_SIZE);
+  const backing = new RegularFile(dir.create('swap', 0o100600, owner, 0), null, 0);
+  swap.add({
+    file: backing, device, runs: [{ logical: 0, physical: 0, length: device.size }],
+    last: 7, bad: [], priority: null, discards: false,
+  });
+  const at = 512 * PAGE_SIZE;
+  writePages(file, new KernelBuf(Uint8Array.of(1)), at);
+  assert.equal(pages.swapOut(1), 1);
+  writePages(file, new KernelBuf(Uint8Array.of(2)), at * 2);
+  assert.equal(file.seekHole(0, false), at);
+  assert.equal(file.seekHole(at, true), at + PAGE_SIZE);
+  assert.equal(swap.pagesIn, 0);
+  file.allocate(FALLOC_FL_PUNCH_HOLE | FALLOC_FL_KEEP_SIZE, at, PAGE_SIZE);
+  assert.equal(file.seekHole(0, false), at * 2);
+  assert.equal(pages.swappedCount, 0);
+  assert.equal(pages.swapOut(1), 1);
+  const out = new KernelBuf(new Uint8Array(PAGE_SIZE + 1).fill(3));
+  assert.equal(readPages(file, out, at * 2 - PAGE_SIZE), PAGE_SIZE + 1);
+  assert.deepEqual(out.bytes, new Uint8Array(PAGE_SIZE + 1).fill(2, PAGE_SIZE));
+  assert.equal(swap.pagesIn, 1);
+  assert.equal(pages.count, 1, 'the hole stayed unallocated');
+  assert.equal(file.seekHole(0, false), at * 2);
+  backing.drop();
+});
 
 test('tmpfs readers resume independently across deletions, new names and a rewind', () => {
   const dir = directory(12);

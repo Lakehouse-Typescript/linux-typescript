@@ -40,29 +40,33 @@ const ZEROS = new Uint8Array(PAGE_SIZE);
 /** Read through the page cache. */
 export function readPages(inode: Inode, buf: IoBuf, at: number): number {
   const cache = inode.pages!;
+  const { phys } = cache;
   let done = 0;
   while (buf.left > 0) {
     const pos = at + done;
-    const n = Math.min(buf.left, inode.size - pos, PAGE_SIZE - (pos % PAGE_SIZE));
-    if (n <= 0) break;
     const within = pos % PAGE_SIZE;
+    const n = Math.min(buf.left, inode.size - pos, PAGE_SIZE - within);
+    if (n <= 0) break;
     const index = Math.floor(pos / PAGE_SIZE);
-    // A hole in a file that lives in memory stays one.
-    const hole = cache.permanent && !cache.has(index);
+    const cached = cache.peek(index);
     let got: number;
     let frame = -1;
     try {
-      if (!hole) {
-        frame = cache.load(index);
+      if (cached === undefined && cache.permanent && !cache.isSwapped(index)) {
+        // A hole in a file that lives in memory stays one.
+        got = buf.put(n === PAGE_SIZE ? ZEROS : ZEROS.subarray(0, n));
+      } else {
+        frame = cached ?? cache.load(index);
         // The copy may run into a page fault that evicts cached pages.
-        cache.phys.get(frame);
+        phys.get(frame);
+        const start = frame * PAGE_SIZE + within;
+        got = buf.put(phys.u8.subarray(start, start + n));
       }
-      got = buf.put(hole ? ZEROS.subarray(0, n) : cache.phys.page(frame).subarray(within, within + n));
     } catch (e) {
       if (done > 0) break;
       throw e;
     } finally {
-      if (frame >= 0) cache.phys.put(frame);
+      if (frame >= 0) phys.put(frame);
     }
     done += got;
     if (got < n) break;
@@ -84,27 +88,27 @@ export function writePages(inode: Inode, buf: IoBuf, at: number): number {
     try {
       inode.prepareWrite(pos, n);
       const whole = within === 0 && (n === PAGE_SIZE || pos + n >= inode.size);
-      const known = cache.has(index);
+      const skippedRead = whole && !cache.has(index);
       const frame = whole || index * PAGE_SIZE >= inode.size ? cache.fresh(index) : cache.load(index);
       phys.get(frame);
       try {
         const start = frame * PAGE_SIZE + within;
         got = buf.take(phys.u8.subarray(start, start + n));
+        if (got < n && skippedRead && !cache.permanent && pos + got < inode.size) {
+          // The source faulted after a prefix. Only now do we need the old tail.
+          const old = new Uint8Array(PAGE_SIZE);
+          cache.inode.readPage(index, old);
+          phys.u8.set(old.subarray(got), start + got);
+        }
       } catch (e) {
-        // Nothing was copied into a page that had no content yet: do not keep zeros in place of the real data.
-        if (!known && whole) cache.drop(index, index + 1);
+        // Never expose an incomplete page if the copy or the tail read failed.
+        if (skippedRead) cache.drop(index, index + 1);
         throw e;
       } finally {
         phys.put(frame);
       }
-      if (got < n && !known && whole && got < PAGE_SIZE && inode.size > pos + got) {
-        // A fault in the middle of a page we did not read before. Read it now and copy again next time.
-        cache.drop(index, index + 1);
-        got = 0;
-      } else {
-        phys.onWrite?.(frame);
-        cache.markDirty(index);
-      }
+      phys.onWrite?.(frame);
+      cache.markDirty(index);
     } catch (e) {
       if (done > 0 && e instanceof Errno) break;
       throw e;

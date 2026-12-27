@@ -2,7 +2,10 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { MemoryDisk } from '../../src/fs/block.ts';
 import { formatExt4 } from '../../src/fs/ext4/index.ts';
+import { writePages } from '../../src/fs/regular.ts';
 import { EIO, fail } from '../../src/kernel/errno.ts';
+import { KernelBuf, UserBuf } from '../../src/kernel/iobuf.ts';
+import { FakeMemory } from '../support/fake.ts';
 import type { Ext4Inode } from '../../src/fs/ext4/inode.ts';
 import type { Ext4Super } from '../../src/fs/ext4/filesystem.ts';
 import { MB, ROOT, check, debugfs, dump, fallocate, fsync, get, makeImage, messages, mount, noTools, pattern, read, truncate, write } from './support.ts';
@@ -14,6 +17,60 @@ const open = (fs: Ext4Super, name = 'file'): Ext4Inode => {
 };
 /** Depth of the extent tree. */
 const depth = (inode: Ext4Inode): number => inode.view.getUint16(0x28 + 6, true);
+
+test('a short overwrite of an uncached page keeps both the new prefix and the old tail', () => {
+  const disk = new MemoryDisk('short write', 16 * MB);
+  formatExt4(disk, { blockSize: 1024 });
+  const fs = mount(disk);
+  const file = open(fs);
+  const expected = pattern(4096 + 2300, 1);
+  write(file, 0, expected);
+  fsync(file);
+  const mem = new FakeMemory(8193);
+  mem.bytes.fill(0x5a);
+  // Fail on the first page, then after one complete page, partway into the final page.
+  for (const prefix of [1000, 4096 + 1200]) {
+    file.pages!.drop();
+    const buf = new UserBuf(mem, [{ addr: 1, length: prefix }, { addr: 0, length: 8192 - prefix }]);
+    assert.equal(writePages(file, buf, 0), prefix);
+    assert.equal(buf.left, 8192 - prefix);
+    assert.equal(file.size, expected.length);
+    expected.fill(0x5a, 0, prefix);
+    assert.deepEqual(read(file), expected);
+    fsync(file);
+    file.pages!.drop();
+    assert.deepEqual(read(file), expected);
+  }
+  file.unpin();
+  fs.shutdown();
+});
+
+test('a failed tail read drops the incomplete page and a full overwrite needs no read', () => {
+  const disk = new MemoryDisk('tail read', 16 * MB);
+  formatExt4(disk);
+  const fs = mount(disk);
+  const file = open(fs);
+  const original = pattern(4096, 2);
+  write(file, 0, original);
+  fsync(file);
+  const pages = file.pages!;
+  pages.drop();
+  const free = pages.phys.free;
+  const load = file.readPage;
+  file.readPage = () => fail(EIO);
+  assert.throws(() => writePages(file, UserBuf.of(new FakeMemory(4096), 1, 4096), 0), /EIO/);
+  assert.equal(pages.count, 0);
+  assert.equal(pages.dirtyCount, 0);
+  assert.equal(pages.phys.free, free);
+  file.readPage = load;
+  assert.deepEqual(read(file), original);
+  pages.drop();
+  file.readPage = () => assert.fail('full overwrite read from disk');
+  assert.equal(writePages(file, new KernelBuf(new Uint8Array(4096)), 0), 4096);
+  file.readPage = load;
+  file.unpin();
+  fs.shutdown();
+});
 
 test('what we write can be read by debugfs', { skip: noTools }, () => {
   const disk = makeImage(32 * MB);
