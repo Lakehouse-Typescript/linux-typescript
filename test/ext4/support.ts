@@ -84,7 +84,9 @@ export function makeImage(size: number, args: readonly string[] = ['-t', 'ext4']
   const fd = openSync(path, 'r+');
   ftruncateSync(fd, size);
   closeSync(fd);
-  run('mke2fs', ['-q', '-F', ...args, ...(files ? ['-d', files] : []), path]);
+  // Some mke2fs.conf files switch small images to 1 KiB. The default cases expect 4 KiB.
+  const blocks = args.includes('-b') ? [] : ['-b', '4096'];
+  run('mke2fs', ['-q', '-F', ...blocks, ...args, ...(files ? ['-d', files] : []), path]);
   const disk = loadDisk(path);
   rmSync(path);
   return disk;

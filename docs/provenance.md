@@ -44,6 +44,7 @@ This table names the document behind each part.
 | Page cache ranges for writeback, eviction and ext4 FIEMAP | Designed here from the existing page cache and measured with `tools/ext4-bench.ts` |
 | Writeback retries | Existing page cache and frame accounting, checked by failing ext4 writes, reclaiming clean pages and comparing the data after a retry and remount |
 | ext4, ext3, ext2: layout, journal, checksums | the kernel documents on the ext4 disk layout and on ext4 mount options, ext4(5), mke2fs(8), images made and checked with mke2fs, debugfs, dumpe2fs and e2fsck |
+| Block size of test images | Compared the defaults for small images in Debian's mke2fs.conf with explicit block sizes using e2fsprogs 1.47.2 |
 | ext4: journal write buffer | Designed here from the existing journal, measured with `tools/ext4-bench.ts` and checked with e2fsck |
 | Directory name comparisons and whole-page disk transfers | Local measurements with the ext4 benchmark, checked against directory entries and disk contents |
 | ext4: name hashes | RFC 1320 for MD4, Wheeler and Needham: TEA, a Tiny Encryption Algorithm (1994), compared with the dx_hash command of debugfs |
