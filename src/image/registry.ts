@@ -316,24 +316,31 @@ export class Registry {
 /** Uncompress what is compressed, whatever it is. */
 export async function* inflate(platform: ImagePlatform, chunks: AsyncIterable<Uint8Array>): AsyncGenerator<Uint8Array> {
   const source = chunks[Symbol.asyncIterator]();
-  const first: Uint8Array[] = [];
-  let length = 0;
-  while (length < 4) {
-    const next = await source.next();
-    if (next.done) break;
-    first.push(next.value);
-    length += next.value.length;
-  }
-  const head = Uint8Array.from(first.flatMap((c) => [...c.subarray(0, 4)]));
-  const all = (async function* () {
-    yield* first;
-    for (;;) {
-      const next = await source.next();
-      if (next.done) return;
-      yield next.value;
+  let next: IteratorResult<Uint8Array> | undefined;
+  try {
+    const head = new Uint8Array(4);
+    let prefix = 0;
+    // Keep short reads in head. The source can reuse its buffer on the next read.
+    for (next = await source.next(); !next.done; next = await source.next()) {
+      const room = head.length - prefix;
+      head.set(next.value.subarray(0, room), prefix);
+      if (next.value.length >= room) break;
+      prefix += next.value.length;
     }
-  })();
-  if (head[0] === 0x1f && head[1] === 0x8b) yield* platform.decompress('gzip', all);
-  else if (head[0] === 0x28 && head[1] === 0xb5 && head[2] === 0x2f && head[3] === 0xfd) yield* platform.decompress('zstd', all);
-  else yield* all;
+    let kind: 'gzip' | 'zstd' | undefined;
+    if (head[0] === 0x1f && head[1] === 0x8b) kind = 'gzip';
+    else if (head[0] === 0x28 && head[1] === 0xb5 && head[2] === 0x2f && head[3] === 0xfd) kind = 'zstd';
+    const all = (async function* () {
+      if (prefix) yield head.subarray(0, prefix);
+      while (next && !next.done) {
+        // A decoder can queue several chunks before it consumes the first one.
+        yield kind ? new Uint8Array(next.value) : next.value;
+        next = await source.next();
+      }
+    })();
+    yield* kind ? platform.decompress(kind, all) : all;
+  } finally {
+    // An archive probe only reads one header. A decoder can stop even earlier.
+    if (!next?.done) await source.return?.();
+  }
 }

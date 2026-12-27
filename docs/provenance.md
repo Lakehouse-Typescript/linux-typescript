@@ -71,6 +71,9 @@ This table names the document behind each part.
 | Device files, loop devices | null(4), random(4), loop(4), tty(4), kmsg in the kernel's ABI documents |
 | Limits, machine information | getrlimit(2), sysinfo(2), syslog(2), reboot(2), uname(2), the kernel document on riscv hwprobe |
 | Archives | POSIX.1-2017 pax interchange format, the GNU tar manual |
+| Signed timestamps and large dates in archives | [GNU tar 1.35, Appendix E](https://www.gnu.org/software/tar/manual/tar.pdf#page=222), archives created and listed by GNU tar, and nanosecond round trips through pax |
+| Archive input and temporary storage | Local file descriptor counts across repeated image imports, controlled async iterators and the existing scratch storage interface |
+| Short archive reads | Plain and gzip images with pax names, using a Node buffer refilled between reads and a decoder that queues input |
 | Container images | OCI image, distribution and image layout specifications, the token authentication document of the distribution project, the image format that `docker save` documents |
 | Sparse disks | an own format, described in `src/fs/sparse-disk.ts` |
 | Shared directories | lstat(2), openat(2), statfs(2), the volumes chapter of the Docker manual, trials with a real host |
@@ -115,12 +118,16 @@ This table names the document behind each part.
 | Events of processes, statistics of tasks | `Documentation/driver-api/connector.rst`, `Documentation/accounting/taskstats.rst` and `taskstats-struct.rst`, layouts of the Go packages vishvananda/netlink (Apache-2.0) and golang.org/x/sys (BSD), messages of a real 6.18 system |
 | System calls that a program handles itself | `Documentation/admin-guide/syscall-user-dispatch.rst`, programs run on a real 6.18 system |
 | Program input, output, stream ownership and cleanup | Local Node and Chromium experiments with Web Streams, reusable byte arrays and controlled transfer acknowledgements |
+| Output at the stream window boundary | Existing pipe and terminal readiness flags, checked with Alpine programs filling stdout, stderr and a terminal before the first read |
+| File ranges and ownership of file, archive and console input | Existing file stream range checks and process input conventions, checked with reusable byte views and Alpine in Node and over a message channel |
 | Queued process streams and partial terminal reads | Existing TypeScript work queue and terminal byte queue, checked with Alpine cat, controlled output bursts and short copies in guest memory |
 | Guest memory after shutdown | Local Node heap snapshots and repeated boots with weak references to guest memory |
 | Init exit status and console completion | Short-lived Alpine init programs in Node, over a message channel and in Chromium, plus CLI runs with redirected output |
 | Startup and shutdown cleanup | Local experiments with missing mounts, shared host file handles, failed port forwards and interrupted atomic writes on a persistent disk |
 | Sparse disk recovery | The existing disk format and in-memory simulations of failed flushes and interrupted header writes |
 | File streams, snapshots and group cloning | The existing file operations, sparse disk format and copy-on-write overlays, exercised with independent Alpine guests |
+| Atomic writes during directory moves | Existing directory references and relative file operations, checked with Alpine renames, aborts and persistent disk shutdown |
+| Large directories in the library | Existing directory iteration, checked by listing, packing and removing 150,000 names in a guest tmpfs directory |
 | Machine statistics and workload limits | Existing scheduler, process, descriptor and page accounting, checked with guest shells and the local workload benchmark |
 | Code budgets and module reuse | The local WebAssembly generator, byte comparisons and independent processor tests |
 | Storage failure tests | The existing ext4 crash disk, simulated write and flush errors and e2fsck |

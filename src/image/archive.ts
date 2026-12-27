@@ -1,10 +1,10 @@
 /** Reads images from tar archives: a root filesystem as from `docker export`, or whole images as from `docker save`. */
 import { LinuxError } from '../error.ts';
-import { decodeText, fromBytes } from '../lib/bytes.ts';
+import { cString, decodeText, fromBytes } from '../lib/bytes.ts';
 import { parseConfig } from './config.ts';
 import type { ImageConfig } from './config.ts';
 import { ARCHITECTURE, inflate } from './registry.ts';
-import type { ImagePlatform, Progress } from './registry.ts';
+import type { ImagePlatform, Progress, Scratch } from './registry.ts';
 import { isTar, TarReader } from './tar.ts';
 
 export interface ArchiveContent {
@@ -27,13 +27,16 @@ const IMAGE_FILES = /^(\.\/)?(blobs(\/|$)|[0-9a-f]{64}(\/|\.json$|$)|index\.json
 /** `open` gives the archive from the beginning, compressed or not. */
 export async function readArchive(platform: ImagePlatform, open: () => AsyncIterable<Uint8Array>, onProgress: (p: Progress) => void = () => {}): Promise<ArchiveContent> {
   const plain = (): AsyncIterable<Uint8Array> => inflate(platform, open());
-  let head = new Uint8Array(0);
+  const head = new Uint8Array(512);
+  let have = 0;
   for await (const chunk of plain()) {
-    head = Uint8Array.from([...head, ...chunk.subarray(0, 512 - head.length)]);
-    if (head.length >= 512) break;
+    const part = chunk.subarray(0, head.length - have);
+    head.set(part, have);
+    have += part.length;
+    if (have === head.length) break;
   }
-  if (!isTar(head)) throw new LinuxError('IMAGE_DAMAGED', 'this file is neither a disk image nor a tar archive');
-  const first = fromBytes(head.subarray(0, Math.max(0, head.subarray(0, 100).indexOf(0))));
+  if (have < head.length || !isTar(head)) throw new LinuxError('IMAGE_DAMAGED', 'this file is neither a disk image nor a tar archive');
+  const first = cString(head, 0, 100);
   if (!IMAGE_FILES.test(first)) {
     const only = async function* (): AsyncGenerator<AsyncIterable<Uint8Array>> {
       yield plain();
@@ -42,8 +45,18 @@ export async function readArchive(platform: ImagePlatform, open: () => AsyncIter
     return { config: null, layers: only(), whiteouts: false };
   }
 
-  // Find out where everything is, and keep an uncompressed copy to read the layers from.
   const copy = platform.scratch();
+  try {
+    return await readImage(platform, plain(), copy, onProgress);
+  } catch (e) {
+    // Once an image is ready, its layer iterator takes over the copy.
+    copy.clear();
+    throw e;
+  }
+}
+
+/** Index the uncompressed copy so layers can be read in manifest order. */
+async function readImage(platform: ImagePlatform, chunks: AsyncIterable<Uint8Array>, copy: Scratch, onProgress: (p: Progress) => void): Promise<ArchiveContent> {
   const files = new Map<string, Place>();
   const small = new Map<string, Uint8Array[]>();
   let last = '';
@@ -53,10 +66,10 @@ export async function readArchive(platform: ImagePlatform, open: () => AsyncIter
       files.set(last, { at: reader.position, size: e.size, link: e.type === '1' || e.type === '2' ? e.link : null });
       if (e.size < 1 << 20) small.set(last, []);
     },
-    data: (b) => void small.get(last)?.push(b.slice()),
+    data: (b) => void small.get(last)?.push(new Uint8Array(b)),
     done: () => {},
   });
-  for await (const chunk of plain()) {
+  for await (const chunk of chunks) {
     copy.write(chunk);
     reader.write(chunk);
   }

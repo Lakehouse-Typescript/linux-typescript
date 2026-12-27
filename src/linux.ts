@@ -3,11 +3,17 @@ import type { BootOptions, FileReadOptions, FileWriteOptions, End, ExecOptions, 
 import { LinuxError } from './error.ts';
 import type { ImageConfig } from './image/config.ts';
 import type { Backend, FileBackend, StartSpec } from './machine/backend.ts';
-import { bytesOf, collect, RunningProcess, WINDOW, windowSize } from './process.ts';
+import { collect, ownedBytes, RunningProcess, WINDOW, windowSize } from './process.ts';
 import type { Dependent } from './process.ts';
 
 /** Text on the console that is kept while nobody reads it. */
 const CONSOLE_KEEPS = 1 << 20;
+
+function checkRange(offset: number, length: number): void {
+  if (!Number.isSafeInteger(offset) || offset < 0 || (length !== Infinity && (!Number.isSafeInteger(length) || length < 0))) {
+    throw new LinuxError('EINVAL', 'expected a nonnegative byte offset and length');
+  }
+}
 
 class Files implements LinuxFiles {
   private readonly b: FileBackend;
@@ -17,8 +23,9 @@ class Files implements LinuxFiles {
     this.stopped = stopped;
   }
   createReadStream(path: string, { offset = 0, length = Infinity, chunkSize = 256 << 10, signal: cancel }: FileReadOptions = {}): ReadableStream<Uint8Array> {
-    if (!Number.isSafeInteger(offset) || offset < 0 || (length !== Infinity && (!Number.isSafeInteger(length) || length < 0)) || !Number.isSafeInteger(chunkSize) || chunkSize <= 0 || chunkSize > 16 << 20) {
-      throw new LinuxError('EINVAL', 'expected a byte range and a chunk size from 1 byte to 16 MiB');
+    checkRange(offset, length);
+    if (!Number.isSafeInteger(chunkSize) || chunkSize <= 0 || chunkSize > 16 << 20) {
+      throw new LinuxError('EINVAL', 'expected a chunk size from 1 byte to 16 MiB');
     }
     const b = this.b;
     const signal = AbortSignal.any(cancel ? [this.stopped, cancel] : [this.stopped]);
@@ -104,14 +111,15 @@ class Files implements LinuxFiles {
       abort: () => finish(false),
     });
   }
-  read(path: string, { offset = 0, length = Infinity } = {}): Promise<Uint8Array> {
+  async read(path: string, { offset = 0, length = Infinity } = {}): Promise<Uint8Array> {
+    checkRange(offset, length);
     return this.b.read(path, offset, length);
   }
   async readText(path: string): Promise<string> {
     return new TextDecoder().decode(await this.read(path));
   }
   write(path: string, data: string | Uint8Array, options = {}): Promise<void> {
-    return this.b.write(path, bytesOf(data), options);
+    return this.b.write(path, ownedBytes(data), { ...options });
   }
   async exists(path: string): Promise<boolean> {
     try {
@@ -153,7 +161,7 @@ class Files implements LinuxFiles {
     return this.b.chown(path, uid, gid);
   }
   unpack(archive: Uint8Array, path: string): Promise<number> {
-    return this.b.unpack(archive, path);
+    return this.b.unpack(ownedBytes(archive), path);
   }
   pack(path: string): Promise<Uint8Array> {
     return this.b.pack(path);
@@ -173,7 +181,7 @@ function makeConsole(backend: Backend): LinuxConsole {
   };
   return {
     output,
-    write: (data) => backend.typeOnConsole(bytesOf(data)),
+    write: (data) => backend.typeOnConsole(ownedBytes(data)),
     resize: (size) => backend.resizeConsole(windowSize(size)),
   };
 }

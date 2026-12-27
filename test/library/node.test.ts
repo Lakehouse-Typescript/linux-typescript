@@ -93,14 +93,15 @@ test('shutdown discards both open and queued atomic writes', options, async () =
   const open = first.files.createWriteStream('/data/old', { atomic: true }).getWriter();
   await open.write(Uint8Array.of(1));
   const discarded = assert.rejects(open.closed, { code: 'SHUT_DOWN' });
-  const queued = first.files.createWriteStream('/data/new', { atomic: true }).getWriter();
+  await first.files.rename('/data', '/renamed');
+  const queued = first.files.createWriteStream('/renamed/new', { atomic: true }).getWriter();
   const failed = assert.rejects(queued.closed, { code: 'SHUT_DOWN' });
   await first.shutdown();
   await Promise.all([discarded, failed]);
   const second = await boot(settings);
   try {
-    assert.deepEqual((await second.files.list('/data')).map((entry) => entry.name), ['old']);
-    assert.equal(await second.files.readText('/data/old'), 'keep');
+    assert.deepEqual((await second.files.list('/renamed')).map((entry) => entry.name), ['old']);
+    assert.equal(await second.files.readText('/renamed/old'), 'keep');
   } finally {
     await second.shutdown();
   }

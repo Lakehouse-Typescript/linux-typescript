@@ -80,6 +80,26 @@ test('a slow reader holds up the program and not the memory', async ({ linux }) 
   assert.equal((await p.exit).exitCode, 0);
 });
 
+test('a full output window can finish before the first read', async ({ linux }) => {
+  const size = 1 << 20;
+  for (const tty of [false, true]) {
+    const head = `head -c ${size} /dev/zero`;
+    const p = linux.spawn(tty ? head : `${head}; ${head} >&2`, { tty });
+    assert.equal((await p.exit).exitCode, 0);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const status = await Promise.race([p.done, new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error('still waiting for a reader after exit')), 3000);
+      })]);
+      assert.equal(status.exitCode, 0);
+    } finally {
+      clearTimeout(timer);
+    }
+    assert.equal((await new Response(p.stdout).bytes()).length, size);
+    assert.equal((await new Response(p.stderr).bytes()).length, tty ? 0 : size);
+  }
+});
+
 test('files', async ({ linux }) => {
   const { files } = linux;
   await files.write('/deep/down/text', 'one\n', { mode: 0o600 });
@@ -106,6 +126,39 @@ test('files', async ({ linux }) => {
   assert.match(await files.readText('/proc/version'), /Linux version/);
 });
 
+test('file writes and archives capture their bytes and options when scheduled', async ({ linux: { files } }) => {
+  const path = '/capture/data';
+  await files.write(path, 'before');
+  const bytes = new Uint8Array(8199).subarray(7).fill(65);
+  const options = { append: true };
+  const writing = files.write(path, bytes, options);
+  bytes.fill(66);
+  options.append = false;
+  await writing;
+  const expected = 'before' + 'A'.repeat(8192);
+  assert.equal(await files.readText(path), expected);
+  const archive = await files.pack('/capture');
+  const unpacking = files.unpack(archive, '/restored');
+  archive.fill(0);
+  await unpacking;
+  assert.equal(await files.readText('/restored/data'), expected);
+});
+
+test('direct and streamed reads accept the same byte ranges', async ({ linux: { files } }) => {
+  await files.write('/range', 'abc');
+  for (const n of [-1, 0.5, NaN, -Infinity, 2 ** 53]) {
+    for (const options of [{ offset: n }, { length: n }]) {
+      await assert.rejects(files.read('/range', options), { code: 'EINVAL' });
+      await assert.rejects(Promise.resolve().then(() => files.createReadStream('/range', options)), { code: 'EINVAL' });
+    }
+  }
+  await assert.rejects(files.read('/range', { offset: Infinity }), { code: 'EINVAL' });
+  for (const options of [{ offset: 1, length: Infinity }, { length: 0 }, { offset: Number.MAX_SAFE_INTEGER }]) {
+    const direct = await files.read('/range', options);
+    assert.deepEqual(await new Response(files.createReadStream('/range', options)).bytes(), direct);
+  }
+});
+
 test('shutdown asks first and then insists', async ({ boot }) => {
   const other = await boot({ image: 'alpine' });
   const polite = other.spawn('trap "echo bye; exit 7" TERM; echo ready; while true; do sleep 0.05; done');
@@ -123,8 +176,10 @@ test('shutdown asks first and then insists', async ({ boot }) => {
 test('a program that wants to be the first', async ({ boot }) => {
   const other = await boot({ image: 'alpine', init: ['/bin/sh', '-c', 'echo console works; read line; echo "got $line"; exit 4'] });
   await hear(other.console.output, (seen) => !seen.includes('works'));
-  other.console.write('text\n');
-  await hear(other.console.output, (seen) => !seen.includes('got text'));
+  const input = new TextEncoder().encode('text\n');
+  other.console.write(input);
+  input.fill(63, 0, 4);
+  assert.match(await hear(other.console.output), /got text/);
   const end = await other.ended;
   assert.equal(end.reason, 'init');
   assert.equal(end.exitCode, 4);
@@ -318,4 +373,36 @@ test('aborted streams and failed replacements clean up staging files', async ({ 
   assert.deepEqual((await files.list('/stage')).map((e) => e.name), ['dir']);
   const reader = files.createReadStream('/etc/hosts', { signal: signal.signal }).getReader();
   await assert.rejects(reader.read(), { name: 'AbortError' });
+});
+
+test('atomic writes stay with the directory where they started', async ({ linux: { files } }) => {
+  const bytes = new TextEncoder().encode('new');
+  await files.write('/moving/value', 'old');
+  const save = files.createWriteStream('/moving/value', { atomic: true }).getWriter();
+  const discard = files.createWriteStream('/moving/unused', { atomic: true }).getWriter();
+  await Promise.all([save.write(bytes), discard.write(bytes)]);
+  await files.rename('/moving', '/moved');
+  await files.write('/moving/value', 'other');
+  await save.close();
+  await discard.abort();
+  assert.equal(await files.readText('/moving/value'), 'other');
+  assert.equal(await files.readText('/moved/value'), 'new');
+  assert.deepEqual((await files.list('/moved')).map((entry) => entry.name), ['value']);
+});
+
+test('an atomic writer only publishes or removes its own staged file', async ({ linux: { files } }) => {
+  for (const action of ['close', 'abort']) {
+    const dir = '/replacement-' + action;
+    await files.write(dir + '/value', 'original');
+    const writer = files.createWriteStream(dir + '/value', { atomic: true }).getWriter();
+    await writer.write(Uint8Array.of(65));
+    const staged = dir + '/' + (await files.list(dir)).find((e) => e.name !== 'value')!.name;
+    await files.rename(staged, dir + '/saved');
+    await files.write(staged, 'other');
+    if (action === 'close') await assert.rejects(writer.close(), { code: 'ENOENT' });
+    else await writer.abort();
+    assert.equal(await files.readText(dir + '/value'), 'original');
+    assert.equal(await files.readText(dir + '/saved'), 'A');
+    assert.equal(await files.readText(staged), 'other');
+  }
 });

@@ -12,6 +12,30 @@ const DIR = 0o040755;
 const find = (root: Inode, path: string): Inode | null => path.split('/').reduce<Inode | null>((at, name) => at && at.lookup(name), root);
 const hasTar = spawnSync('tar', ['--version']).stdout?.toString().includes('GNU tar');
 
+function timestamps(archive: Uint8Array): bigint[] {
+  const times: bigint[] = [];
+  const reader = new TarReader({ entry: (e) => void times.push(e.mtime), data() {}, done() {} });
+  for (let at = 0; at < archive.length; at += 127) reader.write(archive.subarray(at, at + 127));
+  reader.end();
+  return times;
+}
+
+test('pax preserves signed nanoseconds and times beyond the ustar field', () => {
+  const limit = 8n ** 11n * 1_000_000_000n;
+  const times = [-1_500_000_001n, -1_000_000_000n, -1n, 0n, 1n, limit - 1n, limit, limit + 1n];
+  const archive = packTar(times.map((mtime, i) => ({ name: 'file-' + i, mtime })));
+  assert.deepEqual(timestamps(archive), times);
+});
+
+test('GNU binary times before 1970 survive a pax round trip', { skip: !hasTar }, () => {
+  const archive = execFileSync('tar', ['--format=gnu', '--mtime=@-123456789', '-C', import.meta.dirname, '-cf', '-', 'support.ts']);
+  const times = timestamps(archive);
+  assert.deepEqual(times, [-123456789000000000n]);
+  const again = packTar([{ name: 'old', mtime: times[0] }]);
+  const listing = execFileSync('tar', ['--full-time', '--utc', '-tvf', '-'], { input: again }).toString();
+  assert.match(listing, /1966-02-02 02:26:51 old/);
+});
+
 test('archives of GNU tar survive being unpacked and packed again', { skip: !hasTar }, () => {
   const top = mkdtempSync(join(tmpdir(), 'linux-ts-test-'));
   try {
@@ -90,4 +114,10 @@ test('damaged archives are reported', () => {
   bad[5]! ^= 1;
   assert.throws(() => unpackTar(bad, emptyRoot()));
   assert.throws(() => unpackTar(archive.subarray(0, 515), emptyRoot()));
+  const negative = archive.slice();
+  negative.fill(0xff, 124, 136);
+  negative.fill(32, 148, 156);
+  const sum = negative.subarray(0, 512).reduce((n, b) => n + b, 0);
+  negative.set(bytes(sum.toString(8).padStart(6, '0') + '\0 '), 148);
+  assert.throws(() => timestamps(negative), /invalid file size/);
 });

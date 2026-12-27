@@ -7,7 +7,8 @@ import { signalName, signalNumber } from './machine/signals.ts';
 import type { WinSize } from './tty/termios.ts';
 
 const encoder = new TextEncoder();
-export const bytesOf = (data: string | Uint8Array): Uint8Array => (typeof data === 'string' ? encoder.encode(data) : data);
+/** The machine may use these bytes after the caller reuses its buffer. */
+export const ownedBytes = (data: string | Uint8Array): Uint8Array<ArrayBuffer> => (typeof data === 'string' ? encoder.encode(data) : new Uint8Array(data));
 export const windowSize = (s: TerminalSize): WinSize => ({ rows: s.rows, cols: s.columns, xpixel: 0, ypixel: 0 });
 /** Bytes that may be on the way in each direction. */
 export const WINDOW = 1 << 20;
@@ -51,7 +52,7 @@ class Input {
     // Direct exec input belongs to the caller again as soon as exec returns.
     // A stream writer can reuse its chunk once this write resolves.
     const owned = snapshot || typeof data === 'string';
-    const bytes = typeof data === 'string' ? encoder.encode(data) : snapshot ? new Uint8Array(data) : data;
+    const bytes = owned ? ownedBytes(data) : data;
     for (let at = 0; this.open && at < bytes.length; ) {
       const size = Math.min(WINDOW - this.onWay, bytes.length - at);
       const part = size === bytes.length ? bytes : bytes.subarray(at, at + size);

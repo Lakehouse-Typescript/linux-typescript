@@ -10,8 +10,9 @@ import { after, before, test } from 'node:test';
 import { gzipSync } from 'node:zlib';
 import { imageSource, ImageStore, nodePlatform } from '../../src/host/images-node.ts';
 import { nodeHost } from '../../src/host/node.ts';
+import { readArchive } from '../../src/image/archive.ts';
 import { packDisk } from '../../src/image/build.ts';
-import { imageNameText, parseImageName, Registry } from '../../src/image/registry.ts';
+import { imageNameText, inflate, parseImageName, Registry } from '../../src/image/registry.ts';
 import { packTar } from '../../src/image/tar.ts';
 import { bytes, random } from './support.ts';
 
@@ -134,6 +135,71 @@ test('problems have names', async () => {
   await assert.rejects(store.pull(`${host}/some/image:damaged`), { code: 'IMAGE_DAMAGED' });
   await assert.rejects(new Registry({ ...nodePlatform, fetch: async () => Promise.reject(new Error('no route')) }).find(parseImageName('x')), { code: 'NETWORK', message: /no route/ });
   assert.deepEqual(store.list(), []);
+});
+
+test('an archive probe closes its input even if a decompressor stops early', async () => {
+  for (const compressed of [false, true]) {
+    let closed = 0;
+    const chunks = async function* () {
+      try {
+        yield Uint8Array.of(compressed ? 0x1f : 1);
+        yield Uint8Array.of(0x8b, 3, 4);
+        yield Uint8Array.of(5);
+      } finally {
+        closed++;
+      }
+    };
+    const platform = { ...nodePlatform, decompress() { throw new Error('decoder stopped'); } };
+    const stream = inflate(platform, chunks());
+    if (compressed) await assert.rejects(stream.next(), /decoder stopped/);
+    else {
+      assert.deepEqual((await stream.next()).value, Uint8Array.of(1));
+      await stream.return(undefined);
+    }
+    assert.equal(closed, 1);
+  }
+});
+
+test('image imports can reuse one buffer across short reads', async () => {
+  const config = 'a'.repeat(120) + '.json';
+  const tar = packTar([
+    { name: 'manifest.json', data: json([{ Config: config, Layers: [] }]) },
+    { name: config, data: json({ architecture: 'riscv64', config: { Cmd: ['/saved'] } }) },
+  ]);
+  for (const archive of [tar, gzipSync(tar)]) {
+    const open = async function* () {
+      const buffer = Buffer.alloc(13);
+      for (let at = 0; at < archive.length; ) {
+        const part = archive.subarray(at, at + (at === 0 ? 1 : buffer.length));
+        buffer.set(part);
+        yield buffer.subarray(0, part.length);
+        at += part.length;
+      }
+    };
+    const image = await readArchive(nodePlatform, open);
+    for await (const _ of image.layers) assert.fail('expected an image without layers');
+    assert.deepEqual(image.config?.command, ['/saved']);
+  }
+});
+
+test('a rejected image releases both archive reads and the temporary copy', async () => {
+  let closed = 0;
+  let cleared = 0;
+  const archive = packTar([
+    { name: 'manifest.json', data: json([{ Config: 'config.json', Layers: [] }]) },
+    { name: 'config.json', data: json({ architecture: 'amd64' }) },
+  ]);
+  const open = async function* () {
+    try {
+      yield archive.subarray(0, 512);
+      yield archive.subarray(512);
+    } finally {
+      closed++;
+    }
+  };
+  const scratch = () => ({ write() {}, async *read() {}, clear() { cleared++; } });
+  await assert.rejects(readArchive({ ...nodePlatform, scratch }, open), { code: 'IMAGE_ARCHITECTURE' });
+  assert.deepEqual({ closed, cleared }, { closed: 2, cleared: 1 });
 });
 
 test('archives: a root filesystem, docker save, an OCI layout', async () => {

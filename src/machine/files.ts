@@ -1,8 +1,9 @@
 /** Access to the files of a running machine from outside. Everything goes through the kernel, so programs see it at once. */
-import { dirType, isDir, isLink, isReg, O_APPEND, O_CREAT, O_EXCL, O_NONBLOCK, O_RDONLY, O_TRUNC, O_WRONLY, S_IFBLK, S_IFCHR, S_IFDIR, S_IFIFO, S_IFLNK, S_IFMT, S_IFREG, S_IFSOCK } from '../fs/vfs.ts';
+import { dirType, isDir, isLink, isReg, O_APPEND, O_CREAT, O_DIRECTORY, O_EXCL, O_NONBLOCK, O_RDONLY, O_TRUNC, O_WRONLY, S_IFBLK, S_IFCHR, S_IFDIR, S_IFIFO, S_IFLNK, S_IFMT, S_IFREG, S_IFSOCK } from '../fs/vfs.ts';
 import type { Inode, OpenFile } from '../fs/vfs.ts';
+import { PathRef } from '../fs/mount.ts';
 import type { DirectoryFile } from '../fs/regular.ts';
-import { walk } from '../fs/walk.ts';
+import { walk, walkSlot } from '../fs/walk.ts';
 import type { Place } from '../fs/walk.ts';
 import { kernelError, LinuxError } from '../error.ts';
 import { KernelBuf } from '../kernel/iobuf.ts';
@@ -37,17 +38,21 @@ interface Entry {
 }
 /** What is in a directory. Opening it checks that it is one. */
 function* names(t: Task, path: ByteString): Blocking<Entry[]> {
-  const file = (yield* patiently(t, () => t.kernel.files.open(t, path, 0o200000, 0))) as DirectoryFile;
+  const file = (yield* patiently(t, () => t.kernel.files.open(t, path, O_DIRECTORY, 0))) as DirectoryFile;
   const out: Entry[] = [];
   try {
     for (;;) {
-      const part = yield* patiently(t, () => {
-        const list: Entry[] = [];
-        file.list(0, (name, _ino, type) => list.push({ name, type }) > 0);
-        return list;
+      const more = yield* patiently(t, () => {
+        let seen = false;
+        file.list(0, (name, _ino, type) => {
+          // A batch can contain just the two dot entries, or a whole directory.
+          seen = true;
+          if (name !== '.' && name !== '..') out.push({ name, type });
+          return true;
+        });
+        return seen;
       });
-      if (part.length === 0) return out.filter(({ name }) => name !== '.' && name !== '..');
-      out.push(...part);
+      if (!more) return out;
     }
   } finally {
     file.drop();
@@ -65,6 +70,39 @@ function* find(t: Task, path: ByteString): Blocking<Place | null> {
 const join = (dir: ByteString, name: ByteString): ByteString => (dir.endsWith('/') ? dir + name : `${dir}/${name}`);
 const parent = (path: ByteString): ByteString => path.replace(/\/*[^/]+\/*$/, '') || '/';
 
+interface Replacement {
+  base: PathRef;
+  temporary: ByteString;
+  target: ByteString;
+}
+
+/** Keep both names relative to the same directory, even if it moves. */
+function* replacementFor(t: Task, path: ByteString): Blocking<Replacement> {
+  const { dir, name, mustBeDir } = yield* patiently(t, () => walkSlot(t, path, { later: true }));
+  const temporary = '.write-' + Array.from(t.kernel.host.random(16), (n) => n.toString(16).padStart(2, '0')).join('');
+  return { base: new PathRef(dir.mount, dir.dentry), temporary, target: mustBeDir ? name + '/' : name };
+}
+
+function* finishReplacement(t: Task, stage: Replacement, inode: Inode, commit: boolean): Blocking<void> {
+  const { base, temporary, target } = stage;
+  const { files } = t.kernel;
+  // A guest may have moved the staged file and reused its old name.
+  const ours = () => base.dentry.child(temporary)?.inode === inode;
+  const discard = () => patiently(t, () => {
+    if (ours()) files.unlink(t, temporary, { base });
+  });
+  if (!commit) return yield* discard();
+  try {
+    yield* patiently(t, () => {
+      if (!ours()) fail(ENOENT);
+      files.rename(t, temporary, target, { base }, { base }, 0);
+    });
+  } catch (e) {
+    yield* discard();
+    throw e;
+  }
+}
+
 /** Runs a routine in the kernel. */
 type Work = <T>(name: string, routine: (t: Task) => Blocking<T>) => Promise<T>;
 
@@ -73,7 +111,7 @@ export class MachineFiles implements FileBackend {
   private next = 1;
   private stopping = false;
   private readonly closing = new Set<Promise<void>>();
-  private readonly streams = new Map<number, { file: OpenFile; path: ByteString; temporary?: ByteString; at: number }>();
+  private readonly streams = new Map<number, { file: OpenFile; replacement?: Replacement; at: number }>();
 
   constructor(work: Work) {
     this.work = work;
@@ -97,20 +135,24 @@ export class MachineFiles implements FileBackend {
     };
     return this.run(path, function* (t, p) {
       check();
-      const dir = parent(p);
-      if (write) yield* makeDirectories(t, dir);
-      const temporary = write?.atomic ? join(dir, '.write-' + Array.from(t.kernel.host.random(16), (n) => n.toString(16).padStart(2, '0')).join('')) : undefined;
-      const flags = write ? O_WRONLY | O_CREAT | (write.append ? O_APPEND : O_TRUNC) | (temporary ? O_EXCL : 0) : O_RDONLY;
-      const file = yield* patiently(t, () => {
-        check();
-        return t.kernel.files.open(t, temporary ?? p, flags | O_NONBLOCK, write?.mode ?? 0o644);
-      });
-      if (!isReg(file.inode.mode)) {
-        file.drop();
-        return fail(EINVAL);
+      if (write) yield* makeDirectories(t, parent(p));
+      const replacement = write?.atomic ? yield* replacementFor(t, p) : undefined;
+      const flags = write ? O_WRONLY | O_CREAT | (write.append ? O_APPEND : O_TRUNC) | (replacement ? O_EXCL : 0) : O_RDONLY;
+      try {
+        const file = yield* patiently(t, () => {
+          check();
+          return t.kernel.files.open(t, replacement?.temporary ?? p, flags | O_NONBLOCK, write?.mode ?? 0o644, { base: replacement?.base });
+        });
+        if (!isReg(file.inode.mode)) {
+          file.drop();
+          return fail(EINVAL);
+        }
+        streams.set(id, { file, replacement, at: offset });
+        return id;
+      } catch (e) {
+        replacement?.base.release();
+        throw e;
       }
-      streams.set(id, { file, path: p, temporary, at: offset });
-      return id;
     });
   }
 
@@ -158,17 +200,13 @@ export class MachineFiles implements FileBackend {
     this.streams.delete(id);
     const closing = this.run('close', function* (t) {
       if (!stream) return;
-      const { file, temporary, path } = stream;
-      file.drop();
-      if (!temporary) return;
-      const { files } = t.kernel;
-      const remove = () => patiently(t, () => files.unlink(t, temporary, {}));
-      if (!commit) return yield* remove();
+      const { file, replacement } = stream;
+      const { inode } = file;
       try {
-        yield* patiently(t, () => files.rename(t, temporary, path, {}, {}, 0));
-      } catch (e) {
-        yield* remove();
-        throw e;
+        file.drop();
+        if (replacement) yield* finishReplacement(t, replacement, inode, commit);
+      } finally {
+        replacement?.base.release();
       }
     });
     this.closing.add(closing);

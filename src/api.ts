@@ -133,7 +133,7 @@ export interface FileReadOptions {
   signal?: AbortSignal;
 }
 export interface FileWriteOptions extends WriteOptions {
-  /** Replace the destination on close. Use with overwrite mode. */
+  /** Replace the destination on close in the directory where the stream opened. Use with overwrite mode. */
   atomic?: boolean;
   signal?: AbortSignal;
 }
@@ -141,10 +141,11 @@ export interface FileWriteOptions extends WriteOptions {
 export interface LinuxFiles {
   createReadStream(path: string, options?: FileReadOptions): ReadableStream<Uint8Array>;
   createWriteStream(path: string, options?: FileWriteOptions): WritableStream<Uint8Array>;
+  /** Read a byte range. The default starts at zero and runs through EOF. */
   read(path: string, options?: { offset?: number; length?: number }): Promise<Uint8Array>;
   /** The content as text in UTF-8. */
   readText(path: string): Promise<string>;
-  /** Replaces the content, or adds to it with `append`. Makes missing directories. */
+  /** Captures the bytes and options at the call. Replaces or appends and makes missing directories. */
   write(path: string, data: string | Uint8Array, options?: WriteOptions): Promise<void>;
   exists(path: string): Promise<boolean>;
   stat(path: string): Promise<FileStat>;
@@ -159,7 +160,7 @@ export interface LinuxFiles {
   readlink(path: string): Promise<string>;
   chmod(path: string, mode: number): Promise<void>;
   chown(path: string, uid: number, gid: number): Promise<void>;
-  /** Unpack a tar archive into a directory. Returns the number of files. */
+  /** Unpack a copy of the given tar archive into a directory. Returns the number of entries. */
   unpack(archive: Uint8Array, path: string): Promise<number>;
   /** A directory with everything in it, as a tar archive. */
   pack(path: string): Promise<Uint8Array>;

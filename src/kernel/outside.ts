@@ -32,7 +32,7 @@ import { Pid, PidNamespace } from './pid.ts';
 import { exitedStatus } from './processes.ts';
 import { SI_USER, SIG_IGN, sigBit, SIGCONT, SIGKILL, SIGRTMIN, SIGTERM, SIGUSR2 } from './signals.ts';
 import type { FsContext, Process, Task } from './task.ts';
-import { POLLERR, POLLHUP, settle, WaitQueue } from './wait.ts';
+import { POLLERR, POLLHUP, POLLIN, settle, WaitQueue } from './wait.ts';
 import type { Blocking, Maybe } from './wait.ts';
 
 /** Bytes that move in one go. */
@@ -504,8 +504,14 @@ export class Outside {
     const terminal = pipe ? null : new Uint8Array(PIECE);
     for (;;) {
       if (outlet.window <= 0) {
-        yield* t.sleep(outlet.queue);
-        continue;
+        // Only more data needs credit. EOF and an idle inherited pipe can
+        // finish the parent's output even when the last byte filled the window.
+        const ready = file.poll(t);
+        if (ready & POLLIN) {
+          yield* t.sleep(outlet.queue);
+          continue;
+        }
+        if (ready & POLLHUP) break;
       }
       // A nonblocking pipe read runs in this turn. Allocate just the bytes
       // available and pass the result straight to the caller.
@@ -519,7 +525,7 @@ export class Outside {
           if (!(e instanceof Errno)) throw e;
           if (e.errno !== EAGAIN) break;
         }
-      } else if (pipe!.writers === 0) break;
+      } else if (pipe?.writers === 0) break;
       if (n === -EAGAIN) {
         if (program.over && !outlet.settled) {
           outlet.settled = true;

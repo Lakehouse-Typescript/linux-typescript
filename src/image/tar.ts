@@ -7,6 +7,7 @@ import { concat, cString, fromBytes, toBytes } from '../lib/bytes.ts';
 import type { ByteString } from '../lib/bytes.ts';
 
 const BLOCK = 512;
+const SECOND = 1_000_000_000n;
 /** Names, links and attributes of one entry. */
 const MAX_META = 1 << 24;
 
@@ -37,16 +38,17 @@ export interface TarSink {
   done(): void;
 }
 
-/** Octal text, or a big-endian binary number when the first bit is set. */
-function number(b: Uint8Array): number {
+/** GNU tar extends octal fields with signed big-endian integers. */
+function integer(b: Uint8Array): number | bigint {
   if (b[0]! & 0x80) {
-    let n = b[0]! & 0x7f;
-    for (const x of b.subarray(1)) n = n * 256 + x;
+    let n = b[0] === 0xff ? -1n : BigInt(b[0]! & 0x7f);
+    for (const x of b.subarray(1)) n = n * 256n + BigInt(x);
     return n;
   }
   const text = cString(b).trim();
   return text === '' ? 0 : parseInt(text, 8);
 }
+const number = (b: Uint8Array): number => Number(integer(b));
 
 function parsePax(b: Uint8Array, into: Map<string, Uint8Array>): void {
   let at = 0;
@@ -64,7 +66,7 @@ function parsePax(b: Uint8Array, into: Map<string, Uint8Array>): void {
 
 function paxTime(b: Uint8Array): bigint {
   const [whole, part = ''] = fromBytes(b).split('.');
-  const ns = BigInt(whole!) * 1000000000n;
+  const ns = BigInt(whole!) * SECOND;
   const rest = BigInt(part.slice(0, 9).padEnd(9, '0'));
   return whole!.startsWith('-') ? ns - rest : ns + rest;
 }
@@ -88,7 +90,7 @@ export class TarReader {
   private left = 0;
   private padding = 0;
   /** Content that belongs to the reader itself: long names and attributes. */
-  private meta: { type: string; parts: Uint8Array[] } | null = null;
+  private meta: { type: string; data: Uint8Array } | null = null;
   private inEntry = false;
   private readonly always = new Map<string, Uint8Array>();
   private once = new Map<string, Uint8Array>();
@@ -108,7 +110,7 @@ export class TarReader {
       if (this.left > 0) {
         n = Math.min(rest, this.left);
         const piece = chunk.subarray(at, at + n);
-        if (this.meta) this.meta.parts.push(piece.slice());
+        if (this.meta) this.meta.data.set(piece, this.meta.data.length - this.left);
         else this.sink.data(piece);
         this.left -= n;
         this.position += n;
@@ -143,9 +145,10 @@ export class TarReader {
     const pax = (key: string): Uint8Array | undefined => this.once.get(key) ?? this.always.get(key);
     const sizeText = own ? undefined : pax('size');
     const size = sizeText ? Number(fromBytes(sizeText)) : number(h.subarray(124, 136));
+    if (!Number.isSafeInteger(size) || size < 0) throw new Error('invalid file size in tar archive');
     if (own) {
       if (size > MAX_META) throw new Error('the tar archive has a name that is too long');
-      this.meta = { type, parts: [] };
+      this.meta = { type, data: new Uint8Array(size) };
       this.expect(size);
       return;
     }
@@ -167,7 +170,7 @@ export class TarReader {
       uid: id('uid', 108),
       gid: id('gid', 116),
       size,
-      mtime: time ? paxTime(time) : BigInt(number(h.subarray(136, 148))) * 1000000000n,
+      mtime: time ? paxTime(time) : BigInt(integer(h.subarray(136, 148))) * SECOND,
       type,
       link: this.longLink ?? text('linkpath', field(157, 100)),
       rdev: makeDev(number(h.subarray(329, 337)), number(h.subarray(337, 345))),
@@ -188,7 +191,7 @@ export class TarReader {
     const { meta } = this;
     if (meta) {
       this.meta = null;
-      const data = concat(meta.parts);
+      const { data } = meta;
       if (meta.type === 'x') parsePax(data, this.once);
       else if (meta.type === 'g') parsePax(data, this.always);
       else if (meta.type === 'L') this.longName = cString(data);
@@ -431,9 +434,12 @@ export function tarHeader(f: TarFile): Uint8Array {
   if (link.length > 100) pax.push(['linkpath', toBytes(link)]);
   if (size >= 8 ** 11) pax.push(['size', toBytes(String(size))]);
   for (const id of ['uid', 'gid'] as const) if ((f[id] ?? 0) >= 8 ** 7) pax.push([id, toBytes(String(f[id]))]);
-  if (mtime % 1000000000n !== 0n || mtime < 0n) {
-    const ns = ((mtime % 1000000000n) + 1000000000n) % 1000000000n;
-    if (mtime >= 0n) pax.push(['mtime', toBytes(`${mtime / 1000000000n}.${String(ns).padStart(9, '0')}`)]);
+  if (mtime < 0n || mtime % SECOND !== 0n || mtime / SECOND >= 8n ** 11n) {
+    // A negative fraction of a second needs the sign even when the whole part is zero.
+    const magnitude = mtime < 0n ? -mtime : mtime;
+    const fraction = magnitude % SECOND;
+    const digits = fraction ? '.' + String(fraction).padStart(9, '0') : '';
+    pax.push(['mtime', toBytes(`${mtime < 0n ? '-' : ''}${magnitude / SECOND}${digits}`)]);
   }
   for (const [key, value] of f.xattrs ?? []) pax.push([`SCHILY.xattr.${key}`, value]);
   const header = (kind: string, title: string, length: number): Uint8Array => {
@@ -448,7 +454,7 @@ export function tarHeader(f: TarFile): Uint8Array {
     octal(108, 8, own ? 0 : (f.uid ?? 0));
     octal(116, 8, own ? 0 : (f.gid ?? 0));
     octal(124, 12, length);
-    octal(136, 12, mtime > 0n ? Number(mtime / 1000000000n) : 0);
+    octal(136, 12, mtime > 0n ? Number(mtime / SECOND) : 0);
     text(156, kind, 1);
     if (!own) text(157, link, 100);
     text(257, 'ustar\x0000', 8);

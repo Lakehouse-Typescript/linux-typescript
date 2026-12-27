@@ -142,7 +142,12 @@ export class RemoteMachine implements Backend {
     this.config = config;
     this.init = init;
     this.onGone = onGone;
-    this.files = Object.fromEntries(FILE_CALLS.map((name) => [name, (...args: unknown[]) => this.ask({ type: 'file', id: 0, name, args })])) as unknown as FileBackend;
+    const fileCall = (name: keyof FileBackend) => (...args: unknown[]) => {
+      // Whole-file operations already own their input. Stream chunks are borrowed.
+      const transfer = name === 'write' || name === 'unpack' ? whole(args) : [];
+      return this.ask({ type: 'file', id: 0, name, args }, transfer);
+    };
+    this.files = Object.fromEntries(FILE_CALLS.map((name) => [name, fileCall(name)])) as unknown as FileBackend;
     // Transfer only our copy. The caller may reuse a view into a much larger array.
     this.files.writeChunk = (id, bytes) => {
       const copy = new Uint8Array(bytes);
@@ -226,7 +231,7 @@ export class RemoteMachine implements Backend {
     return { port, close: () => this.send({ type: 'unforward', id }) };
   }
   typeOnConsole(bytes: Uint8Array): void {
-    this.send({ type: 'console', bytes });
+    this.send({ type: 'console', bytes }, whole([bytes]));
   }
   resizeConsole(size: WinSize): void {
     this.send({ type: 'resize', size });

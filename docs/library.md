@@ -76,9 +76,9 @@ await keys.write('exit\n');
 const { exitCode } = await p.done;
 ```
 
-`stdin`, `stdout` and `stderr` are web streams. A slow reader slows the program down, so memory stays bounded. `p.exit` resolves when the program ends, `p.done` when its output has ended too. `p.kill('SIGINT')` sends a signal. With `tty` the program has a terminal and all output is in `stdout`.
+`stdin`, `stdout` and `stderr` are web streams. A slow reader slows the program down, so memory stays bounded. `p.exit` resolves when the program ends. `p.done` resolves once the output written by then is available to read or has already been read. A child can keep writing to an inherited stream. `p.kill('SIGINT')` sends a signal. With `tty` the program has a terminal and all output is in `stdout`.
 
-Wait for `writer.write(bytes)` to resolve before reusing a buffer. Each program has up to 1 MiB of unacknowledged stdin and a 1 MiB window for each output stream. The caller controls how many writes it queues.
+Wait for `writer.write(bytes)` to resolve before reusing a buffer. Each program has up to 1 MiB of unacknowledged stdin and a 1 MiB window for each output stream. For larger output, read both streams while the program runs. When the last byte fills the window exactly, you can await `p.done` and then read all the buffered output.
 
 ## Files
 
@@ -93,6 +93,10 @@ await files.unpack(tar, '/copy');
 
 Also `read`, `stat`, `lstat`, `exists`, `mkdir`, `remove`, `rename`, `symlink`, `readlink`, `chmod`, `chown`.
 
+`files.write`, `files.unpack` and `console.write` take a copy of the bytes at the call. You can reuse the buffer immediately. `files.write` also captures its options at the call.
+
+`files.read` and `files.createReadStream` both take a byte `offset` and `length`. Use nonnegative safe integers. The default offset is zero. Omit `length` or set it to `Infinity` to read through the end of the file.
+
 For a large regular file, stream a range or a whole file. Each stream keeps its open file across renames.
 
 ```js
@@ -100,7 +104,9 @@ await linux.files.createReadStream('/etc/hosts', { offset: 0, length: 128 })
   .pipeTo(linux.files.createWriteStream('/tmp/hosts', { atomic: true, mode: 0o600 }));
 ```
 
-Reads default to 256 KiB per chunk. Set `chunkSize` from 1 byte to 16 MiB. Both streams accept an abort `signal`. Writes use chunks up to 1 MiB. Choose `append: true` to extend a file or `atomic: true` to write a sibling file and rename it into place on close. Abort discards the staged replacement. Ordinary writes become visible as they complete.
+Reads default to 256 KiB per chunk. Set `chunkSize` from 1 byte to 16 MiB. Both streams accept an abort `signal`. Writes use chunks up to 1 MiB. Ordinary writes become visible as they complete. Choose `append: true` to extend a file.
+
+Choose `atomic: true` to write a sibling file and rename it into place on close. Abort discards the staged replacement. If the parent directory moves, the writer follows it. If a program moves the staged file itself, close reports `ENOENT` and leaves the other files in place.
 
 ## Inspect a machine
 
