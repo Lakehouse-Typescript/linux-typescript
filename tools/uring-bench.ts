@@ -1,6 +1,7 @@
 /** Run with node tools/uring-bench.ts. Time only the drain, after a burst fills the queue. */
 import { nodeHost } from '../src/host/node.ts';
 import { createKernel } from '../src/kernel/boot.ts';
+import { BufferList } from '../src/kernel/uring/buffers.ts';
 import { ringMemory, shapeOf } from '../src/kernel/uring/calls.ts';
 import { Ring } from '../src/kernel/uring/ring.ts';
 import { StructReader } from '../src/lib/struct.ts';
@@ -41,7 +42,20 @@ function callbacks(count: number): number {
   return elapsed;
 }
 
-for (const run of [overflow, callbacks]) {
+function buffers(count: number): number {
+  const group = new BufferList();
+  group.add(4096, 64, count, 0);
+  const start = performance.now();
+  for (let i = 0; i < count; i++) {
+    const choice = group.choose(0, false);
+    if (choice.vecs[0]!.addr !== 4096 + i * 64 || choice.used(64) >>> 16 !== i) throw new Error('wrong buffer');
+  }
+  const elapsed = performance.now() - start;
+  if (group.count) throw new Error('buffers left');
+  return elapsed;
+}
+
+for (const run of [overflow, callbacks, buffers]) {
   for (let i = 0; i < 6; i++) run(1024);
   for (const count of [1024, 16384, 65536]) {
     const times = Array.from({ length: 7 }, () => run(count)).sort((a, b) => a - b);

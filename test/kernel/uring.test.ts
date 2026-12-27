@@ -5,7 +5,10 @@ import { inside, online } from '../library/support.ts';
 import { Puppet } from '../support/puppet.ts';
 
 const [SETUP, ENTER, REGISTER, MMAP, OPENAT, CLOSE, PIPE2, WRITE, READ, SOCKETPAIR, SHUTDOWN] = [425, 426, 427, 222, 56, 57, 59, 64, 63, 199, 210];
-const OPS = { NOP: 0, READ_FIXED: 4, POLL_ADD: 6, TIMEOUT: 11, ASYNC_CANCEL: 14, LINK_TIMEOUT: 15, READ: 22, RECV: 27 };
+const OPS = {
+  NOP: 0, READ_FIXED: 4, POLL_ADD: 6, TIMEOUT: 11, ASYNC_CANCEL: 14, LINK_TIMEOUT: 15, READ: 22, SEND: 26, RECV: 27,
+  PROVIDE_BUFFERS: 31, REMOVE_BUFFERS: 32,
+};
 const [FIXED_FILE, LINK, SELECT, SILENT] = [1, 4, 32, 64];
 const DEFER_TASKRUN = (1 << 12) | (1 << 13);
 const [EBADF, EINVAL, ETIME, ENOBUFS, ECANCELED] = [9, 22, 62, 105, 125];
@@ -91,7 +94,7 @@ const pair = (b: Uint8Array): [number, number] => [new DataView(b.buffer).getInt
 const text = (s: string): Uint8Array => new TextEncoder().encode(s);
 const time = (ms: number): Uint8Array => new Uint8Array(BigInt64Array.of(BigInt(Math.floor(ms / 1000)), BigInt((ms % 1000) * 1e6)).buffer);
 
-// The answers are those of a real 6.18 system.
+// Linux 6.18 examples and regression tests for provided buffers.
 describe('io_uring', { skip: !(await online()) && 'Docker Hub cannot be reached' }, () => {
   let linux: Linux;
   before(async () => {
@@ -108,9 +111,9 @@ describe('io_uring', { skip: !(await online()) && 'Docker Hub cannot be reached'
     assert.equal(await puppet.call(PIPE2, [fds, 0]), 0);
     return pair(fds);
   };
-  const sockets = async (puppet: Puppet): Promise<[number, number]> => {
+  const sockets = async (puppet: Puppet, type = 1): Promise<[number, number]> => {
     const fds = new Uint8Array(8);
-    assert.equal(await puppet.call(SOCKETPAIR, [1, 1, 0, fds]), 0);
+    assert.equal(await puppet.call(SOCKETPAIR, [1, type, 0, fds]), 0);
     return pair(fds);
   };
 
@@ -162,6 +165,62 @@ describe('io_uring', { skip: !(await online()) && 'Docker Hub cannot be reached'
     assert.deepEqual(await ring.results(2), [[5, 3, 0], [4, 0, 0]]);
     await ring.submit({ op: 'READ', data: 6, fd: from, addr: ROOM + 100, len: 5 }, { op: 'ASYNC_CANCEL', data: 7, addr: 6 });
     assert.deepEqual((await ring.results(2)).sort(), [[6, -ECANCELED, 0], [7, 0, 0]]);
+    await puppet.end();
+  });
+
+  test('MSG_TRUNC reports the entire datagram but consumes only the selected buffer', async () => {
+    const [SOCK_DGRAM, MSG_TRUNC] = [2, 0x20];
+    const [puppet, ring] = await start();
+    const [ours, theirs] = await sockets(puppet, SOCK_DGRAM);
+    await ring.submit({ op: 'PROVIDE_BUFFERS', data: 1, group: 7, addr: ROOM, len: 4, fd: 2, off: 8 });
+    assert.deepEqual(await ring.results(), [[1, 0, 0]]);
+    assert.equal(await puppet.call(WRITE, [theirs, text('abcdefghi'), 9]), 9);
+    assert.equal(await puppet.call(WRITE, [theirs, text('jklm'), 4]), 4);
+    const recv = { op: 'RECV', fd: ours, flags: SELECT, group: 7, more: MSG_TRUNC } as const;
+    await ring.submit({ ...recv, data: 2 }, { ...recv, data: 3 });
+    assert.deepEqual(await ring.results(), [[2, 9, 0x80001], [3, 4, 0x90001]]);
+    assert.deepEqual(await puppet.peek(ROOM, 8), text('abcdjklm'));
+    await puppet.end();
+  });
+
+  test('a waiting read keeps its requested length when the next buffer is larger', async () => {
+    const [puppet, ring] = await start();
+    const [from, to] = await pipe(puppet);
+    await ring.submit({ op: 'PROVIDE_BUFFERS', data: 1, group: 7, addr: ROOM, len: 2, fd: 1 });
+    await ring.submit({ op: 'READ', data: 2, fd: from, flags: SELECT, group: 7, len: 5 });
+    assert.deepEqual(await ring.results(), [[1, 0, 0]]);
+    await ring.submit(
+      { op: 'REMOVE_BUFFERS', data: 3, group: 7, fd: 1 },
+      { op: 'PROVIDE_BUFFERS', data: 4, group: 7, addr: ROOM + 8, len: 8, fd: 1, off: 6 },
+    );
+    assert.deepEqual(await ring.results(), [[3, 1, 0], [4, 0, 0]]);
+    assert.equal(await puppet.call(WRITE, [to, text('abcdef'), 6]), 6);
+    assert.deepEqual(await ring.results(1), [[2, 5, 0x60001]]);
+    assert.deepEqual(await puppet.peek(ROOM + 8, 6), text('abcde\0'));
+    await puppet.end();
+  });
+
+  test('a send that waits for socket space returns the buffer ID once', async () => {
+    const [puppet, ring] = await start();
+    const [ours, theirs] = await sockets(puppet);
+    const [SETSOCKOPT, SOL_SOCKET, SO_SNDBUF, MSG_WAITALL] = [208, 1, 7, 0x100];
+    assert.equal(await puppet.call(SETSOCKOPT, [ours, SOL_SOCKET, SO_SNDBUF, new Uint8Array(Int32Array.of(2048).buffer), 4]), 0);
+    const bytes = Uint8Array.from({ length: 16384 }, (_, i) => i);
+    await puppet.poke(ROOM, bytes);
+    await ring.submit(
+      { op: 'PROVIDE_BUFFERS', data: 1, group: 7, addr: ROOM, len: bytes.length, fd: 1, off: 3 },
+      { op: 'SEND', data: 2, fd: ours, group: 7, flags: SELECT, more: MSG_WAITALL },
+    );
+    assert.deepEqual(await ring.results(), [[1, 0, 0]]);
+    for (let at = 0; at < bytes.length;) {
+      const n = await puppet.call(READ, [theirs, ROOM + bytes.length + at, bytes.length - at]);
+      assert.ok(n > 0);
+      at += n;
+    }
+    assert.deepEqual(await puppet.peek(ROOM + bytes.length, bytes.length), bytes);
+    assert.deepEqual(await ring.results(1), [[2, bytes.length, 0x30001]]);
+    await ring.submit({ op: 'REMOVE_BUFFERS', data: 3, group: 7, fd: 1 });
+    assert.deepEqual(await ring.results(), [[3, 0, 0]]);
     await puppet.end();
   });
 

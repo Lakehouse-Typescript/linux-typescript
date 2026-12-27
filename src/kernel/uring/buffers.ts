@@ -1,4 +1,5 @@
 /** Buffers that a program hands over in advance, for a request to choose from, see io_uring_setup_buf_ring(3). */
+import { Queue } from '../../lib/queue.ts';
 import { EINVAL, ENOBUFS, fail } from '../errno.ts';
 import type { IoVec } from '../iobuf.ts';
 import { CQE_BUFFER_SHIFT, CQE_F_BUFFER, CQE_F_BUF_MORE } from './abi.ts';
@@ -7,7 +8,7 @@ import type { KernelPages, Shared } from './rings.ts';
 /** Buffers that a request has in hand. They are only gone once it has used them. */
 export interface Choice {
   vecs: IoVec[];
-  /** They hold `n` bytes now. Returns what the result says about them. */
+  /** MSG_TRUNC can report more bytes than fit. Consume only the selected space. */
   used(n: number): number;
 }
 
@@ -24,7 +25,7 @@ const flagsFor = (id: number): number => CQE_F_BUFFER | (id * 2 ** CQE_BUFFER_SH
 
 /** Those of IORING_OP_PROVIDE_BUFFERS. */
 export class BufferList extends BufferGroup {
-  private readonly list: { addr: number; length: number; id: number }[] = [];
+  private readonly list = new Queue<{ addr: number; length: number; id: number }>();
   override get count(): number {
     return this.list.length;
   }
@@ -32,24 +33,28 @@ export class BufferList extends BufferGroup {
     for (let i = 0; i < count; i++) this.list.push({ addr: addr + i * length, length, id: (first + i) & 0xffff });
   }
   remove(count: number): number {
-    return this.list.splice(0, count).length;
+    const n = Math.min(count, this.count);
+    if (n === this.count) this.list.clear();
+    else for (let i = 0; i < n; i++) this.list.shift();
+    return n;
   }
   override choose(bytes: number, many: boolean): Choice {
-    const [b] = this.list;
-    if (!b) return fail(ENOBUFS);
-    const vecs: IoVec[] = [];
-    let left = bytes === 0 ? Infinity : bytes;
+    const first = this.list.first ?? fail(ENOBUFS);
+    const limit = bytes === 0 ? Infinity : bytes;
+    const length = Math.min(limit, first.length);
+    const vecs = [{ addr: first.addr, length }];
     // Measured: no more than two at once.
-    for (const { addr, length } of this.list.slice(0, many ? 2 : 1)) {
-      if (left <= 0) break;
-      vecs.push({ addr, length: Math.min(left, length) });
-      left -= length;
-    }
+    const second = many && limit > length ? this.list.at(1) : undefined;
+    if (second) vecs.push({ addr: second.addr, length: Math.min(limit - length, second.length) });
     return {
       vecs,
       used: (n) => {
-        this.list.splice(this.list.indexOf(b), n > vecs[0]!.length ? 2 : 1);
-        return flagsFor(b.id) | 0;
+        // A program can remove buffers while the request sleeps.
+        if (this.list.first === first) {
+          this.list.shift();
+          if (second && n > length) this.list.shift();
+        }
+        return flagsFor(first.id);
       },
     };
   }
@@ -107,16 +112,17 @@ export class BufferRing extends BufferGroup {
     const first = flagsFor(chosen[0]!.id);
     if (!this.partly) {
       let left = n;
-      do {
-        left -= chosen.shift()!.use;
+      for (const b of chosen) {
+        left -= b.use;
         this.head = (this.head + 1) & 0xffff;
-      } while (left > 0 && chosen.length > 0);
+        if (left <= 0) break;
+      }
       return first | 0;
     }
     // Part of a buffer stays for the next request.
     let left = n;
     for (const b of chosen) {
-      const here = Math.min(left, b.length);
+      const here = Math.min(left, b.use);
       const rest = b.length - here;
       left -= here;
       if (rest >= this.least && rest > 0) {

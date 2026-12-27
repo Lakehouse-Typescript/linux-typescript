@@ -16,7 +16,7 @@ import { MAX_RW, readTime, readVecs } from '../sys/common.ts';
 import { checkIoPriority } from '../sys/sched.ts';
 import { transfer } from '../sys/rw.ts';
 import { findClock } from '../timers.ts';
-import { FROM_RING, POLLERR, POLLHUP, POLLIN, POLLOUT, POLLRDHUP, settle } from '../wait.ts';
+import { after, FROM_RING, POLLERR, POLLHUP, POLLIN, POLLOUT, POLLRDHUP, settle } from '../wait.ts';
 import type { Blocking, Maybe, Waiter, WaitQueue } from '../wait.ts';
 import {
   CQE_F_MORE, CQE_F_NOTIF, CQE_F_SOCK_NONEMPTY, FILE_INDEX_ALLOC, OPS, SETUP_CQE32, SETUP_CQE_MIXED, SETUP_DEFER_TASKRUN,
@@ -112,6 +112,13 @@ function choose(r: Request, bytes: number, many = false): Choice {
 }
 const selects = (r: Request): boolean => (r.sqe.flags & SQE_BUFFER_SELECT) !== 0;
 
+function completeChoice(r: Request, choice: Choice, result: Maybe<number>): Maybe<number> {
+  return after(result, (n) => {
+    if (n >= 0) r.resultFlags = choice.used(n);
+    return n;
+  });
+}
+
 function fixedBuffer(r: Request, addr: number, length: number): FixedBuffer {
   const b = r.ring.bufferOf(r, r.sqe.bufIndex);
   if (!b || addr < b.addr || addr + length > b.addr + b.length) return fail(EFAULT);
@@ -142,28 +149,22 @@ function runTransfer(r: Request, write: boolean, kind: Kind): Maybe<number> {
   const f = r.file!;
   if (write ? !f.writable : !f.readable) fail(EBADF);
   let mem: UserMemory = r.mem;
-  let vecs: IoVec[] = (r.plan as { vecs: IoVec[] } | null)?.vecs ?? [{ addr: sqe.addr, length: Math.min(sqe.len, MAX_RW) }];
+  const vecs: IoVec[] = (r.plan as { vecs: IoVec[] } | null)?.vecs ?? [{ addr: sqe.addr, length: Math.min(sqe.len, MAX_RW) }];
   if (kind === 'fixed') {
     mem = fixedBuffer(r, sqe.addr, sqe.len).space;
   } else if (kind === 'fixed vectored') {
     for (const v of vecs) mem = fixedBuffer(r, v.addr, v.length).space;
   }
-  if (!selects(r)) r.wanted = vecs.reduce((n, v) => n + v.length, 0);
+  const bytes = vecs.reduce((n, v) => n + v.length, 0);
+  if (!selects(r)) r.wanted = bytes;
   const at = !f.seekable || sqe.off === -1 ? null : sqe.off;
   if (at !== null && at < 0) fail(EINVAL);
   const attempt = (flags: number) => (): Maybe<number> => {
     if (!selects(r)) return transfer(r.task, f, new UserBuf(mem, vecs), at, flags, write);
-    const choice = choose(r, vecs.reduce((n, v) => n + v.length, 0));
-    ({ vecs } = choice);
-    r.wanted = vecs[0]!.length;
-    const n = transfer(r.task, f, new UserBuf(mem, vecs), at, flags, write);
-    if (typeof n !== 'number') return (function* () {
-      const got = yield* n;
-      if (got >= 0) r.resultFlags = choice.used(got);
-      return got;
-    })();
-    if (n >= 0) r.resultFlags = choice.used(n);
-    return n;
+    // A retry may select a different sized buffer. Keep the original byte limit.
+    const choice = choose(r, bytes);
+    r.wanted = choice.vecs[0]!.length;
+    return completeChoice(r, choice, transfer(r.task, f, new UserBuf(mem, choice.vecs), at, flags, write));
   };
   if (!canWait(f)) return attempt(sqe.opFlags)();
   if (sqe.opFlags & RWF_NOWAIT) return attempt(sqe.opFlags)();
@@ -265,8 +266,7 @@ function runSend(r: Request, vectored: boolean): Maybe<number> {
     const m = new Message(new UserBuf(mem, vecs), flags, !whole);
     if (sqe.off !== 0) m.name = readName(r.task, sqe.off, sqe.addrLen);
     const n = s.send(r.task, m);
-    if (choice && typeof n === 'number' && n >= 0) r.resultFlags = choice.used(n);
-    return n;
+    return choice ? completeChoice(r, choice, n) : n;
   };
   const once = (): Maybe<number> => (waits ? patiently(r, s, POLLOUT, attempt, (sqe.ioprio & POLL_FIRST) !== 0) : attempt());
   if (!bundle) return once();

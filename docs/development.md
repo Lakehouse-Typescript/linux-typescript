@@ -24,7 +24,7 @@ node src/cli.ts run alpine
 | `node tools/cpu-bench.ts` | speed of the processor |
 | `node tools/exec-bench.ts` | median time to launch and reap a static program with zero or 1,000 extra arguments |
 | `node tools/work-bench.ts` | time to run posted and deferred kernel callbacks in bursts and chains |
-| `node tools/uring-bench.ts` | time to drain io_uring overflow completions and callbacks after a burst |
+| `node tools/uring-bench.ts` | time to drain io_uring overflow completions, callbacks and provided buffer lists after a burst |
 | `node tools/mqueue-bench.ts` | time to fill and drain POSIX message queues by size and priority distribution |
 | `node tools/msg-bench.ts` | CPU time to fill and drain System V queues in arrival order, by exact type and by lowest eligible type |
 | `node tools/aio-bench.ts` | time to read completed asynchronous writes with io_getevents by batch size |
