@@ -2,7 +2,7 @@
 import { AnonFile } from '../fs/anon.ts';
 import { StructWriter } from '../lib/struct.ts';
 import type { TaskContext } from './context.ts';
-import { EAGAIN, ECANCELED, EINVAL, ENOTTY, fail, RESTART_IF_ALLOWED } from './errno.ts';
+import { EAGAIN, ECANCELED, EFAULT, EINVAL, ENOTTY, Errno, fail, RESTART_IF_ALLOWED } from './errno.ts';
 import type { IoBuf } from './iobuf.ts';
 import type { Kernel } from './kernel.ts';
 import type { Timer } from './services.ts';
@@ -84,6 +84,7 @@ export class EventFile extends AnonFile {
 /** Reads give the pending signals of whoever reads. */
 export class SignalFile extends AnonFile {
   private mask: SigSet;
+  private record: StructWriter | null = null;
   constructor(kernel: Kernel, mask: SigSet, flags: number) {
     super(kernel.filesystems.anonInode, '[signalfd]', flags);
     this.mask = mask & ~UNBLOCKABLE;
@@ -102,8 +103,8 @@ export class SignalFile extends AnonFile {
     }
     return null;
   }
-  private static encode(i: SigInfo): Uint8Array {
-    const w = new StructWriter(128).u32(i.signo).u32(i.errno ?? 0).u32(i.code).u32(i.pid ?? 0).u32(i.uid ?? 0).u32(i.fd ?? 0);
+  private encode(i: SigInfo): Uint8Array {
+    const w = (this.record ??= new StructWriter(128)).at(0).u32(i.signo).u32(i.errno ?? 0).u32(i.code).u32(i.pid ?? 0).u32(i.uid ?? 0).u32(i.fd ?? 0);
     const value = i.value ?? 0n;
     const timer = i.code === SI_TIMER;
     w.u32(timer ? (i.timerId ?? 0) : 0).u32(i.band ?? 0).u32(i.overrun ?? 0).u32(0).u32(i.status ?? 0).u32(Number(BigInt.asUintN(32, value)));
@@ -114,7 +115,15 @@ export class SignalFile extends AnonFile {
     while (buf.left >= 128) {
       const info = this.next(t);
       if (!info) break;
-      done += buf.put(SignalFile.encode(info));
+      // Linux consumes the faulting signal, but counts only whole records and stops there.
+      const record = this.encode(info);
+      try {
+        if (buf.put(record) !== record.length) fail(EFAULT);
+      } catch (e) {
+        if (done > 0 && e instanceof Errno && e.errno === EFAULT) break;
+        throw e;
+      }
+      done += record.length;
     }
     return done;
   }

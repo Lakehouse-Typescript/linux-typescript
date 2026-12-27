@@ -61,6 +61,7 @@ This table names the document behind each part.
 | Program start | execve(2), elf(5), getauxval(3), vdso(7), System V ABI for ELF, RISC-V ELF psABI, the document on binfmt_misc |
 | Initial stack and program launch benchmark | Existing ELF loader and byte string layout, checked by reading the initial stack and running a static program that returns its argument count in `tools/exec-bench.ts` |
 | Signals | signal(7), sigaction(2), sigaltstack(2), sigreturn(2), rt_sigqueueinfo(2), signalfd(2); register layout from musl headers |
+| Pending signal order and signalfd reads | Existing TypeScript signal delivery, timer and ptrace interfaces. Compared short readv copies and pending signals after retry on Linux 6.18.64. Measured with `tools/signals-bench.ts` |
 | Futexes | futex(2), get_robust_list(2), Documentation/locking/pi-futex.rst. Who gets which priority when, and what the lock word holds, was measured on a real system |
 | Scheduling | sched(7), sched_setattr(2), setpriority(2), ioprio_set(2). The run queue is designed here: weighted fair shares in a heap. When in a period real-time programs make room was measured on a real system |
 | Clocks and timers | time(7), clock_getres(2), clock_nanosleep(2), timer_create(2), timerfd_create(2), adjtimex(2) |

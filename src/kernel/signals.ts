@@ -184,40 +184,93 @@ export function decodeSigInfo(raw: Uint8Array): SigInfo {
   return { signo, errno, code, pid: r.i32(), uid: r.u32(), value: r.big(), raw };
 }
 
+interface QueuedSignal {
+  info: SigInfo;
+  prev: QueuedSignal | null;
+  next: QueuedSignal | null;
+  same: QueuedSignal | null;
+}
+
 /** Signals waiting for a thread or for any thread of a process. */
 export class PendingSignals {
   set: SigSet = 0n;
-  private queue: SigInfo[] = [];
+  // Delivery takes the oldest instance of one number. PTRACE_PEEKSIGINFO sees all numbers in arrival order.
+  private readonly bySignal: ({ first: QueuedSignal; last: QueuedSignal } | undefined)[] = [];
+  private first: QueuedSignal | null = null;
+  private last: QueuedSignal | null = null;
+  private size = 0;
+  private positions: QueuedSignal[] | null = null;
 
   get count(): number {
-    return this.queue.length;
+    return this.size;
   }
   /** Returns false when the signal was already pending and does not queue. */
   add(info: SigInfo): boolean {
-    const bit = sigBit(info.signo);
-    if (info.signo < SIGRTMIN && this.set & bit) return false;
-    this.set |= bit;
-    this.queue.push(info);
+    const { signo } = info;
+    const group = this.bySignal[signo];
+    if (group && signo < SIGRTMIN) return false;
+    const entry: QueuedSignal = { info, prev: this.last, next: null, same: null };
+    if (this.last) this.last.next = entry;
+    else this.first = entry;
+    this.last = entry;
+    if (group) {
+      group.last.same = entry;
+      group.last = entry;
+    } else {
+      this.bySignal[signo] = { first: entry, last: entry };
+      this.set |= sigBit(signo);
+    }
+    this.size++;
     return true;
   }
   /** Take the first pending instance of a signal. */
   take(signo: number): SigInfo {
-    const i = this.queue.findIndex((q) => q.signo === signo);
-    const info = i >= 0 ? this.queue.splice(i, 1)[0]! : { signo, code: SI_USER };
-    if (!this.queue.some((q) => q.signo === signo)) this.set &= ~sigBit(signo);
-    return info;
+    const group = this.bySignal[signo];
+    if (!group) return { signo, code: SI_USER };
+    const entry = group.first;
+    if (entry.same) group.first = entry.same;
+    else {
+      this.bySignal[signo] = undefined;
+      this.set &= ~sigBit(signo);
+    }
+    if (entry.prev) entry.prev.next = entry.next;
+    else this.first = entry.next;
+    if (entry.next) entry.next.prev = entry.prev;
+    else this.last = entry.prev;
+    this.size--;
+    this.positions = null;
+    return entry.info;
   }
   drop(signals: SigSet): void {
-    if (!(this.set & signals)) return;
-    this.queue = this.queue.filter((q) => !(sigBit(q.signo) & signals));
-    this.set &= ~signals;
+    let left = this.set & signals;
+    while (left) {
+      const signo = lowestSignal(left);
+      while (this.bySignal[signo]) this.take(signo);
+      left &= ~sigBit(signo);
+    }
   }
   clear(): void {
-    this.queue = [];
+    this.first = this.last = null;
+    this.bySignal.length = this.size = 0;
+    this.positions = null;
     this.set = 0n;
   }
+  has(info: SigInfo): boolean {
+    const group = this.bySignal[info.signo];
+    if (!group) return false;
+    // A timer checks the signal it just sent.
+    if (group.last.info === info) return true;
+    for (let entry: QueuedSignal | null = group.first; entry; entry = entry.same) {
+      if (entry.info === info) return true;
+    }
+    return false;
+  }
   peek(index: number): SigInfo | undefined {
-    return this.queue[index];
+    if (index < 0 || index >= this.size) return undefined;
+    // Read a range in one pass, even when the caller asks for one position at a time.
+    const seen = (this.positions ??= []);
+    while (seen.length <= index) seen.push(seen.length ? seen[seen.length - 1]!.next! : this.first!);
+    return seen[index]!.info;
   }
 }
 

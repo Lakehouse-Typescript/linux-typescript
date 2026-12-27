@@ -276,8 +276,7 @@ export class ProcessTimers {
   /** A signal that is ignored or already pending never gets dequeued. */
   private isPending(p: PosixTimer, info: SigInfo): boolean {
     const queue = p.target ? p.target.pending : this.process.pending;
-    for (let i = 0; i < queue.count; i++) if (queue.peek(i) === info) return true;
-    return false;
+    return queue.has(info);
   }
   get(id: number): PosixTimer {
     return this.posix.get(id) ?? fail(EINVAL);

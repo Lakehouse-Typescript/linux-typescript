@@ -26,6 +26,7 @@ node src/cli.ts run alpine
 | `node tools/work-bench.ts` | time to run posted and deferred kernel callbacks in bursts and chains |
 | `node tools/uring-bench.ts` | time to drain io_uring overflow completions, callbacks and provided buffer lists after a burst |
 | `node tools/mqueue-bench.ts` | time to fill and drain POSIX message queues by size and priority distribution |
+| `node tools/signals-bench.ts` | CPU time to queue and read real-time signals through signalfd, by batch size and signal number distribution |
 | `node tools/msg-bench.ts` | CPU time to fill and drain System V queues in arrival order, by exact type and by lowest eligible type |
 | `node tools/aio-bench.ts` | time to read completed asynchronous writes with io_getevents by batch size |
 | `node tools/epoll-bench.ts` | epoll wait times by batch size and time to close a busy epoll file |
