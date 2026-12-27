@@ -67,6 +67,10 @@ try {
 }
 ```
 
+Use the same booted machine for a sequence of commands. The file written
+through `linux.files` is visible to the next `exec`, and you pay the boot
+cost once. Keep `shutdown()` in `finally` so it runs if a command throws.
+
 Programs with a terminal, streams, shared folders, ports, disks: [the library](docs/library.md).
 
 ## Browser
