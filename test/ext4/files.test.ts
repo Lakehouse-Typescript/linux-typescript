@@ -319,6 +319,28 @@ test('fdatasync does not commit when only data changed', { skip: noTools }, () =
   assert.equal(fs.transaction, before + 1);
 });
 
+test('retrying fsync after a failed overwrite persists the new data across remount', () => {
+  const disk = new MemoryDisk('retry', 16 * MB);
+  formatExt4(disk);
+  const fs = mount(disk);
+  const file = open(fs);
+  write(file, 0, pattern(4096, 1));
+  fsync(file);
+  const expected = pattern(4096, 2);
+  write(file, 0, expected);
+  const real = disk.write;
+  disk.write = () => fail(EIO);
+  assert.throws(() => fsync(file), { errno: EIO });
+  disk.write = real;
+  file.pages!.shrink(Infinity);
+  fsync(file);
+  file.unpin();
+  fs.shutdown();
+  const again = mount(disk);
+  assert.deepEqual(read(get(again, 'file')), expected);
+  again.shutdown();
+});
+
 test('a page of which only the first part could be written', { skip: noTools }, () => {
   const disk = makeImage(16 * MB, ['-t', 'ext4', '-b', '1024']);
   const fs = mount(disk);

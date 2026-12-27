@@ -204,15 +204,28 @@ export class PageCache {
   writeOut(from = 0, to = Infinity): void {
     if (this.dirtyPages.size === 0) return;
     for (const index of this.dirtyIn(from, to)) {
-      this.dirtyPages.delete(index);
-      // A later store through a mapping has to be noticed again.
-      for (const u of this.users) u.unmapPage(index, true);
+      // An earlier write may have flushed or dropped another page in the snapshot.
+      if (!this.dirtyPages.delete(index)) continue;
       const frame = this.frames.get(index);
-      const within = this.inode.size - index * PAGE_SIZE;
-      if (frame === undefined || within <= 0) continue;
-      // What a mapping left behind the end of the file is not part of it.
-      if (within < PAGE_SIZE) this.phys.page(frame).fill(0, within);
-      this.inode.writePage(index, this.phys.page(frame));
+      if (frame === undefined) continue;
+      // The filesystem may need to reclaim memory while it still uses this frame.
+      this.phys.get(frame);
+      try {
+        // A later store through a mapping has to be noticed again.
+        for (const u of this.users) u.unmapPage(index, true);
+        const within = this.inode.size - index * PAGE_SIZE;
+        if (within <= 0) continue;
+        const page = this.phys.page(frame);
+        // What a mapping left behind the end of the file is not part of it.
+        if (within < PAGE_SIZE) page.fill(0, within);
+        this.inode.writePage(index, page);
+      } catch (e) {
+        // Retry the same page without charging the writer for it again.
+        if (this.frames.get(index) === frame) this.dirtyPages.add(index);
+        throw e;
+      } finally {
+        this.phys.put(frame);
+      }
     }
   }
 

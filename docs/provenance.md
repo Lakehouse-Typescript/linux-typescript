@@ -42,6 +42,7 @@ This table names the document behind each part.
 | Directory reads and retries | Compared getdents64 at a protected page boundary on Linux 6.18.64. Checked 64-bit directory offsets with a FUSE server in a RISC-V guest and measured batches with `tools/getdents-bench.ts` |
 | tmpfs directory positions | Designed here from the existing tmpfs and DirectoryFile code, measured with `tools/tmpfs-bench.ts` |
 | Page cache ranges for writeback, eviction and ext4 FIEMAP | Designed here from the existing page cache and measured with `tools/ext4-bench.ts` |
+| Writeback retries | Existing page cache and frame accounting, checked by failing ext4 writes, reclaiming clean pages and comparing the data after a retry and remount |
 | ext4, ext3, ext2: layout, journal, checksums | the kernel documents on the ext4 disk layout and on ext4 mount options, ext4(5), mke2fs(8), images made and checked with mke2fs, debugfs, dumpe2fs and e2fsck |
 | ext4: journal write buffer | Designed here from the existing journal, measured with `tools/ext4-bench.ts` and checked with e2fsck |
 | Directory name comparisons and whole-page disk transfers | Local measurements with the ext4 benchmark, checked against directory entries and disk contents |

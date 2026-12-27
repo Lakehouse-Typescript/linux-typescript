@@ -51,6 +51,55 @@ test('range writeback takes a snapshot in file order and leaves new changes dirt
   assert.equal(cache.dirtyCount, 4);
 });
 
+test('failed writeback retries only unfinished pages without charging for them twice', () => {
+  const phys = new PhysMem(1);
+  const free = phys.free;
+  const charges: number[] = [];
+  phys.onDirty = (n) => charges.push(n);
+  const writes: number[] = [];
+  const failure = new Error('write failed');
+  const cache = new PageCache(phys, {
+    size: 3 * 4096,
+    writePage(index: number) {
+      writes.push(index);
+      if (writes.length === 2) throw failure;
+    },
+  } as unknown as Inode);
+  for (let i = 0; i < 3; i++) {
+    cache.fresh(i);
+    cache.markDirty(i);
+  }
+  assert.throws(() => cache.writeOut(), (e) => e === failure);
+  assert.deepEqual(cache.dirtyIn(0, Infinity), [1, 2]);
+  assert.equal(cache.shrink(Infinity), 1);
+  cache.writeOut();
+  assert.deepEqual(writes, [0, 1, 1, 2]);
+  assert.deepEqual(charges, [1, 1, 1]);
+  assert.equal(cache.shrink(Infinity), 2);
+  assert.equal(phys.free, free);
+});
+
+test('writeback holds its source frame and never marks a replacement dirty on failure', () => {
+  const phys = new PhysMem(1);
+  const free = phys.free;
+  const cache = new PageCache(phys, {
+    size: 4096,
+    writePage(index: number, src: Uint8Array) {
+      assert.equal(cache.shrink(Infinity), 0);
+      cache.drop();
+      cache.fresh(index);
+      assert.equal(src[0], 42);
+      throw new Error('write failed');
+    },
+  } as unknown as Inode);
+  phys.page(cache.fresh(0))[0] = 42;
+  cache.markDirty(0);
+  assert.throws(() => cache.writeOut(), /write failed/);
+  assert.equal(cache.dirtyCount, 0);
+  assert.equal(cache.shrink(Infinity), 1);
+  assert.equal(phys.free, free);
+});
+
 test('discarding a short range keeps mapped and dirty pages and skips holes', () => {
   const phys = new PhysMem(1);
   const cache = new PageCache(phys, {} as Inode);
