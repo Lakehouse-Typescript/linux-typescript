@@ -7,7 +7,7 @@
 import type { CodeFrame, CodePages, Views } from './codepages.ts';
 import { compileRegion, importCore } from './compile.ts';
 import { ACCESS_EXEC, JUMP_CACHE, JUMP_CACHE_ENTRIES, PAGE_SIZE, STATE_FP_PRECISE } from './layout.ts';
-import { ENTRY_BITS, HEAT, HEAT_ENTRIES, HOT_LIMIT, JUMP_GEN, MAX_REGIONS, REGION_MAP, REGION_MAP_ENTRIES, REGION_MAP_PROBES, REGION_PAGES, REGION_PAGES_BYTES } from './private.ts';
+import { ENTRY_BITS, HEAT, HEAT_ENTRIES, HOT_LIMIT, JUMP_GEN, MAX_REGIONS, NEVER_COMPILE, REGION_MAP, REGION_MAP_ENTRIES, REGION_MAP_PROBES, REGION_PAGES, REGION_PAGES_BYTES } from './private.ts';
 import { type Region, RegionFinder } from './region.ts';
 import type { CpuOptions, CpuStats } from './types.ts';
 import { ModuleBuilder } from './wasm.ts';
@@ -28,8 +28,6 @@ const HOT = 8000;
 const MAX_MORE = 8;
 /** Hot addresses that may wait. */
 const MAX_PENDING = 64;
-/** No counter gets this far. */
-const NEVER = 0x7fffffff;
 /** Count for a jump target that could not be compiled. It gets another chance later. */
 const MUCH_LATER = -(1 << 20);
 /** Marks a removed row of the region map. Larger than no address of code, since those lie above CPU_RESERVED. */
@@ -128,7 +126,7 @@ export class Regions {
     this.maxBytes = options.maxCodeBytes ?? MAX_BYTES;
     this.finder = new RegionFinder(mem, pages, this.walk, !!options.compileEagerly);
     this.hotLimit = options.compileEagerly ? 0 : HOT;
-    mem.i32[HOT_LIMIT >> 2] = options.interpretOnly || this.maxBytes === 0 ? NEVER : this.hotLimit;
+    mem.i32[HOT_LIMIT >> 2] = options.interpretOnly || this.maxBytes === 0 ? NEVER_COMPILE : this.hotLimit;
   }
 
   /** The dispatcher found that `pc` runs often. Afterwards it is either compiled or counts anew. */

@@ -10,20 +10,19 @@
  */
 import type { Views } from './codepages.ts';
 import { JUMP_CACHE, JUMP_CACHE_END, STATE_FP_PRECISE } from './layout.ts';
-import { DEPENDS, DEPENDS_FULL, JUMP_GEN, SPACE_BYTES, SPACE_COUNT, SPACE_PROBES, SPACE_ROWS, SPACES } from './private.ts';
+import { DEPENDS, DEPENDS_HEAD, JUMP_GEN, SPACE_BYTES, SPACE_COUNT, SPACE_PROBES, SPACE_ROWS, SPACES } from './private.ts';
 
 const GENERATIONS = 1 << 30;
 
 interface Space {
   readonly table: number;
   generation: number;
-  /** The table was too small, so nothing can be said about the entries. */
-  full: number;
+  head: number;
 }
 
 export class Spaces {
   private readonly mem: Views;
-  private readonly unchanged: (table: number) => number;
+  private readonly unchanged: (table: number, head: number) => number;
   /** By root page table, the one that has not run for the longest time first. */
   private readonly spaces = new Map<number, Space>();
   private current!: Space;
@@ -31,7 +30,7 @@ export class Spaces {
   /** The current address space has to be checked before more code runs. */
   private suspect = false;
 
-  constructor(mem: Views, unchanged: (table: number) => number) {
+  constructor(mem: Views, unchanged: (table: number, head: number) => number) {
     this.mem = mem;
     this.unchanged = unchanged;
     this.switchTo(-1);
@@ -39,7 +38,7 @@ export class Spaces {
 
   switchTo(root: number): void {
     const { i32 } = this.mem;
-    if (this.current) this.current.full = i32[DEPENDS_FULL >> 2]!;
+    if (this.current) this.current.head = i32[DEPENDS_HEAD >> 2]!;
     let space = this.spaces.get(root);
     if (space) this.spaces.delete(root);
     else {
@@ -49,25 +48,31 @@ export class Spaces {
         this.spaces.delete(oldest);
         table = free;
       }
-      space = { table, generation: this.next(), full: 0 };
+      space = { table, generation: this.next(), head: 0 };
       i32.fill(0, table >> 2, (table + SPACE_BYTES) >> 2);
     }
     this.spaces.set(root, space);
     this.current = space;
     i32[DEPENDS >> 2] = space.table;
-    i32[DEPENDS_FULL >> 2] = space.full;
-    this.suspect = true;
+    i32[DEPENDS_HEAD >> 2] = space.head;
+    this.suspect = space.head !== 0;
   }
 
   /** A mapping of the current address space changed, or is about to. */
   touch(page: number): void {
     if (this.suspect) return;
     const { i32 } = this.mem;
-    if (i32[DEPENDS_FULL >> 2]) this.suspect = true;
+    const head = i32[DEPENDS_HEAD >> 2]!;
+    if (head <= 0) {
+      this.suspect = head < 0;
+      return;
+    }
     for (let i = 0; i < SPACE_PROBES; i++) {
       const found = i32[(this.current.table >> 2) + ((page + 1 + i) % SPACE_ROWS) * 2]!;
-      if (found === page + 1) this.suspect = true;
-      if (found === 0) return;
+      if (found === 0 || found === page + 1) {
+        this.suspect = found !== 0;
+        return;
+      }
     }
   }
   touchAll(): void {
@@ -80,9 +85,10 @@ export class Spaces {
     this.suspect = false;
     const { i32 } = this.mem;
     const { current } = this;
-    if (!i32[DEPENDS_FULL >> 2] && this.unchanged(current.table)) return;
+    const head = i32[DEPENDS_HEAD >> 2]!;
+    if (head === 0 || (head > 0 && this.unchanged(current.table, head))) return;
     i32.fill(0, current.table >> 2, (current.table + SPACE_BYTES) >> 2);
-    i32[DEPENDS_FULL >> 2] = 0;
+    i32[DEPENDS_HEAD >> 2] = 0;
     current.generation = this.next();
     this.select();
   }

@@ -10,6 +10,9 @@ This table names the document behind each part.
 | Processor | RISC-V Unprivileged ISA specification, WebAssembly core specification, IEEE 754 |
 | Processor setup and switch loops | Designed here from the existing processor, traces of the programs in `tools/cpu-bench.ts` and comparisons with the interpreter |
 | Interpreter dispatch, code page checks and boxed singles | RISC-V instruction behaviour, the WebAssembly core specification and traces of local guest programs |
+| Code page checks on process switches | Existing page table walker and jump cache, checked with colliding and remapped pages and measured with `tools/cpu-bench.ts switching` |
+| Shared register stores on faults | The existing compiler's register sets, checked against the guest registers at successive faulting loads |
+| Jumps with compilation disabled | Existing interpreter and time slice rules, measured with `tools/cpu-bench.ts` |
 | Packaged interpreter modules | The same WebAssembly generator used when running the TypeScript sources |
 | Common file layer, credentials | man-pages: open(2), path_resolution(7), inode(7), xattr(7), credentials(7), capabilities(7), user_namespaces(7) |
 | Sockets, addresses, socket options | man-pages: socket(2), socket(7), ip(7), ipv6(7), send(2), recv(2), cmsg(3), numbers from musl headers, edge cases from programs run on a real system |

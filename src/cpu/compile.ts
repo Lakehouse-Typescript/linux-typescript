@@ -70,12 +70,6 @@ export function compileRegion(m: ModuleBuilder, lib: Imports, region: Region, op
   return m.func(REGION_PARAMS, I64, (f) => new RegionCompiler(f, lib, region, options).emit());
 }
 
-/** One way out in the middle of a block, shared by the instructions that have the same registers to store. */
-interface SideExit {
-  readonly dirty: RegSet;
-  readonly label: Label;
-}
-
 class RegionCompiler implements Context {
   readonly f: Fn;
   readonly lib: Imports;
@@ -211,23 +205,28 @@ class RegionCompiler implements Context {
 
   private block(block: Block, isHead: boolean, jumps: Jumps): void {
     const { f } = this;
-    // Ways out in the middle of the block. The set of registers to store only grows.
+    // A later fault can fall through the earlier exits. Each register needs one store.
     const uses = { x: 0, f: 0 };
     const defs = { x: 0, f: 0 };
     const dirty = { ...block.dirtyIn };
-    const sets: RegSet[] = [];
-    const setOf: number[] = [];
+    const saved = { x: 0, f: 0 };
+    const spills: RegSet[] = [];
+    const exits: (Label | undefined)[] = [];
+    let exit: Label | undefined;
     block.insns.forEach((insn, i) => {
       if (mayLeave(insn, this.precise)) {
-        const last = sets[sets.length - 1];
-        if (!last || last.x !== dirty.x || last.f !== dirty.f) sets.push({ ...dirty });
-        setOf[i] = sets.length - 1;
+        if (!exit || saved.x !== dirty.x || saved.f !== dirty.f) {
+          exit = f.openBlock();
+          spills.push({ x: dirty.x & ~saved.x, f: dirty.f & ~saved.f });
+          saved.x = dirty.x;
+          saved.f = dirty.f;
+        }
+        exits[i] = exit;
       }
       usesOf(insn, uses, defs);
       dirty.x |= defs.x;
       dirty.f |= defs.f;
     });
-    const exits: SideExit[] = sets.reverse().map((set) => ({ dirty: set, label: f.openBlock() })).reverse();
 
     if (isHead) f.unlikely(i32.leS(this.fuel, zero), () => this.exit(block.dirtyIn, i64.add(this.base, n64(block.start))));
     f.set(this.fuel, i32.sub(this.fuel, n32(block.insns.length)));
@@ -238,25 +237,25 @@ class RegionCompiler implements Context {
     const inBlock = [...new Set(this.groups)].filter((g) => g && !this.hosts.has(g)) as Group[];
     f.scoped(() => {
       for (const group of inBlock) this.hosts.set(group, f.temp(I32));
-      this.body(block, exits, setOf, last, jumps);
+      this.body(block, exits, last, jumps);
     });
     for (const group of inBlock) this.hosts.delete(group);
     if (exitsOf(block)[0] === block.end && exitsOf(block).length === 1) this.goOn(block, block.end, jumps);
 
-    for (const { dirty: set } of exits) {
+    for (let i = spills.length - 1; i >= 0; i--) {
       f.close();
-      this.spill(set);
-      f.br(this.leaveLabel);
+      this.spill(spills[i]!);
     }
+    if (spills.length) f.br(this.leaveLabel);
   }
 
-  private body(block: Block, exits: readonly SideExit[], setOf: readonly number[], last: number, jumps: Jumps): void {
+  private body(block: Block, exits: readonly (Label | undefined)[], last: number, jumps: Jumps): void {
     const { f } = this;
     block.insns.forEach((insn, i) => {
       this.insn = insn;
       this.index = i;
       this.at = block.at[i]!;
-      this.sideExit = setOf[i] === undefined ? undefined : exits[setOf[i]!]!.label;
+      this.sideExit = exits[i];
       f.scoped(() => {
         if (i !== last || !this.terminator(block, jumps)) this.plain();
       });

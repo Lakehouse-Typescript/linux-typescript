@@ -11,7 +11,7 @@ import type { Library } from './emit.ts';
 import { buildCarefulInterpreter, buildFastInterpreter, jumpIndex, tlbIndex } from './interp.ts';
 import { CSR_CYCLE, CSR_TIME } from './ops.ts';
 import {
-  DECODED_FRAME, DECODED_MAP, DECODED_MAP_ENTRIES, DEPENDS, DEPENDS_FULL, ENTRY_BITS, EXIT_CAREFUL, EXIT_HOT, HEAT, HEAT_ENTRIES, HOT_LIMIT, JUMP_GEN, MAX_DEPTH, NO_HEAT, REGION_MAP, REGION_MAP_ENTRIES,
+  DECODED_FRAME, DECODED_MAP, DECODED_MAP_ENTRIES, DEPENDS, DEPENDS_HEAD, ENTRY_BITS, EXIT_CAREFUL, EXIT_HOT, HEAT, HEAT_ENTRIES, HOT_LIMIT, JUMP_GEN, MAX_DEPTH, NO_HEAT, REGION_MAP, REGION_MAP_ENTRIES,
   REGION_MAP_PROBES, RUN_FUEL, SPACE_BYTES, SPACE_PROBES, STORED, STORED_COUNT, STORED_FRAMES, STORED_LOG, STORED_LOG_ENTRIES, STRADDLE_DATA, TLB_FILLED, TLB_LOG, TLB_LOG_ENTRIES,
 } from './private.ts';
 import { buildSoftFloat } from './softfloat.ts';
@@ -41,8 +41,8 @@ export interface CoreExports {
   translate(va: bigint, access: number): number;
   /** (va, access) -> physical page or 0. Never calls `fault`. */
   walk(va: bigint, access: number): number;
-  /** Whether all pages in a DEPENDS table are still mapped as they were. */
-  unchanged(table: number): number;
+  /** Whether all pages in a nonempty DEPENDS chain are still mapped as they were. */
+  unchanged(table: number, head: number): number;
 }
 
 const n32 = i32.const;
@@ -247,6 +247,8 @@ export function buildCore(fusedMadd: boolean): Uint8Array<ArrayBuffer> {
 
   /** (va, phys): notes that jump cache entries rely on this page being mapped there. */
   const depend = m.func([I64, I32], 0, (f) => {
+    const head = f.keep(i32.load(zero, DEPENDS_HEAD));
+    f.if(i32.ltS(head, zero), () => f.ret());
     const page = f.keep(i32.add(i32.wrap(i64.shrU(f.param(0, I64), n64(12))), n32(1)));
     const table = f.keep(i32.load(zero, DEPENDS));
     const slot = f.keep(i32.shl(page, n32(3)));
@@ -259,28 +261,27 @@ export function buildCore(fusedMadd: boolean): Uint8Array<ArrayBuffer> {
       f.if(i32.eq(found, page), () => f.ret());
       f.if(i32.eqz(found), () => {
         f.storeI32(row, page);
-        f.storeI32(row, f.param(1, I32), 4);
+        f.storeI32(row, i32.or(f.param(1, I32), head), 4);
+        f.storeI32(zero, i32.add(i32.sub(row, table), n32(1)), DEPENDS_HEAD);
         f.ret();
       });
       f.set(slot, i32.add(slot, n32(8)));
       f.set(left, i32.sub(left, n32(1)));
       f.brIf(again, left);
     });
-    f.storeI32(zero, n32(1), DEPENDS_FULL);
+    f.storeI32(zero, n32(-1), DEPENDS_HEAD);
   });
 
-  const unchanged = m.func([I32], I32, (f) => {
-    const row = f.param(0, I32);
-    const end = f.keep(i32.add(row, n32(SPACE_BYTES)));
-    const page = f.temp(I32);
+  const unchanged = m.func([I32, I32], I32, (f) => {
+    const table = f.param(0, I32);
+    const head = f.param(1, I32);
     f.loop((next) => {
-      f.set(page, i32.load(row));
-      f.if(page, () => {
-        const va = i64.shl(i64.extendU(i32.sub(page, n32(1))), n64(12));
-        f.if(i32.ne(call(walk, va, n32(ACCESS_EXEC)), i32.load(row, 4)), () => f.ret(zero));
-      });
-      f.set(row, i32.add(row, n32(8)));
-      f.brIf(next, i32.ltU(row, end));
+      const row = f.keep(i32.add(table, i32.sub(head, n32(1))));
+      const va = i64.shl(i64.extendU(i32.sub(i32.load(row), n32(1))), n64(12));
+      const phys = f.keep(i32.load(row, 4));
+      f.if(i32.ne(call(walk, va, n32(ACCESS_EXEC)), i32.and(phys, n32(-PAGE_SIZE))), () => f.ret(zero));
+      f.set(head, i32.and(phys, n32(PAGE_SIZE - 1)));
+      f.brIf(next, head);
     });
     f.push(n32(1));
   });

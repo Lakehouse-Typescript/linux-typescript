@@ -5,6 +5,7 @@ import {
   ACCESS_EXEC, ACCESS_READ, ACCESS_WRITE, EXIT_BREAK, EXIT_ECALL, EXIT_FAULT, EXIT_FUEL, EXIT_ILLEGAL, EXIT_STEP, PTE_ACCESSED, PTE_DIRTY, STATE_FAULT_ACCESS, STATE_FAULT_ADDR,
   STATE_FAULT_MISALIGNED, STATE_FUEL, STATE_INSTRET, STATE_SAVE_BYTES, TASK_SIZE,
 } from '../../src/cpu/layout.ts';
+import { SPACE_PROBES, SPACE_ROWS } from '../../src/cpu/private.ts';
 import type { CpuOptions } from '../../src/cpu/types.ts';
 import { A0, A1, A2, A3, asm, li, RA, S0, SP, T0 } from './support/asm.ts';
 import { Machine, R, W, X } from './support/machine.ts';
@@ -80,6 +81,30 @@ both('page faults are resolved by the host or stop the program', (options) => {
   assert.equal(m.cpu.run(1000), EXIT_ECALL);
   assert.equal(m.x(A2), 77n);
   assert.equal(m.faults.length, 2);
+});
+
+test('compiled faults save exactly the registers changed before each load', () => {
+  const m = start({ compileEagerly: true }, [
+    asm.ld(A1, A0, 0), asm.fld(31, A0, 8), asm.ld(A1, A0, 16), asm.ld(31, A0, 24), asm.fld(2, A0, 32), asm.ecall(),
+  ]);
+  for (let done = 0; done < 5; done++) {
+    const from = DATA + 4096 - done * 8;
+    for (let i = 0; i < done; i++) m.view.setBigInt64(m.phys(from + i * 8), BigInt(i + 1), true);
+    m.reset();
+    m.pc = CODE;
+    m.setX(A0, from);
+    m.setX(A1, 10);
+    m.setF(31, 11n);
+    m.setX(31, 12);
+    m.setF(2, 13n);
+    assert.equal(m.cpu.run(100), EXIT_FAULT);
+    assert.equal(m.pc, CODE + done * 4);
+    assert.deepEqual(faultOf(m), [DATA + 4096, ACCESS_READ, 0]);
+    assert.equal(m.x(A1), done >= 3 ? 3n : done >= 1 ? 1n : 10n);
+    assert.equal(m.f(31), done >= 2 ? 2n : 11n);
+    assert.equal(m.x(31), done >= 4 ? 4n : 12n);
+    assert.equal(m.f(2), 13n);
+  }
 });
 
 both('faults name the kind of access', (options) => {
@@ -449,6 +474,31 @@ both('changes to a page table that is not in use are seen when it comes back', (
   m.pc = CODE;
   assert.equal(m.cpu.run(100), EXIT_FAULT);
   assert.equal(m.pc, CODE);
+});
+
+test('code page checks cover collisions across the end of the table and probe overflow', () => {
+  for (const count of [SPACE_PROBES, SPACE_PROBES + 1]) {
+    const m = start({ compileEagerly: true }, [asm.addi(A0, 0, 7), asm.ecall()]);
+    const frame = m.phys(CODE) / 4096;
+    // The first alias lands in the last row. The rest probe from there and wrap.
+    const aliases = Array.from({ length: count }, (_, i) => ((i + 1) * SPACE_ROWS - 2) * 4096);
+    for (const va of aliases) m.map(va, R | X, frame);
+    for (const va of [...aliases, CODE]) {
+      m.pc = va;
+      assert.equal(m.cpu.run(100), EXIT_ECALL);
+      assert.equal(m.x(A0), 7n);
+    }
+    // Change the oldest dependency, or the page that did not fit, while away.
+    const changed = count === SPACE_PROBES ? aliases[0]! : aliases.at(-1)!;
+    m.cpu.setPageTable(m.newRoot());
+    m.i32[m.pte(changed) >>> 2] = 0;
+    m.cpu.setPageTable(m.root);
+    m.pc = changed;
+    assert.equal(m.cpu.run(100), EXIT_FAULT);
+    assert.deepEqual(faultOf(m), [changed, ACCESS_EXEC, 0]);
+    m.pc = CODE;
+    assert.equal(m.cpu.run(100), EXIT_ECALL);
+  }
 });
 
 both('calls may go deeper than the host could follow', (options) => {

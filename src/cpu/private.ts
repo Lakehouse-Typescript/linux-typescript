@@ -1,5 +1,5 @@
 /** The CPU's own part of memory, below CPU_RESERVED. Nothing here is part of the contract with the kernel. */
-import { SCRATCH, STATE_PRIVATE } from './layout.ts';
+import { PAGE_SIZE, SCRATCH, STATE_PRIVATE } from './layout.ts';
 
 /**
  * Generation of the jump cache * 2 + 1 if floating point is precise (i32). Entries of other generations are dead.
@@ -10,11 +10,13 @@ export const JUMP_GEN = STATE_PRIVATE;
 export const RUN_FUEL = STATE_PRIVATE + 4;
 /** How often a jump target runs before it is compiled (i32). */
 export const HOT_LIMIT = STATE_PRIVATE + 8;
+/** The interpreter has the processor to itself. */
+export const NEVER_COMPILE = 0x7fffffff;
 
 /** Table of the code pages that jump cache entries of the current address space depend on (i32 address). */
 export const DEPENDS = STATE_PRIVATE + 12;
-/** 1 when that table was too small (i32). */
-export const DEPENDS_FULL = STATE_PRIVATE + 16;
+/** Byte offset of the newest row + 1, zero for an empty table, -1 after a probe overflow. */
+export const DEPENDS_HEAD = STATE_PRIVATE + 16;
 
 /** Counter for jumps to pages that are not mapped. They have to reach the interpreter, which reports the fault. */
 export const NO_HEAT = STATE_PRIVATE + 20;
@@ -75,11 +77,15 @@ export const MAX_REGIONS = 8192;
 export const HEAT = 0x100000;
 export const HEAT_ENTRIES = 0x10000;
 
-/** One DEPENDS table per address space: open addressing, i32 page number + 1, i32 physical page. */
+/**
+ * One DEPENDS table per address space: i32 page number + 1, i32 physical page.
+ * The page offset bits hold the previous DEPENDS_HEAD, so a switch only visits
+ * occupied rows. Even the last row's offset + 1 fits in those bits.
+ */
 export const SPACES = 0x140000;
 export const SPACE_COUNT = 32;
-export const SPACE_ROWS = 512;
-export const SPACE_BYTES = SPACE_ROWS * 8;
+export const SPACE_BYTES = PAGE_SIZE;
+export const SPACE_ROWS = SPACE_BYTES / 8;
 export const SPACE_PROBES = 8;
 
 /**

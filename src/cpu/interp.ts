@@ -13,7 +13,7 @@ import {
 } from './layout.ts';
 import { box, BRANCH, canonical32, canonical64, type Context, dynamicRm, exactForm, FAST, fastKey, type HostAddress, jalrTarget, type Library, PLAIN, unbox } from './emit.ts';
 import { Op, OP_INFO, type OpName, RM_DYNAMIC } from './ops.ts';
-import { EXIT_CAREFUL, EXIT_SYNC, HOT_LIMIT, JUMP_GEN } from './private.ts';
+import { EXIT_CAREFUL, EXIT_SYNC, HOT_LIMIT, JUMP_GEN, NEVER_COMPILE } from './private.ts';
 import { FIRST_HANDLER, type Handler, HANDLERS, PAIRS, SLOT_STRADDLE } from './slots.ts';
 import { call, F64, f64, type F32x, type F64x, type Fn, type Func, I32, i32, type I32x, I64, i64, type I64x, type Label, type Local, type ModuleBuilder } from './wasm.ts';
 
@@ -189,6 +189,8 @@ export function buildFastInterpreter(m: ModuleBuilder, lib: Library, fusedMadd: 
 
     /** Lets go of the target if it is compiled, may be, or if the time slice is over. */
     const countJump = (stay: Label): void => {
+      // With compilation disabled only the time slice can end a run here.
+      f.brIf(stay, i32.and(i32.eq(limit, n32(NEVER_COMPILE)), i32.gtS(fuel, zero)));
       f.set(entry, jumpIndex(f, target, gen));
       f.if(i32.and(i64.eq(i64.load(entry, JUMP_CACHE), target), i32.eq(i32.load(entry, JUMP_CACHE + 12), gen)), () => {
         f.set(word, i32.load(entry, JUMP_CACHE + 8));
