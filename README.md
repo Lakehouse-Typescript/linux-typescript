@@ -2,7 +2,7 @@
 
 Run unmodified RISC-V Linux programs from container images in Node.js and browsers with a TypeScript kernel. Start an Alpine shell or boot a full system. The runtime compiles RISC-V instructions to WebAssembly as programs run.
 
-[Quick start](#install) · [Features](https://github.com/Lakehouse-Typescript/linux-typescript/blob/main/FEATURES.md) · [Command line](#command-line) · [Library](#library) · [Browser](#browser)
+[Quick start](#install) · [Memory mappings](#exercise-memory-mappings) · [Features](https://github.com/Lakehouse-Typescript/linux-typescript/blob/main/FEATURES.md) · [Command line](#command-line) · [Library](#library) · [Browser](#browser)
 
 ```
 $ linux run alpine
@@ -14,7 +14,7 @@ Linux riscv64
 * **Whole systems.** Ubuntu boots with systemd, and Docker and Podman run containers in it. [How to](docs/systems.md)
 * **A real kernel.** Processes, signals, virtual memory, ext4 with a journal, TCP/IP, terminals, namespaces, control groups. 99.7% of the system call tests of the Linux Test Project that pass on Linux 6.18 also pass here. [Compared with Linux](docs/development.md#compared-with-linux)
 * **Fast.** Programs are compiled to WebAssembly while they run. A shell in Alpine is up in half a second, in Node and on a web page.
-* **Self-contained.** No native code, no root rights, no runtime dependencies.
+* **Self-contained.** Runs as a regular user in pure TypeScript with zero runtime dependencies.
 
 ## Install
 
@@ -75,7 +75,9 @@ Programs with a terminal, streams, shared folders, ports, disks: [the library](d
 
 ## Browser
 
-The same code runs on a page. The machine lives in a worker, so the page stays responsive.
+Browser-aware bundlers select the browser build from the root import below.
+For a manual setup, bundle `linux-typescript/worker` as a web worker and
+[pass it to `boot`](docs/browser.md). The worker keeps the page responsive.
 
 ```ts
 import { boot } from 'linux-typescript';

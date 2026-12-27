@@ -36,7 +36,9 @@ r.stdout; r.stderr; r.exitCode; r.signal;
 
 Options: `input` (text, bytes or a stream), `env`, `cwd`, `user`, `timeout` in milliseconds, `signal` (an `AbortSignal`), `maxOutput`, and `encoding: 'bytes'` for output as `Uint8Array`.
 
-A program that ends with an error is a normal result. A program that cannot be started, takes too long or is aborted makes the promise fail.
+`exec` resolves when the program exits, including for a nonzero exit code.
+Check `exitCode`, `signal` and `stderr` on the result. Catch a rejected promise
+to handle a startup error, timeout or cancellation.
 
 Both `exec` and `spawn` take a copy of the arguments at the call. A direct byte array passed to `exec` is copied at the same time. For large inputs, pass a `ReadableStream` and produce a fresh chunk for each read. The machine releases the reader at EOF and cancels remaining input when the program finishes early.
 

@@ -39,7 +39,8 @@ export async function* chunksOf(stream: ReadableStream<Uint8Array>): AsyncGenera
       yield value;
     }
   } finally {
-    reader.cancel().catch(() => {});
+    void reader.cancel().catch(() => {});
+    reader.releaseLock();
   }
 }
 function streamOf(chunks: AsyncIterable<Uint8Array>): ReadableStream<BufferSource> {

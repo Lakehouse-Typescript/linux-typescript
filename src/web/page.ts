@@ -2,6 +2,7 @@
 import { FitAddon } from '@xterm/addon-fit';
 import { Terminal } from '@xterm/xterm';
 import { boot } from '../browser.ts';
+import { chunksOf } from '../host/browser.ts';
 import type { Linux, LinuxProcess, TerminalSize } from '../browser.ts';
 import type { PageConfig } from './config.ts';
 
@@ -58,10 +59,7 @@ function connectInput(write: (bytes: Uint8Array) => void): void {
 }
 
 async function print(output: ReadableStream<Uint8Array>): Promise<void> {
-  const reader = output.getReader();
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) return;
+  for await (const value of chunksOf(output)) {
     // The program waits when the terminal is slower.
     await new Promise<void>((shown) => terminal.write(value, shown));
   }

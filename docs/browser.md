@@ -9,13 +9,17 @@ const linux = await boot({ worker, image: '/alpine.disk' });
 
 ## Images
 
-`image` is the address of a disk or a tar archive, or a `File` that somebody picked. Compact disks come from the command line:
+Set `image` to a disk or tar archive URL, or pass a `File` from a file picker.
+To serve the same image to multiple browsers, export it once from Node.js.
+This example assumes your site serves `public/` at the web root.
 
 ```bash
 linux export -o public/alpine.disk alpine
 ```
 
-Large ones are read bit by bit with range requests, so a machine starts long before all of its image is there.
+Pass `image: '/alpine.disk'` to `boot`. A server that supports HTTP range
+requests lets the browser start a large disk while it fetches the remaining
+blocks on demand.
 
 ## Disks that stay
 
