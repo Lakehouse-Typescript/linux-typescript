@@ -1,13 +1,13 @@
 /** The machine as a whole: uname(2), sysinfo(2), reboot(2), limits, the kernel log, random numbers. */
 import { PAGE_SIZE } from '../../cpu/layout.ts';
-import { fromBytes, toBytes } from '../../lib/bytes.ts';
+import { fromBytes } from '../../lib/bytes.ts';
 import { StructReader, StructWriter } from '../../lib/struct.ts';
 import { CAP_SYS_ADMIN, CAP_SYS_BOOT, CAP_SYS_MODULE, CAP_SYS_PACCT, CAP_SYS_RESOURCE, CAP_SYS_TTY_CONFIG, CAP_SYSLOG } from '../cred.ts';
 import type { TaskContext } from '../context.ts';
 import { EAGAIN, EINVAL, ENOENT, ENOEXEC, ENOSYS, EPERM, ESRCH, fail, RESTART_IF_ALLOWED } from '../errno.ts';
 import { UserBuf } from '../iobuf.ts';
 import type { IoBuf } from '../iobuf.ts';
-import type { Kernel, LogRecord } from '../kernel.ts';
+import type { Kernel } from '../kernel.ts';
 import { RLIMIT_COUNT, RLIMIT_CPU, RLIMIT_NOFILE } from '../limits.ts';
 import type { Limit } from '../limits.ts';
 import type { Task } from '../task.ts';
@@ -82,25 +82,15 @@ function prlimit(t: Task, target: Task, resource: number, next: number, old: num
 
 // ---- the kernel log
 
-export const formatRecord = (r: LogRecord): Uint8Array =>
-  toBytes(`<${r.priority}>[${Math.floor(r.time / 1e6).toString().padStart(5)}.${String(r.time % 1e6).padStart(6, '0')}] ${r.text}\n`);
-
 /** Records that nobody took so far, as /proc/kmsg and syslog(2) give them. */
 export function* takeRecords(t: TaskContext, kernel: Kernel, buf: IoBuf, nonBlocking = false): Blocking<number> {
   const records = kernel.logRecords;
-  while (!records.some((r) => r.sequence >= kernel.logTaken)) {
+  if (buf.left === 0) return 0;
+  while (records.unread === 0) {
     if (nonBlocking) return -EAGAIN;
     if ((yield* t.sleep(kernel.logQueue)) === 'signal') return -RESTART_IF_ALLOWED;
   }
-  let done = 0;
-  for (const r of records) {
-    if (r.sequence < kernel.logTaken) continue;
-    const text = formatRecord(r);
-    if (text.length > buf.left) break;
-    done += buf.put(text);
-    kernel.logTaken = r.sequence + 1;
-  }
-  return done;
+  return records.read(buf);
 }
 
 function* syslog(t: Task, type: number, addr: number, length: number): Blocking<number> {
@@ -121,18 +111,13 @@ function* syslog(t: Task, type: number, addr: number, length: number): Blocking<
     case 3:
     case 4: {
       if (addr === 0 || length < 0) return -EINVAL;
-      const buf = UserBuf.of(t.mem, addr, length);
-      // The newest lines that fit.
-      const lines = records.filter((r) => r.sequence >= kernel.logCleared).map(formatRecord);
-      let first = lines.length;
-      let size = 0;
-      while (first > 0 && size + lines[first - 1]!.length <= length) size += lines[--first]!.length;
-      for (const l of lines.slice(first)) buf.put(l);
-      if (type === 4) kernel.logCleared = kernel.logRecords.length > 0 ? records[records.length - 1]!.sequence + 1 : kernel.logCleared;
+      if (length === 0) return 0;
+      const size = records.snapshot(UserBuf.of(t.mem, addr, length));
+      if (type === 4) records.clear();
       return size;
     }
     case 5:
-      kernel.logCleared = records.length > 0 ? records[records.length - 1]!.sequence + 1 : kernel.logCleared;
+      records.clear();
       return 0;
     case 6:
     case 7:
@@ -142,7 +127,7 @@ function* syslog(t: Task, type: number, addr: number, length: number): Blocking<
       kernel.settings.printk[0] = length;
       return 0;
     case 9:
-      return records.reduce((n, r) => (r.sequence >= kernel.logTaken ? n + formatRecord(r).length : n), 0);
+      return records.unread;
     default:
       return 1 << 18;
   }

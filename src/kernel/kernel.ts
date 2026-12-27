@@ -27,6 +27,7 @@ import type { LateStore, Patience, WatchedChange } from '../mm/watch.ts';
 import { Accounting } from './acct.ts';
 import type { Bpf } from './bpf/programs.ts';
 import type { CgroupTree } from './cgroup.ts';
+import { KernelLog } from './log.ts';
 import { Keys } from './keys.ts';
 import type { MqFsType } from './ipc/mqueue.ts';
 import { Clock } from './clock.ts';
@@ -82,15 +83,6 @@ export interface KernelOptions {
   reuseModules?: boolean;
   /** Print kernel messages up to this level through host.log. */
   logLevel?: number;
-}
-
-export interface LogRecord {
-  sequence: number;
-  /** Microseconds since boot. */
-  time: number;
-  /** Facility and level as in syslog(2). */
-  priority: number;
-  text: string;
 }
 
 /** Time in the host's event loop goes to other things after this many milliseconds. */
@@ -150,11 +142,7 @@ export class Kernel implements KernelServices, Machine, CpuHost {
   /** Set when the machine was switched off. */
   halted = false;
   private readonly logLevel: number;
-  readonly logRecords: LogRecord[] = [];
-  private logSequence = 0;
-  /** First record that syslog(2) and /proc/kmsg did not give yet, and first one after the last clear. */
-  logTaken = 0;
-  logCleared = 0;
+  readonly logRecords = new KernelLog();
   /** Woken by every new record: readers of /dev/kmsg and syslog(2). */
   readonly logQueue = new WaitQueue();
   /** New names of the machine, whatever the namespace. */
@@ -234,13 +222,7 @@ export class Kernel implements KernelServices, Machine, CpuHost {
     return this.host.random(length);
   }
   log(level: number, message: string, facility = 0): void {
-    this.logRecords.push({
-      sequence: this.logSequence++,
-      time: Math.floor(this.now() / 1000),
-      priority: facility * 8 + level,
-      text: message,
-    });
-    if (this.logRecords.length > 4096) this.logRecords.shift();
+    this.logRecords.append(Math.floor(this.now() / 1000), facility * 8 + level, message);
     if (level <= this.logLevel) this.host.log(message);
     this.logQueue.wakeAll(POLLIN);
   }

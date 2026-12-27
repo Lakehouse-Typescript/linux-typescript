@@ -75,6 +75,7 @@ This table names the document behind each part.
 | Namespaces | namespaces(7), pid_namespaces(7), user_namespaces(7), uts_namespaces(7), time_namespaces(7), setns(2), unshare(2), ioctl_ns(2) |
 | Terminals | termios(3), ioctl_tty(2), vhangup(2), pty(7), credentials(7), POSIX.1-2017 chapter 11; hangups, flushing, stopped output and locked settings tried on a real 6.18 system |
 | Device files, loop devices | null(4), random(4), loop(4), tty(4), kmsg in the kernel's ABI documents |
+| Kernel log reads, snapshots and wraparound | syslog(2), existing /dev/kmsg behavior and guest tests with short buffers and inaccessible pages |
 | Limits, machine information | getrlimit(2), sysinfo(2), syslog(2), reboot(2), uname(2), the kernel document on riscv hwprobe |
 | Archives | POSIX.1-2017 pax interchange format, the GNU tar manual |
 | Signed timestamps and large dates in archives | [GNU tar 1.35, Appendix E](https://www.gnu.org/software/tar/manual/tar.pdf#page=222), archives created and listed by GNU tar, and nanosecond round trips through pax |

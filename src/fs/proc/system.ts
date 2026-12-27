@@ -112,7 +112,7 @@ class KmsgFile extends OpenFile {
     return takeRecords(t as Task, this.kernel, buf, nonBlocking || this.nonBlocking);
   }
   override poll(): number {
-    return this.kernel.logRecords.some((r) => r.sequence >= this.kernel.logTaken) ? POLLIN | POLLRDNORM : 0;
+    return this.kernel.logRecords.unread > 0 ? POLLIN | POLLRDNORM : 0;
   }
   override pollQueues(): readonly WaitQueue[] {
     return [this.kernel.logQueue];

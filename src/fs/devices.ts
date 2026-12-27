@@ -8,7 +8,8 @@ import {
 } from '../kernel/errno.ts';
 import { KernelBuf } from '../kernel/iobuf.ts';
 import type { IoBuf } from '../kernel/iobuf.ts';
-import type { Kernel, LogRecord } from '../kernel/kernel.ts';
+import type { Kernel } from '../kernel/kernel.ts';
+import type { LogRecord } from '../kernel/log.ts';
 import { ClockFile, HardwareClock } from '../kernel/rtc.ts';
 import type { Task } from '../kernel/task.ts';
 import { UserfaultDevice } from '../kernel/userfaultfd.ts';
@@ -124,16 +125,16 @@ class LogDevice extends OpenFile {
   constructor(kernel: Kernel, inode: Inode, path: Path, flags: number) {
     super(inode, path, flags);
     this.kernel = kernel;
-    this.next = kernel.logRecords[0]?.sequence ?? 0;
+    this.next = kernel.logRecords.first;
   }
   private take(): LogRecord | null {
     const { logRecords } = this.kernel;
-    const first = logRecords[0]?.sequence ?? 0;
+    const first = logRecords.first;
     if (this.next < first) {
       this.next = first;
       fail(EPIPE);
     }
-    return logRecords[this.next - first] ?? null;
+    return logRecords.at(this.next) ?? null;
   }
   private give(r: LogRecord, buf: IoBuf): number {
     const line = toBytes(`${r.priority},${r.sequence},${r.time},-;${r.text}\n`);
@@ -169,18 +170,17 @@ class LogDevice extends OpenFile {
   override seek(_t: TaskContext, offset: number, whence: number): number {
     if (offset !== 0) fail(ESPIPE);
     const { logRecords } = this.kernel;
-    if (whence === SEEK_SET) this.next = logRecords[0]?.sequence ?? 0;
-    else if (whence === SEEK_END) this.next = (logRecords[logRecords.length - 1]?.sequence ?? -1) + 1;
+    if (whence === SEEK_SET) this.next = logRecords.first;
+    else if (whence === SEEK_END) this.next = logRecords.end;
     // What `dmesg -c` has not shown yet.
-    else if (whence === SEEK_DATA) this.next = Math.max(this.kernel.logCleared, logRecords[0]?.sequence ?? 0);
+    else if (whence === SEEK_DATA) this.next = logRecords.sinceClear;
     else fail(EINVAL);
     return 0;
   }
   override poll(): number {
     const { logRecords } = this.kernel;
-    const last = logRecords[logRecords.length - 1]?.sequence ?? -1;
-    const lost = this.next < (logRecords[0]?.sequence ?? 0);
-    return (this.next <= last ? POLLIN | POLLRDNORM : 0) | (lost ? POLLERR | POLLPRI : 0);
+    const lost = this.next < logRecords.first;
+    return (this.next < logRecords.end ? POLLIN | POLLRDNORM : 0) | (lost ? POLLERR | POLLPRI : 0);
   }
   override pollQueues(): readonly WaitQueue[] {
     return [this.kernel.logQueue];
