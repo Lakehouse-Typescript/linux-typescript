@@ -1,6 +1,6 @@
 /** File system events for programs, see inotify(7). */
 import type { TaskContext } from '../kernel/context.ts';
-import { EAGAIN, EINVAL, EMFILE, ENOSPC, ENOTTY, fail, RESTART_IF_ALLOWED } from '../kernel/errno.ts';
+import { EAGAIN, EFAULT, EINVAL, EMFILE, ENOSPC, ENOTTY, fail, RESTART_IF_ALLOWED } from '../kernel/errno.ts';
 import type { IoBuf } from '../kernel/iobuf.ts';
 import type { Kernel } from '../kernel/kernel.ts';
 import { POLLIN, POLLRDNORM, WaitQueue } from '../kernel/wait.ts';
@@ -277,6 +277,8 @@ export class InotifyFile extends AnonFile {
   // Link the events so that reading one never moves the rest of a burst.
   private first: Event | null = null;
   private last: Event | null = null;
+  private readonly maxQueued: number;
+  private overflowed = false;
   private queued = 0;
   private queuedBytes = 0;
   private record: StructWriter | null = null;
@@ -286,6 +288,7 @@ export class InotifyFile extends AnonFile {
   constructor(kernel: Kernel, uid: number, flags: number) {
     super(kernel.filesystems.anonInode, 'inotify', flags);
     this.kernel = kernel;
+    this.maxQueued = kernel.settings.maxQueuedEvents;
     const { perUser } = kernel.files.notifier;
     let user = perUser.get(uid);
     if (!user) perUser.set(uid, (user = { instances: 0, watches: 0 }));
@@ -328,13 +331,17 @@ export class InotifyFile extends AnonFile {
 
   queue(wd: number, mask: number, cookie: number, name: ByteString): void {
     const last = this.last;
-    // Equal events in a row are reported once.
-    if (last && last.wd === wd && last.mask === mask && last.cookie === cookie && last.name === name && mask !== IN_IGNORED) return;
-    const max = this.kernel.settings.maxQueuedEvents;
-    if (this.queued > max) return;
-    const e: Event = this.queued === max
-      ? { wd: -1, mask: IN_Q_OVERFLOW, cookie: 0, name: '', next: null }
-      : { wd, mask, cookie, name, next: null };
+    let e: Event;
+    // Linux checks capacity before merging and keeps at most one overflow record in the queue.
+    if (this.queued >= this.maxQueued) {
+      if (this.overflowed) return;
+      this.overflowed = true;
+      e = { wd: -1, mask: IN_Q_OVERFLOW, cookie: 0, name: '', next: null };
+    } else {
+      // The move cookie is not part of inotify's event comparison.
+      if (last && last.wd === wd && last.mask === mask && last.name === name && !(mask & IN_IGNORED)) return;
+      e = { wd, mask, cookie, name, next: null };
+    }
     if (last) last.next = e;
     else this.first = e;
     this.last = e;
@@ -367,13 +374,14 @@ export class InotifyFile extends AnonFile {
       }
       this.first = e.next;
       if (!this.first) this.last = null;
+      if (e.mask === IN_Q_OVERFLOW) this.overflowed = false;
       this.queued--;
       this.queuedBytes -= size;
       // IoBuf copies the bytes. Clear the padding left by a longer name before reuse.
       if (!this.record || this.record.bytes.length < size) this.record = new StructWriter(size);
       const w = this.record.at(0).u32(e.wd).u32(e.mask).u32(e.cookie).u32(size - 16).str(e.name, size - 16);
       w.bytes.fill(0, 16 + e.name.length, size);
-      if (buf.put(w.bytes.length === size ? w.bytes : w.bytes.subarray(0, size)) < size) return done > 0 ? done : fail(14);
+      if (buf.put(w.bytes.length === size ? w.bytes : w.bytes.subarray(0, size)) < size) fail(EFAULT);
       done += size;
     }
     return done;

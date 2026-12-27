@@ -18,11 +18,19 @@ function available(file: InotifyFile, n: number): void {
   assert.equal(file.poll(), n ? POLLIN | POLLRDNORM : 0);
 }
 
-test('inotify counts only queued records through coalescing, overflow and a partial drain', () => {
-  const file = new InotifyFile(kernel, 0, 0);
+function withLimit(max: number): InotifyFile {
   const limit = kernel.settings.maxQueuedEvents;
   try {
-    kernel.settings.maxQueuedEvents = 2;
+    kernel.settings.maxQueuedEvents = max;
+    return new InotifyFile(kernel, 0, 0);
+  } finally {
+    kernel.settings.maxQueuedEvents = limit;
+  }
+}
+
+test('inotify counts only queued records through coalescing, overflow and a partial drain', () => {
+  const file = withLimit(2);
+  try {
     file.queue(3, IN_CREATE, 0, 'one');
     file.queue(3, IN_CREATE, 0, 'one');
     available(file, 32);
@@ -34,6 +42,8 @@ test('inotify counts only queued records through coalescing, overflow and a part
     available(file, 96);
     const buf = new KernelBuf(new Uint8Array(79));
     assert.equal(file.read(task, buf, 0, true), 32);
+    available(file, 64);
+    file.queue(6, IN_CREATE, 0, 'still full');
     available(file, 64);
     buf.pos = 0;
     assert.equal(file.read(task, buf, 0, true), 64);
@@ -51,7 +61,46 @@ test('inotify counts only queued records through coalescing, overflow and a part
     file.queue(7, IN_IGNORED, 0, '');
     available(file, 32);
   } finally {
-    kernel.settings.maxQueuedEvents = limit;
+    file.drop();
+  }
+});
+
+test('inotify checks the limit before merging and resets overflow when the marker leaves', () => {
+  const file = withLimit(2);
+  try {
+    file.queue(1, IN_MOVED_TO, 42, 'a');
+    file.queue(1, IN_MOVED_TO, 43, 'a');
+    available(file, 32);
+    file.queue(1, IN_CREATE, 0, 'b');
+    file.queue(1, IN_CREATE, 0, 'b');
+    available(file, 80);
+    const buf = new KernelBuf(new Uint8Array(64));
+    assert.equal(file.read(task, buf, 0, true), 64);
+    assert.equal(new DataView(buf.bytes.buffer).getUint32(8, true), 42);
+    file.queue(1, IN_CREATE, 0, 'c');
+    file.queue(1, IN_CREATE, 0, 'd');
+    available(file, 48); // Overflow, then c. The queue is full again.
+    assert.throws(() => file.read(task, UserBuf.of(task.mem, 0, 16), 0, true), { errno: EFAULT });
+    available(file, 32);
+    file.queue(1, IN_CREATE, 0, 'e');
+    file.queue(1, IN_CREATE, 0, 'f');
+    available(file, 80);
+  } finally {
+    file.drop();
+  }
+});
+
+test('a partial copy of a later inotify record fails the read and leaves the next record queued', () => {
+  const file = new InotifyFile(kernel, 0, 0);
+  try {
+    for (const name of ['a', 'b', 'c']) file.queue(1, IN_CREATE, 0, name);
+    const buf = UserBuf.of(task.mem, task.mem.bytes.length - 36, 96);
+    assert.throws(() => file.read(task, buf, 0, true), { errno: EFAULT });
+    available(file, 32);
+    const out = new KernelBuf(new Uint8Array(32));
+    assert.equal(file.read(task, out, 0, true), 32);
+    assert.equal(out.bytes[16], 'c'.charCodeAt(0));
+  } finally {
     file.drop();
   }
 });
