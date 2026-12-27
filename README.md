@@ -56,13 +56,15 @@ import { boot } from 'linux-typescript';
 
 const linux = await boot({ image: 'alpine' });
 
-const { stdout } = await linux.exec('cat /etc/os-release | head -1');
-console.log(stdout); // NAME="Alpine Linux"
+try {
+  const { stdout } = await linux.exec('cat /etc/os-release | head -1');
+  console.log(stdout); // NAME="Alpine Linux"
 
-await linux.files.write('/hello.sh', 'echo hello from $(uname -m)');
-console.log((await linux.exec(['sh', '/hello.sh'])).stdout); // hello from riscv64
-
-await linux.shutdown();
+  await linux.files.write('/hello.sh', 'echo hello from $(uname -m)');
+  console.log((await linux.exec(['sh', '/hello.sh'])).stdout); // hello from riscv64
+} finally {
+  await linux.shutdown();
+}
 ```
 
 Programs with a terminal, streams, shared folders, ports, disks: [the library](docs/library.md).
