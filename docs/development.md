@@ -22,6 +22,7 @@ node src/cli.ts run alpine
 | `node tools/postgres-recovery.ts` | run four PostgreSQL writers, stop the server immediately and verify every row after reopening the disk |
 | `node tools/guest-runtimes.ts` | exchange 1 MiB between guest Node.js and Java NIO using Alpine packages and host `javac` 11 or later |
 | `node tools/cpu-bench.ts` | speed of the processor |
+| `node tools/exec-bench.ts` | median time to launch and reap a static program with zero or 1,000 extra arguments |
 | `node tools/work-bench.ts` | time to run posted and deferred kernel callbacks in bursts and chains |
 | `node tools/uring-bench.ts` | time to drain io_uring overflow completions and callbacks after a burst |
 | `node tools/mqueue-bench.ts` | time to fill and drain POSIX message queues by size and priority distribution |

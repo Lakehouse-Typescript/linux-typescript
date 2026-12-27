@@ -59,6 +59,7 @@ This table names the document behind each part.
 | Memory: address spaces, faults, mapping calls | mmap(2), mremap(2), mprotect(2), madvise(2), mlock(2), brk(2), proc(5) on overcommit |
 | Processes, threads, waiting | clone(2), clone3 in clone(2), _exit(2), wait(2), credentials(7), pthreads(7), set_robust_list(2), pidfd_open(2) |
 | Program start | execve(2), elf(5), getauxval(3), vdso(7), System V ABI for ELF, RISC-V ELF psABI, the document on binfmt_misc |
+| Initial stack and program launch benchmark | Existing ELF loader and byte string layout, checked by reading the initial stack and running a static program that returns its argument count in `tools/exec-bench.ts` |
 | Signals | signal(7), sigaction(2), sigaltstack(2), sigreturn(2), rt_sigqueueinfo(2), signalfd(2); register layout from musl headers |
 | Futexes | futex(2), get_robust_list(2), Documentation/locking/pi-futex.rst. Who gets which priority when, and what the lock word holds, was measured on a real system |
 | Scheduling | sched(7), sched_setattr(2), setpriority(2), ioprio_set(2). The run queue is designed here: weighted fair shares in a heap. When in a period real-time programs make room was measured on a real system |

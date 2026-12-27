@@ -6,7 +6,7 @@ import { demand, MAY_EXEC, MAY_READ, pathString, permittedAt, walk } from '../fs
 import type { Place } from '../fs/walk.ts';
 import { isDir, isReg, O_CLOEXEC, S_ISGID, S_ISUID } from '../fs/vfs.ts';
 import type { Inode, OpenFile } from '../fs/vfs.ts';
-import { cString, fromBytes, toBytes } from '../lib/bytes.ts';
+import { cString, fromBytes } from '../lib/bytes.ts';
 import { StructReader, StructWriter } from '../lib/struct.ts';
 import { AddressSpace, FAULT_OOM, pageDown, pageUp } from '../mm/address-space.ts';
 import { PROT_EXEC, PROT_READ, PROT_WRITE } from '../mm/vma.ts';
@@ -205,14 +205,14 @@ export class Exec {
       }
       try {
         const cred = yield* step(() => this.credentials(t, program));
-        this.checkSize(t, argv, envp, execName);
+        const stringBytes = this.checkSize(t, argv, envp, execName);
         yield* this.mappable(t, program, elf);
         if (loader) yield* this.mappable(t, loader, loaderElf!);
         const personality = cred.secure ? t.personality & ~PER_CLEAR_ON_SETID : t.personality;
         const { space, start } = yield* step(() => {
           const made = new AddressSpace(kernel);
           try {
-            return { space: made, start: this.load(t, made, program, elf, loader, loaderElf, argv, envp, execName, cred, personality) };
+            return { space: made, start: this.load(t, made, program, elf, loader, loaderElf, argv, envp, execName, stringBytes, cred, personality) };
           } catch (e) {
             made.drop();
             // Copying into the new image reports a short write as EFAULT.
@@ -254,14 +254,17 @@ export class Exec {
     return { interpreter: m[1]!, argument: m[2] ?? null };
   }
 
-  private checkSize(t: Task, argv: string[], envp: string[], name: string): void {
-    let total = name.length + 1;
-    for (const s of [...argv, ...envp]) {
-      if (s.length + 1 > MAX_ARG) fail(E2BIG);
-      total += s.length + 1 + 8;
+  private checkSize(t: Task, argv: string[], envp: string[], name: string): number {
+    let bytes = name.length + 1;
+    for (const list of [argv, envp]) {
+      for (const s of list) {
+        if (s.length + 1 > MAX_ARG) fail(E2BIG);
+        bytes += s.length + 1;
+      }
     }
     const limit = Math.max(MAX_ARG, Math.min(MAX_ARGS_TOTAL, Math.floor(t.limit(RLIMIT_STACK) / 4)));
-    if (total > limit) fail(E2BIG);
+    if (bytes + (argv.length + envp.length) * 8 > limit) fail(E2BIG);
+    return bytes;
   }
 
   /** New credentials after exec, see capabilities(7) and execve(2). */
@@ -324,15 +327,18 @@ export class Exec {
     argv: string[],
     envp: string[],
     execName: string,
+    stringBytes: number,
     cred: Cred & { secure: boolean },
     personality: number,
   ): { entry: number; sp: number } {
     const kernel = t.kernel;
     const randomize = kernel.settings.randomizeVaSpace > 0 && !(personality & ADDR_NO_RANDOMIZE);
+    // One host call for AT_RANDOM, up to four address offsets and the stack padding.
+    const random = new StructReader(kernel.random(randomize ? 16 + 4 * 4 + 1 : 16));
+    const seed = random.raw(16);
     const jitter = (bits: number): number => {
       if (!randomize) return 0;
-      const b = new StructReader(kernel.random(4)).u32();
-      return (b >>> (32 - bits)) * PAGE_SIZE;
+      return (random.u32() >>> (32 - bits)) * PAGE_SIZE;
     };
     space.stackLimit = () => t.process.limits[RLIMIT_STACK]!.soft;
 
@@ -365,36 +371,17 @@ export class Exec {
     kernel.filesystems.mapVdso(space, vdsoAt);
     space.vdso = vdsoAt;
 
-    // Strings at the very top, then the vectors.
-    const strings: string[] = [execName, ...envp.slice().reverse(), ...argv.slice().reverse()];
-    let bytes = 8;
-    for (const s of strings) bytes += s.length + 1;
+    // Strings at the top, then AT_RANDOM, padding and the vectors below them.
+    const top = stackTop - 8;
+    const nameAt = top - execName.length - 1;
+    const first = top - stringBytes;
+    const randomAt = Math.floor(first / 16) * 16 - 16;
+    const padding = randomize ? (random.u8() & 31) * 16 : 0;
     const vectors = (argv.length + envp.length + 3) * 8 + 24 * 16;
-    const need = bytes + vectors + 512;
+    const need = 8 + stringBytes + vectors + 512;
     const size = pageUp(need) + 32 * PAGE_SIZE;
     if (size > Math.max(limit, 131072 * 2)) fail(E2BIG);
     space.map({ start: stackTop - size, length: size, prot: stackProt, growsDown: true, label: '[stack]' });
-
-    let p = stackTop - 8;
-    const place = (s: string): number => {
-      p -= s.length + 1;
-      space.write(p, toBytes(s));
-      return p;
-    };
-    const nameAt = place(execName);
-    const envEnd = p;
-    const envAt: number[] = [];
-    for (let i = envp.length - 1; i >= 0; i--) envAt[i] = place(envp[i]!);
-    space.envEnd = envEnd;
-    space.envStart = p;
-    space.argEnd = p;
-    const argAt: number[] = [];
-    for (let i = argv.length - 1; i >= 0; i--) argAt[i] = place(argv[i]!);
-    space.argStart = p;
-    p = Math.floor(p / 16) * 16 - 16;
-    const randomAt = p;
-    space.write(randomAt, kernel.random(16));
-    if (randomize) p -= (kernel.random(1)[0]! & 31) * 16;
 
     const ns = cred.userns;
     const phdr = elf.segments.find((s) => s.type === PT_PHDR);
@@ -423,16 +410,31 @@ export class Exec {
       [0, 0],
     ];
     const words = 1 + argv.length + 1 + envp.length + 1 + aux.length * 2;
-    p = Math.floor((p - words * 8) / 16) * 16;
-    const w = new StructWriter(words * 8);
+    const p = Math.floor((randomAt - padding - words * 8) / 16) * 16;
+    // One stack image keeps the number of guest memory lookups proportional to pages.
+    const w = new StructWriter(top - p);
+    let at = first;
+    const pointers = (list: string[]): void => {
+      for (const s of list) {
+        w.u64(at);
+        at += s.length + 1;
+      }
+      w.u64(0);
+    };
     w.u64(argv.length);
-    for (const a of argAt) w.u64(a);
-    w.u64(0);
-    for (const a of envAt) w.u64(a);
-    w.u64(0);
+    space.argStart = at;
+    pointers(argv);
+    space.argEnd = space.envStart = at;
+    pointers(envp);
+    space.envEnd = at;
     const auxAt = w.pos;
     for (const [k, v] of aux) w.u64(k).u64(v);
-    space.auxv = w.bytes.slice(auxAt);
+    space.auxv = w.bytes.slice(auxAt, w.pos);
+    w.at(randomAt - p).raw(seed);
+    w.at(first - p);
+    for (const s of argv) w.str(s, s.length + 1);
+    for (const s of envp) w.str(s, s.length + 1);
+    w.str(execName, execName.length + 1);
     space.write(p, w.bytes);
     space.stackStart = p;
     return { entry, sp: p };
