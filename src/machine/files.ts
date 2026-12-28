@@ -7,12 +7,13 @@ import { walk, walkSlot } from '../fs/walk.ts';
 import type { Place } from '../fs/walk.ts';
 import { kernelError, LinuxError } from '../error.ts';
 import { KernelBuf } from '../kernel/iobuf.ts';
-import { EBADF, EINVAL, EIO, ENOENT, Errno, fail } from '../kernel/errno.ts';
+import { EBADF, EINVAL, EIO, ENOENT, EOPNOTSUPP, Errno, fail } from '../kernel/errno.ts';
 import { makeDirectories, patiently, readWhole, writeWhole } from '../kernel/outside.ts';
 import type { Task } from '../kernel/task.ts';
 import type { Blocking } from '../kernel/wait.ts';
 import { concat, decodeText, encodeText } from '../lib/bytes.ts';
 import type { ByteString } from '../lib/bytes.ts';
+import { archiveAttributes } from '../image/pack.ts';
 import { tarEnd, tarHeader, tarPadding, TarReader } from '../image/tar.ts';
 import type { TarEntry } from '../image/tar.ts';
 import type { FileBackend, FileEntry, FileStat, FileType, WriteOptions } from './backend.ts';
@@ -21,6 +22,19 @@ const TYPES: Record<number, FileType> = {
   [S_IFREG]: 'file', [S_IFDIR]: 'directory', [S_IFLNK]: 'symlink', [S_IFIFO]: 'fifo', [S_IFSOCK]: 'socket', [S_IFCHR]: 'char', [S_IFBLK]: 'block',
 };
 const date = (ns: bigint): Date => new Date(Number(ns / 1000000n));
+
+function attributesOf(t: Task, place: Place): Map<ByteString, Uint8Array> | null | undefined {
+  const { files } = t.kernel;
+  let keys: ByteString[];
+  try {
+    keys = files.listXattr(t, place, 65536);
+  } catch (e) {
+    // A FUSE server can serve files without supporting extended attributes.
+    if (e instanceof Errno && e.errno === EOPNOTSUPP) return;
+    throw e;
+  }
+  if (keys.length) return archiveAttributes(place.dentry.inode.mode, keys, (key) => files.getXattr(t, place, key, 65536));
+}
 
 function describe(t: Task, path: ByteString, follow: boolean): FileStat {
   const place = walk(t, path, { follow });
@@ -317,8 +331,9 @@ export class MachineFiles implements FileBackend {
           else if (special) yield* patiently(t, () => void files.mknod(t, at, special | e.mode, e.rdev, {}));
           else yield* writeWhole(t, at, data.length === 1 ? data[0]! : concat(data), 0o600);
         }
-        for (const [name, value] of e.xattrs) yield* change((p) => files.setXattr(t, p, name, value, 0));
+        // Changing the owner clears file capabilities.
         yield* change((p) => files.chown(t, p, e.uid, e.gid));
+        for (const [name, value] of e.xattrs) yield* change((p) => files.setXattr(t, p, name, value, 0));
         if (e.type !== '2') yield* change((p) => files.chmod(t, p, e.mode));
         if (e.type !== '5') yield* change((p) => files.utimes(t, p, e.mtime, e.mtime));
       }
@@ -331,17 +346,25 @@ export class MachineFiles implements FileBackend {
       const parts: Uint8Array[] = [];
       const seen = new Map<Inode, ByteString>();
       const add = function* (at: ByteString, name: ByteString): Blocking<void> {
-        const { inode, link } = yield* patiently(t, () => {
-          const { inode: found } = walk(t, at, { follow: name === '.' }).dentry;
-          found.examine();
-          return { inode: found, link: isLink(found.mode) ? found.readlink() : '' };
+        const entry = yield* patiently(t, () => {
+          const place = walk(t, at, { follow: name === '.' });
+          const { inode } = place.dentry;
+          inode.examine();
+          if ((inode.mode & S_IFMT) === S_IFSOCK) return null;
+          const first = seen.get(inode);
+          const xattrs = first === undefined ? attributesOf(t, place) : undefined;
+          if (xattrs === null) return null;
+          return { inode, first, xattrs, link: isLink(inode.mode) ? inode.readlink() : '' };
         });
+        if (!entry) return;
+        const { inode, first, xattrs, link } = entry;
         const { mode, uid, gid, mtime, rdev } = inode;
-        if ((mode & S_IFMT) === S_IFSOCK) return;
-        const own = { name, mode, uid, gid, mtime, rdev };
-        const first = seen.get(inode);
+        const own = { name, mode, uid, gid, mtime, rdev, xattrs };
         if (first !== undefined) return void parts.push(tarHeader({ ...own, link: first, hard: true }));
-        if (inode.nlink > 1 && !isDir(mode)) seen.set(inode, name);
+        if (inode.nlink > 1 && !isDir(mode)) {
+          inode.pin();
+          seen.set(inode, name);
+        }
         if (isReg(mode)) {
           const data = yield* readWhole(t, at);
           parts.push(tarHeader({ ...own, size: data.length }), data, tarPadding(data.length));
@@ -351,7 +374,11 @@ export class MachineFiles implements FileBackend {
         if (!isDir(mode)) return;
         for (const e of yield* names(t, at)) yield* add(join(at, e.name), name === '.' ? e.name : `${name}/${e.name}`);
       };
-      yield* add(p, '.');
+      try {
+        yield* add(p, '.');
+      } finally {
+        for (const inode of seen.keys()) inode.unpin();
+      }
       parts.push(tarEnd());
       return concat(parts);
     });

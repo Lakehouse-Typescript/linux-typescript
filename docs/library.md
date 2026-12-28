@@ -93,6 +93,8 @@ const tar = await files.pack('/srv');                           // a directory a
 await files.unpack(tar, '/copy');
 ```
 
+The archive keeps hard links and extended attributes, including binary values and file capabilities. Image configuration stays on the source disk.
+
 Also `read`, `stat`, `lstat`, `exists`, `mkdir`, `remove`, `rename`, `symlink`, `readlink`, `chmod`, `chown`.
 
 `files.write`, `files.unpack` and `console.write` take a copy of the bytes at the call. You can reuse the buffer immediately. `files.write` also captures its options at the call.
@@ -152,6 +154,7 @@ web.close();
 ```
 
 `host: 0` picks a free port, which is then in `web.port`. `protocol: 'udp'` works too.
+Shutdown closes forwarded ports and rejects pending requests with `SHUT_DOWN`.
 
 ## The end
 
@@ -160,6 +163,10 @@ web.close();
 `linux.ended` resolves when the machine is off. Its reason is `shutdown`, `poweroff`, `restart`, `init` or `panic`. Even when process 1 finishes during boot, you can read its exit code from `linux.ended` and drain the buffered bytes from `linux.console.output`. The console stream then closes.
 
 Close each atomic file writer before shutdown to publish its replacement. Shutdown discards staged writes and reports `SHUT_DOWN` to open file streams. It also releases shared host files and the persistent disk for the next boot.
+
+In Node, each writable disk has one active machine. Relative paths and symbolic links to the disk share the same lock. Use one pathname across processes and workers when a disk has several hard links.
+
+If saving a persistent disk fails, `shutdown()` releases the machine and rejects with a `LinuxError` such as `ENOSPC`. The result of `await linux.ended` includes the same code and message in `diskError`, even when the guest initiated poweroff. A failed `snapshot()` leaves the machine running so you can free space and try again.
 
 ## Errors
 
@@ -174,6 +181,8 @@ try {
   if (e instanceof LinuxError && e.code === 'ENOENT') console.log(e.message); // nosuch: no such file or directory
 }
 ```
+
+Use `isLinuxError(error, 'ENOENT')` to narrow a caught value and its `code` in TypeScript. Import the guard from `linux-typescript` or `linux-typescript/errors`.
 
 ## Images on this computer
 

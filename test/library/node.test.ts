@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, test } from 'node:test';
 import { pathToFileURL } from 'node:url';
+import { NodeNetwork } from '../../src/host/net-node.ts';
 import { boot } from '../../src/node.ts';
 import type { Linux } from '../../src/node.ts';
 import { cases } from './cases.ts';
@@ -50,6 +51,26 @@ test('the network in both directions', options, async () => {
   assert.equal((await other.exec(['wget', '-qO-', url])).stdout, 'hello');
   await other.shutdown();
   server.close();
+});
+
+test('a port that finishes opening after shutdown is free to bind again', options, async (t) => {
+  const other = await boot({ memory: 64 });
+  const ready = Promise.withResolvers<void>();
+  const host = new NodeNetwork();
+  const listen = host.listen.bind(host);
+  const delayed = t.mock.method(NodeNetwork.prototype, 'listen', async (...args: Parameters<typeof listen>) => {
+    await ready.promise;
+    return listen(...args);
+  });
+  const opening = assert.rejects(other.forward({ host: 0, guest: 80 }), { code: 'SHUT_DOWN' });
+  await other.shutdown({ timeout: 0 });
+  await opening;
+  ready.resolve();
+  const listener = await delayed.mock.calls[0]!.result!;
+  t.after(() => listener.close());
+  delayed.mock.restore();
+  const rebound = await linux.forward({ host: listener.port, guest: 80 });
+  rebound.close();
 });
 
 test('a disk keeps everything, and only one machine uses it', options, async () => {

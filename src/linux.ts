@@ -266,8 +266,8 @@ export class LinuxMachine implements Linux {
     this.running.add(p);
     return p;
   }
-  exec(command: string | readonly string[], options?: ExecOptions): Promise<ExecResult>;
   exec(command: string | readonly string[], options: ExecOptions & { encoding: 'bytes' }): Promise<ExecResult<Uint8Array>>;
+  exec(command: string | readonly string[], options?: ExecOptions): Promise<ExecResult>;
   async exec(command: string | readonly string[], options: ExecOptions & { encoding?: 'bytes' } = {}): Promise<ExecResult | ExecResult<Uint8Array>> {
     const result = await collect(this.backend, this.specOf(command, options), options, (d) => {
       this.running.add(d);

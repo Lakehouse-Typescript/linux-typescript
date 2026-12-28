@@ -143,6 +143,14 @@ This table names the document behind each part.
 | Code budgets and module reuse | The local WebAssembly generator, byte comparisons and independent processor tests |
 | Storage failure tests | The existing ext4 crash disk, simulated write and flush errors and e2fsck |
 | Guest runtime and database checks | Local Alpine runs of Node.js, OpenJDK and PostgreSQL, plus Python SQLite WAL recovery on a cloned disk |
+| Disk exports and file replacement | Node filesystem operations and streams, checked with direct paths, hard links, symbolic links, write failures and archived guest files |
+| Writable disk claims | Local Node filesystem and process checks with aliases, simultaneous workers and locks left by exited processes |
+| Persistent disk errors | Existing filesystem sync and close operations, checked with simulated full disks, failed snapshots and close errors in Node and over a message channel |
+| Library archive attributes | Existing VFS attribute calls and pax writer, checked by restoring binary and empty values, capabilities, hard links and image configuration on ext4 |
+| Image root attributes and tar listings | Local GNU tar listings with mixed timestamp precision and ext4 round trips with short and long disk configurations |
+| Port forwarding at shutdown | Local TCP and UDP listeners, delayed binds, queued datagrams and guest memory collection with open and closed handles |
+| Exclusive epoll watches, signalfd masks and timerfd intervals | Behaviour of epoll, poll, signalfd, timerfd and /proc/self/fdinfo on Linux 7.0, checked with guest descriptors and a controlled clock |
+| Byte output types | The existing exec encoding contract, checked with named TypeScript options and binary streams |
 | Hardware clock | rtc(4), `Documentation/admin-guide/rtc.rst`, `Documentation/ABI/testing/sysfs-class-rtc`, programs run on a real riscv64 system with 6.17 |
 
 Results that the documents leave open, mostly which error comes first, were also

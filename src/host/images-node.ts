@@ -1,8 +1,8 @@
 /** Images on the disk of this machine: where they are kept, and how they get there. */
 import { createHash, randomBytes } from 'node:crypto';
-import { createReadStream, mkdirSync, openSync, readdirSync, readFileSync, readSync, closeSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { createReadStream, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readlinkSync, readSync, closeSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { isAbsolute, join, resolve } from 'node:path';
+import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path';
 import { Readable } from 'node:stream';
 import { createGunzip, createZstdDecompress } from 'node:zlib';
 import { LinuxError } from '../error.ts';
@@ -280,38 +280,105 @@ export async function createDisk(path: string, from: Disk, size?: number): Promi
     throw e instanceof Errno ? new LinuxError(e.name, `cannot write ${path}: ${e.name === 'ENOSPC' ? 'the disk is full' : e.name}`) : e;
   }
 }
-const claimed = new Set<string>();
+
+/** Resolve the final link even when the disk it names still needs to be created. */
+export function diskPath(input: string): string {
+  let path = input;
+  for (let i = 0; i <= 40; i++) {
+    const dir = realpathSync.native(dirname(path));
+    const file = join(dir, basename(path));
+    if (!lstatSync(file, { throwIfNoEntry: false })?.isSymbolicLink()) return file;
+    const target = readlinkSync(file);
+    // Let the filesystem resolve any directory links before applying "..".
+    path = isAbsolute(target) ? target : dir + sep + target;
+  }
+  throw new LinuxError('ELOOP', `too many symbolic links in ${input}`);
+}
+
+function lockOwner(lock: string): number | undefined {
+  try {
+    const pid = Number(readFileSync(lock, 'utf8'));
+    // Another writer may still be putting its PID in the file. Allow a minute for that.
+    if (!pid && Date.now() - statSync(lock).mtimeMs < 60_000) return NaN;
+    return pid;
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e;
+    return undefined;
+  }
+}
+
+function createLock(lock: string): void {
+  const fd = openSync(lock, 'wx');
+  try {
+    writeFileSync(fd, `${process.pid}\n`);
+  } catch (e) {
+    rmSync(lock, { force: true });
+    throw e;
+  } finally {
+    closeSync(fd);
+  }
+}
+
+function acquire(lock: string, path: string, recover = true): void {
+  for (let i = 0; i < 4; i++) {
+    try {
+      createLock(lock);
+      return;
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw e;
+    }
+    // An export can share a directory with unrelated lock files.
+    if (!recover) break;
+    const pid = lockOwner(lock);
+    if (pid === undefined) continue;
+    // A worker has our PID even though its in-memory claims are separate.
+    if (!Number.isSafeInteger(pid) || pid < 0) break;
+    if (isAlive(pid)) throw new LinuxError('EBUSY', `${path} is used by process ${pid} (see ${lock})`);
+
+    // Two contenders can see the same stale PID. Only one may remove the lock.
+    const guard = `${lock}.recover`;
+    acquire(guard, path);
+    try {
+      if (lockOwner(lock) === pid) rmSync(lock, { force: true });
+    } finally {
+      rmSync(guard, { force: true });
+    }
+  }
+  throw new LinuxError('EBUSY', `${path} is used by another machine (see ${lock})`);
+}
+
+const claimed = new Map<string, () => void>();
 /**
  * Two machines on one disk would destroy it, so there is a file next to it that
- * says who uses it. Returns how to give it back.
+ * says who uses it. Open the resolved path while holding the claim.
  */
-export function claimDisk(path: string): () => void {
-  const lock = `${path}.lock`;
-  const refuse = (who: string): never => {
-    throw new LinuxError('EBUSY', `${path} is used by ${who}`);
-  };
-  if (claimed.has(lock)) refuse('another machine in this process');
-  for (let i = 0; ; i++) {
-    try {
-      writeFileSync(lock, `${process.pid}\n`, { flag: 'wx' });
-      break;
-    } catch (e) {
-      const { code } = e as NodeJS.ErrnoException;
-      if (code !== 'EEXIST' || i > 2) throw new LinuxError(code ?? 'EIO', `cannot use ${path}: ${(e as Error).message}`, e);
+export function claimDisk(input: string, { recover = true } = {}): { path: string; release(): void } {
+  let path: string;
+  try {
+    path = diskPath(input);
+    if (claimed.has(path)) throw new LinuxError('EBUSY', `${path} is used by another machine in this process`);
+    const info = statSync(path, { bigint: true, throwIfNoEntry: false });
+    // A hard link can be added after the first machine creates its disk.
+    if (info && info.nlink > 1n) {
+      for (const other of claimed.keys()) {
+        const active = statSync(other, { bigint: true, throwIfNoEntry: false });
+        if (active?.dev === info.dev && active.ino === info.ino) throw new LinuxError('EBUSY', `${path} is in use as ${other}`);
+      }
     }
-    const pid = Number(readFileSync(lock, 'utf8'));
-    if (pid !== process.pid && isAlive(pid)) refuse(`process ${pid} (see ${lock})`);
-    // Left over from a process that ended without cleaning up.
-    rmSync(lock, { force: true });
+    acquire(`${path}.lock`, path, recover);
+  } catch (e) {
+    if (e instanceof LinuxError) throw e;
+    throw new LinuxError((e as NodeJS.ErrnoException).code ?? 'EIO', `cannot use ${input}: ${(e as Error).message}`, e);
   }
   const release = (): void => {
-    if (!claimed.delete(lock)) return;
+    if (claimed.get(path) !== release) return;
+    claimed.delete(path);
     process.removeListener('exit', release);
-    rmSync(lock, { force: true });
+    rmSync(`${path}.lock`, { force: true });
   };
-  claimed.add(lock);
+  claimed.set(path, release);
   process.once('exit', release);
-  return release;
+  return { path, release };
 }
 function isAlive(pid: number): boolean {
   if (!(pid > 0)) return false;

@@ -65,6 +65,78 @@ function setup(options: GatewayOptions = {}) {
 }
 const size = (parts: Uint8Array[]): number => parts.reduce((n, b) => n + b.length, 0);
 
+test('a listener that finishes binding after shutdown closes immediately', async () => {
+  const { g, host } = setup();
+  const network: HostNetwork = host;
+  const bound = Promise.withResolvers<void>();
+  const closed: string[] = [];
+  network.listen = async () => {
+    await bound.promise;
+    return { port: 80, close: () => closed.push('tcp') };
+  };
+  network.listenUdp = async () => {
+    await bound.promise;
+    return { port: 53, send() {}, close: () => closed.push('udp') };
+  };
+  const tcp = g.forwardTcp('127.0.0.1', 0, 80);
+  const udp = g.forwardUdp('127.0.0.1', 0, 53);
+  g.close();
+  bound.resolve();
+  await Promise.all([tcp, udp].map((p) => assert.rejects(p, { name: 'ENETDOWN' })));
+  assert.deepEqual(closed.sort(), ['tcp', 'udp']);
+});
+
+test('shutdown closes a TCP connection accepted before its first guest turn', async () => {
+  const { g, host } = setup();
+  const network: HostNetwork = host;
+  let connect!: Parameters<HostNetwork['listen']>[2];
+  let closed = 0;
+  network.listen = async (_, port, accept) => {
+    connect = accept;
+    return { port, close() { closed++; } };
+  };
+  const forward = await g.forwardTcp('127.0.0.1', 80, 80);
+  let aborted = 0;
+  connect({ abort() { aborted++; }, pause() {}, resume() {}, end() {}, write: () => true }, { address: '127.0.0.1', port: 40000 });
+  g.close();
+  forward.close();
+  assert.equal(closed, 1);
+  assert.equal(aborted, 1);
+});
+
+test('closing a UDP forward releases replies and discards queued datagrams', async () => {
+  const { w, g, host, p } = setup({ loopback: false });
+  const network: HostNetwork = host;
+  let incoming!: DatagramEvents;
+  let closed = 0;
+  const replies: string[] = [];
+  network.listenUdp = async (_, port, events) => {
+    incoming = events;
+    return { port, send: (data) => replies.push(Buffer.from(data).toString()), close() { closed++; } };
+  };
+  const fd = p.socket(2, 2);
+  p.bind(fd, inet('0.0.0.0', 8000));
+  const forward = await g.forwardUdp('127.0.0.1', 8000, 8000);
+  incoming.message(Uint8Array.of(65), '127.0.0.1', 12345);
+  w.settle();
+  const received = p.recvmsg(fd);
+  assert.ok(typeof received !== 'string');
+  assert.equal(received.text, 'A');
+  const peer = inet('10.0.2.2', Number(received.from.split(':').at(-1)));
+  p.send(fd, 'first', 0, peer);
+  w.settle();
+  incoming.message(Uint8Array.of(66), '127.0.0.1', 12346);
+  forward.close();
+  forward.close();
+  p.send(fd, 'late', 0, peer);
+  w.settle();
+  assert.deepEqual(replies, ['first']);
+  assert.equal(closed, 1);
+  p.nonBlocking(fd);
+  assert.equal(p.recv(fd), 'EAGAIN');
+  g.close();
+});
+
 test('a connection is answered only when the host has one', () => {
   const { w, host, p } = setup();
   const fd = p.socket(2, 1);

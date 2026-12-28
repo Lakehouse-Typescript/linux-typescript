@@ -2,6 +2,7 @@ import { boot, ImageStore } from '../../src/node.ts';
 import type { BootOptions, Linux } from '../../src/node.ts';
 import { SparseDisk, MemoryFile } from '../../src/fs/sparse-disk.ts';
 import { nodeHost } from '../../src/host/node.ts';
+import { NodeNetwork } from '../../src/host/net-node.ts';
 import { LinuxMachine } from '../../src/linux.ts';
 import { Machine } from '../../src/machine/machine.ts';
 import { RemoteMachine, serveMachine } from '../../src/machine/remote.ts';
@@ -21,7 +22,7 @@ async function start(options: BootOptions, stay: boolean): Promise<Machine> {
   const base = store.open(await store.get('alpine'));
   return Machine.boot({
     host: nodeHost(undefined, stay), disk: SparseDisk.create('vda', new MemoryFile(), base.size, { base, volatile: true, chunk: 16384 }), keep: false,
-    memoryMB: 256, hostname: options.hostname ?? 'linux-ts', network: null, loopback: false, shares: [], init: options.init ?? null, env: options.env ?? {},
+    memoryMB: 256, hostname: options.hostname ?? 'linux-ts', network: options.network ? new NodeNetwork() : null, loopback: false, shares: [], init: options.init ?? null, env: options.env ?? {},
   });
 }
 

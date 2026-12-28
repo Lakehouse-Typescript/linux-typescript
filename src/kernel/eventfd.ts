@@ -176,7 +176,7 @@ export class SignalFile extends AnonFile {
   }
   override poll(task: TaskContext): number {
     const t = task as Task;
-    return (t.pending.set | t.process.pending.set) & this.mask ? POLLIN | POLLRDNORM : 0;
+    return (t.pending.set | t.process.pending.set) & this.mask ? POLLIN : 0;
   }
   /** Whose signals count depends on who asks. */
   override pollQueues(task?: TaskContext): readonly WaitQueue[] {
@@ -216,7 +216,7 @@ export class TimerFile extends AnonFile {
   private readonly clockSet = (): void => {
     if (this.settings & TFD_TIMER_CANCEL_ON_SET && this.settings & TFD_TIMER_ABSTIME && this.expires !== null) {
       this.cancelled = true;
-      this.queue.wakeAll(POLLIN | POLLRDNORM);
+      this.queue.wakeAll(POLLIN);
     }
     this.plan();
   };
@@ -229,18 +229,24 @@ export class TimerFile extends AnonFile {
     if (clock.settable) kernel.clock.onSet.add(this.clockSet);
   }
 
-  /** Count the expirations up to now. */
-  private update(): void {
-    if (this.expires === null) return;
+  /** A periodic timer pauses after one tick. Only read and gettime count missed intervals. */
+  private update(countMissed = false): void {
+    if (this.expires === null || (!this.timer && !countMissed)) return;
     const now = this.clock.now();
     if (now < this.expires) return;
     if (this.interval === 0n) {
       this.ticks++;
       this.expires = null;
     } else {
-      const n = (now - this.expires) / this.interval + 1n;
+      const n = countMissed ? (now - this.expires) / this.interval + 1n : 1n;
       this.ticks += n;
       this.expires += n * this.interval;
+    }
+    // A poll or gettime can observe the expiry before the timer callback runs.
+    if (this.timer) {
+      this.timer.cancel();
+      this.timer = null;
+      this.queue.wakeAll(POLLIN);
     }
   }
   private plan(): void {
@@ -248,18 +254,16 @@ export class TimerFile extends AnonFile {
     this.timer = null;
     if (this.expires === null) return;
     this.timer = this.kernel.addTimer(this.clock.when(this.expires), () => {
-      this.timer = null;
-      const before = this.ticks;
       this.update();
-      if (this.ticks !== before) this.queue.wakeAll(POLLIN | POLLRDNORM);
-      // An interval timer is only started again once someone took the count.
-      if (this.ticks === before) this.plan();
+      if (this.timer) this.plan();
     });
   }
 
   get(): { interval: bigint; left: bigint } {
-    this.update();
+    this.update(true);
     if (this.expires === null) return { interval: this.interval, left: 0n };
+    // gettime starts the next interval just like a read, but keeps the count.
+    if (this.timer === null) this.plan();
     const left = this.expires - this.clock.now();
     return { interval: this.interval, left: left > 0n ? left : 1n };
   }
@@ -268,7 +272,7 @@ export class TimerFile extends AnonFile {
     this.settings = flags;
     this.ticks = 0n;
     this.cancelled = false;
-    this.interval = value === 0n ? 0n : interval;
+    this.interval = interval;
     this.clock = this.named.settable && !(flags & TFD_TIMER_ABSTIME) ? steadyClock(this.kernel) : this.named;
     this.expires = value === 0n ? null : flags & TFD_TIMER_ABSTIME ? value : this.clock.now() + value;
     this.plan();
@@ -280,6 +284,7 @@ export class TimerFile extends AnonFile {
       this.cancelled = false;
       fail(ECANCELED);
     }
+    this.update(true);
     const n = this.ticks;
     this.ticks = 0n;
     if (this.timer === null) this.plan();
@@ -300,7 +305,7 @@ export class TimerFile extends AnonFile {
     })();
   }
   override poll(): number {
-    return this.due ? POLLIN | POLLRDNORM : 0;
+    return this.due ? POLLIN : 0;
   }
   override pollQueues(): readonly WaitQueue[] {
     return [this.queue];
@@ -310,13 +315,14 @@ export class TimerFile extends AnonFile {
     const n = task.mem.readBig(arg);
     if (n === 0n) fail(EINVAL);
     this.ticks = n;
-    this.queue.wakeAll(POLLIN | POLLRDNORM);
+    this.queue.wakeAll(POLLIN);
     return 0;
   }
   override fdInfo(): string {
-    const { interval, left } = this.get();
+    this.update();
+    const left = this.timer && this.expires !== null ? this.expires - this.clock.now() : 0n;
     const show = (n: bigint): string => `(${n / 1000000000n}, ${n % 1000000000n})`;
-    return `clockid: ${this.clockId}\nticks: ${this.ticks}\nsettime flags: 0${this.settings.toString(8)}\nit_value: ${show(left)}\nit_interval: ${show(interval)}\n`;
+    return `clockid: ${this.clockId}\nticks: ${this.ticks}\nsettime flags: 0${this.settings.toString(8)}\nit_value: ${show(left > 0n ? left : 0n)}\nit_interval: ${show(this.interval)}\n`;
   }
   protected override release(): void {
     this.timer?.cancel();

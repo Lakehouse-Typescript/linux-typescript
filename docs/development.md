@@ -41,6 +41,10 @@ node src/cli.ts run alpine
 | `node tools/riscv-tests.ts` | the official instruction tests, from a checkout with binaries |
 | `node tools/ltp.ts` | the Linux Test Project, from a build for riscv64 |
 
+## Exercise memory mappings
+
+Run `node --experimental-strip-types --test test/kernel/memory.test.ts` to compare mappings across a gap and at a file boundary. The suite also checks range arithmetic and process creation under memory pressure.
+
 ## Compared with Linux
 
 Behaviour is measured against a real system: the same programs run there and here, and their output is compared.

@@ -241,9 +241,12 @@ export class RemoteMachine implements Backend {
     this.send({ type: 'store' });
   }
   async shutdown(grace: number): Promise<void> {
-    if (this.end) return;
-    await this.ask({ type: 'shutdown', id: 0, grace }).catch((e: unknown) => {
-      if (!this.end) throw e;
-    });
+    if (!this.end) {
+      await this.ask({ type: 'shutdown', id: 0, grace }).catch((e: unknown) => {
+        if (!this.end) throw e;
+      });
+    }
+    // The worker can be gone before it sends a separate shutdown reply.
+    if (this.end?.diskError) throw errorFrom(this.end.diskError);
   }
 }

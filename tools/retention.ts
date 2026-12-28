@@ -8,7 +8,7 @@ assert.ok(Number.isSafeInteger(cycles) && cycles > 0);
 assert.ok(global.gc, 'run with node --expose-gc');
 
 async function exercise() {
-  const { linux, machine } = await inside();
+  const { linux, machine } = await inside({ network: true });
   const memory = new WeakRef(machine.kernel.phys.memory);
   try {
     const child = linux.spawn(['true']);
@@ -17,7 +17,10 @@ async function exercise() {
     assert.equal(missing.code, 'ENOENT');
     const limit = await linux.exec(['yes'], { maxOutput: 8 }).catch((error) => error);
     assert.equal(limit.code, 'OUTPUT_LIMIT');
-    return { memory, linux, child, missing, limit };
+    const tcp = await linux.forward({ host: 0, guest: 80 });
+    tcp.close();
+    const udp = await linux.forward({ host: 0, guest: 53, protocol: 'udp' });
+    return { memory, linux, child, missing, limit, tcp, udp };
   } finally {
     await linux.shutdown();
   }

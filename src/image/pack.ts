@@ -9,6 +9,14 @@ import { tarEnd, tarHeader, tarPadding } from './tar.ts';
 
 const PIECE = 1 << 18;
 
+/** Disk configuration lives on the root or in a separate marked file. Skip that file altogether. */
+export function archiveAttributes(mode: number, names: ByteString[], read: (key: ByteString) => Uint8Array): Map<ByteString, Uint8Array> | null {
+  if (isReg(mode) && names.includes(CONFIG_ATTRIBUTE)) return null;
+  const xattrs = new Map<ByteString, Uint8Array>();
+  for (const key of names) if (key !== CONFIG_ATTRIBUTE) xattrs.set(key, read(key));
+  return xattrs;
+}
+
 export function namesIn(dir: Inode): ByteString[] {
   const out: ByteString[] = [];
   let at = 2;
@@ -31,20 +39,17 @@ export function* packTree(root: Inode): Generator<Uint8Array> {
   const add = function* (inode: Inode, name: ByteString): Generator<Uint8Array> {
     const { mode, uid, gid, mtime, rdev, size } = inode;
     if ((mode & S_IFMT) === S_IFSOCK) return;
-    const xattrs = new Map<ByteString, Uint8Array>();
-    const names = inode.listXattr();
-    // Not part of the image but of the disk.
-    if (isReg(mode) && names.includes(CONFIG_ATTRIBUTE)) return;
-    for (const key of names) if (key !== CONFIG_ATTRIBUTE) xattrs.set(key, inode.getXattr(key));
-    const own = { name, mode, uid, gid, mtime, rdev, xattrs };
+    const own = { name, mode, uid, gid, mtime, rdev };
     const first = links.get(inode);
-    if (first !== undefined) return yield tarHeader({ ...own, link: first, hard: true, xattrs: undefined });
+    if (first !== undefined) return yield tarHeader({ ...own, link: first, hard: true });
+    const xattrs = archiveAttributes(mode, inode.listXattr(), (key) => inode.getXattr(key));
+    if (xattrs === null) return;
     if (inode.nlink > 1 && !isDir(mode)) {
       // As long as it is pinned, the same file is the same object.
       inode.pin();
       links.set(inode, name);
     }
-    yield tarHeader({ ...own, size, link: isLink(mode) ? inode.readlink() : '' });
+    yield tarHeader({ ...own, xattrs, size, link: isLink(mode) ? inode.readlink() : '' });
     if (isReg(mode)) {
       for (let at = 0; at < size; ) {
         const n = readPages(inode, new KernelBuf(room.subarray(0, Math.min(PIECE, size - at))), at);

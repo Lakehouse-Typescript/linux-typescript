@@ -5,6 +5,7 @@ import { writePages } from '../fs/regular.ts';
 import { KernelBuf } from '../kernel/iobuf.ts';
 import { concat, cString, fromBytes, toBytes } from '../lib/bytes.ts';
 import type { ByteString } from '../lib/bytes.ts';
+import { CONFIG_ATTRIBUTE } from './config.ts';
 
 const BLOCK = 512;
 const SECOND = 1_000_000_000n;
@@ -321,6 +322,8 @@ export class TarUnpacker implements TarSink {
     if (last === undefined) {
       if (h.type === '5') {
         this.root.setAttributes({ mode: h.mode, ...own });
+        // The builder supplies the disk configuration after the last layer.
+        for (const [name, value] of h.xattrs) if (name !== CONFIG_ATTRIBUTE) this.root.setXattr(name, value, 0);
         this.times.set(this.root, h.mtime);
       }
       return;

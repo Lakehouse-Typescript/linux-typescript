@@ -8,7 +8,7 @@ import { EAGAIN, EFAULT, EINVAL } from '../../src/kernel/errno.ts';
 import { SignalFile } from '../../src/kernel/eventfd.ts';
 import { KernelBuf, UserBuf } from '../../src/kernel/iobuf.ts';
 import { ALL_SIGNALS, lowestSignal, PendingSignals, SI_QUEUE, SI_TIMER, SIGMAX, SIGRTMIN, SIGUSR1, sigBit, sigSet } from '../../src/kernel/signals.ts';
-import { POLLIN, POLLRDNORM } from '../../src/kernel/wait.ts';
+import { POLLIN } from '../../src/kernel/wait.ts';
 import { PROT_READ, PROT_WRITE } from '../../src/mm/vma.ts';
 
 test('taking a signal by number preserves arrival order for peeks and timer identity', () => {
@@ -77,7 +77,7 @@ test('signalfd counts only complete records and stops after the first failed cop
     for (let i = 0; i < complete; i++) assert.equal(task.mem.readBig(addr + i * record + 48), BigInt(i + 1));
     const remaining = Math.max(0, 2 - complete);
     assert.equal(task.pending.count, remaining);
-    assert.equal(file.poll(task), remaining ? POLLIN | POLLRDNORM : 0);
+    assert.equal(file.poll(task), remaining ? POLLIN : 0);
     if (remaining) {
       const retry = UserBuf.of(task.mem, addr, 3 * record);
       assert.equal(file.read(task, retry, 0, true), remaining * record);

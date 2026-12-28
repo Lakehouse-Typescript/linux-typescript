@@ -72,8 +72,11 @@ async function attach(linux: Linux, program: LinuxProcess): Promise<string> {
   terminal.onResize(() => program.resize(size()));
   const printed = print(program.stdout);
   const { exitCode, signal } = await program.done;
-  await linux.shutdown({ timeout: 0 });
-  await printed;
+  try {
+    await linux.shutdown({ timeout: 0 });
+  } finally {
+    await printed;
+  }
   return signal ? `The program was ended by ${signal}.` : `The program ended with exit code ${exitCode}.`;
 }
 
@@ -82,7 +85,8 @@ async function useConsole({ console: c, ended }: Linux): Promise<string> {
   connectInput((bytes) => c.write(bytes));
   terminal.onResize(() => c.resize(size()));
   await print(c.output);
-  const { reason, message } = await ended;
+  const { reason, message, diskError } = await ended;
+  if (diskError) return diskError.message;
   if (reason === 'restart') location.reload();
   return reason === 'panic' ? `The machine stopped after an error: ${message}` : 'The machine is off.';
 }

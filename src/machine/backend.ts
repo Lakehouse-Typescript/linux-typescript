@@ -93,6 +93,8 @@ export interface End {
   /** Exit code of process 1, when that is why the machine stopped. */
   exitCode: number;
   message: string;
+  /** The first failure saving the persistent disk, including when the guest powers off. */
+  diskError?: { code: string; message: string };
 }
 
 /** A point-in-time sample. Totals accumulate from boot. */

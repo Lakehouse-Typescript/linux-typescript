@@ -82,6 +82,7 @@ export class Machine implements Backend {
   private gateway: Gateway | null = null;
   private end: End | null = null;
   private stopping: Promise<void> | null = null;
+  private diskError: End['diskError'];
   /** Those who wait for something that will not come once the machine is off. */
   private readonly waiting = new Set<() => void>();
   /** Things that somebody outside waits for. */
@@ -156,7 +157,23 @@ export class Machine implements Backend {
   }
   /** Write everything to the disk now that would be written a little later. */
   store(): void {
-    if (this.root && this.options.keep) this.kernel.filesystems.syncAll();
+    if (!this.root || !this.options.keep) return;
+    try {
+      this.kernel.filesystems.syncAll();
+    } catch (e) {
+      // A later sync can retry a failed background save.
+      if (!(e instanceof Errno)) throw e;
+      this.kernel.log(3, `cannot sync the disk: ${e.name}`);
+    }
+  }
+  private diskFailure(e: unknown): void {
+    if (this.diskError) return;
+    const error = e instanceof Errno ? kernelError(e.errno, 'cannot save the disk') : e;
+    const code = error instanceof Error && 'code' in error && typeof error.code === 'string' ? error.code : 'EIO';
+    const message = error instanceof LinuxError ? error.message : `cannot save the disk: ${error instanceof Error ? error.message : String(error)}`;
+    this.diskError = { code, message };
+    // A user log callback must leave the rest of shutdown free to run.
+    try { this.kernel.log(3, message); } catch { /* Keep the storage error. */ }
   }
   /** Bring the disk into order for the next one who uses it. Also for when there is no time for a proper shutdown. */
   settle(): void {
@@ -168,8 +185,7 @@ export class Machine implements Backend {
       kernel.filesystems.syncAll();
       if (!root.readOnly) root.remount(true, '');
     } catch (e) {
-      if (!(e instanceof Errno)) throw e;
-      kernel.log(3, `the disk was not left in order: ${e.name}`);
+      this.diskFailure(e);
     }
   }
   private over(reason: EndReason, exitCode: number, message: string): void {
@@ -182,7 +198,12 @@ export class Machine implements Backend {
     };
     for (const sb of this.kernel.filesystems.instances) if (sb instanceof HostFs) release(() => sb.shutdown());
     release(() => this.gateway?.close());
-    release(() => this.options.disk.close?.());
+    try {
+      this.options.disk.close?.();
+    } catch (e) {
+      if (this.options.keep) this.diskFailure(e);
+    }
+    if (this.diskError) this.end.diskError = this.diskError;
     this.active = null;
     this.root = null;
     this.gateway = null;
@@ -331,13 +352,15 @@ export class Machine implements Backend {
 
   async snapshot(): Promise<Uint8Array> {
     this.check();
-    // Sync and copy in one turn, before the guest can change another block.
-    this.kernel.filesystems.syncAll();
     const file = new MemoryFile();
     const disk = SparseDisk.create('snapshot', file, this.options.disk.size);
     try {
+      // Sync and copy in one turn, before the guest can change another block.
+      this.kernel.filesystems.syncAll();
       await copyDisk(this.options.host, this.options.disk, disk);
       return file.toBytes();
+    } catch (e) {
+      throw e instanceof Errno ? kernelError(e.errno, 'cannot take a snapshot') : e;
     } finally {
       disk.close();
     }
@@ -410,13 +433,24 @@ export class Machine implements Backend {
     this.check();
     const { gateway } = this;
     if (!gateway) throw new LinuxError('ENETUNREACH', 'this machine has no network');
+    // A host can finish binding long after shutdown. The gateway closes late listeners.
+    const stopped = Promise.withResolvers<never>();
+    const stop = (): void => stopped.reject(this.offError());
+    this.waiting.add(stop);
+    let listener;
     try {
-      return await (r.protocol === 'udp' ? gateway.forwardUdp(r.address, r.host, r.guest) : gateway.forwardTcp(r.address, r.host, r.guest));
+      const opening = r.protocol === 'udp' ? gateway.forwardUdp(r.address, r.host, r.guest) : gateway.forwardTcp(r.address, r.host, r.guest);
+      listener = await Promise.race([opening, stopped.promise]);
     } catch (e) {
+      this.check();
       const code = (e as { code?: string }).code ?? (e instanceof Errno ? e.name : 'EIO');
       const why = { EADDRINUSE: 'something else uses it already', EACCES: 'this needs more rights' }[code] ?? code;
       throw new LinuxError(code, `cannot listen on port ${r.host} of ${r.address}: ${why}`, e);
+    } finally {
+      this.waiting.delete(stop);
     }
+    this.check();
+    return listener;
   }
 
   typeOnConsole(bytes: Uint8Array): void {
@@ -427,7 +461,9 @@ export class Machine implements Backend {
   }
 
   shutdown(grace: number): Promise<void> {
-    return (this.stopping ??= this.stop(grace));
+    return (this.stopping ??= this.stop(grace).then(() => {
+      if (this.diskError) throw new LinuxError(this.diskError.code, this.diskError.message);
+    }));
   }
   private async stop(grace: number): Promise<void> {
     if (this.end) return;

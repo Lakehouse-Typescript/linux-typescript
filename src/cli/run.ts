@@ -166,9 +166,12 @@ async function attached(linux: Linux, argv: string[], options: { cwd?: string; u
   try {
     const { exitCode } = await p.done;
     // Programs that stay behind may hold the output open, but nobody waits for them.
-    await linux.shutdown({ timeout: 0 });
-    await Promise.all(outputs);
-    await Promise.all([flushed(stdout), flushed(stderr)]);
+    try {
+      await linux.shutdown({ timeout: 0 });
+    } finally {
+      await Promise.all(outputs);
+      await Promise.all([flushed(stdout), flushed(stderr)]);
+    }
     return broken ? 141 : escaped && tty ? 130 : exitCode;
   } finally {
     back();
@@ -185,7 +188,8 @@ async function onConsole(linux: Linux): Promise<End> {
   stdout.on('resize', resize);
   const type = (b: Buffer): void => c.write(new Uint8Array(b));
   let back = (): void => void stdin.off('data', type).pause();
-  const stop = (): void => void linux.shutdown({ timeout: 10000 });
+  // The final shutdown in run reports a disk error after the console drains.
+  const stop = (): void => void linux.shutdown({ timeout: 10000 }).catch(() => {});
   if (stdin.isTTY) back = rawKeys((b) => c.write(b), stop);
   else stdin.on('data', type).resume();
   const signals = ['SIGINT', 'SIGTERM', 'SIGHUP'] as const;

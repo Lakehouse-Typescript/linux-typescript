@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { chmodSync, linkSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, linkSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -51,8 +51,13 @@ test('archives of GNU tar survive being unpacked and packed again', { skip: !has
     symlinkSync('y'.repeat(150), join(from, 'link'));
     writeFileSync(join(from, 'program'), '#!');
     chmodSync(join(from, 'program'), 0o4751);
+    utimesSync(join(from, 'empty'), 1, 1.125);
+    utimesSync(join(from, 'program'), 1, 1);
     // Which of two names for one file comes first is up to the filesystem.
-    const list = (archive: Uint8Array): string[] => execFileSync('tar', ['--numeric-owner', '-tvf', '-', '--full-time'], { input: archive }).toString().split('\n').filter((l) => !/large|second name/.test(l)).sort();
+    const list = (archive: Uint8Array): string[] => execFileSync('tar', ['--numeric-owner', '-tvf', '-', '--full-time'], { input: archive })
+      .toString().split('\n').filter((l) => !/large|second name/.test(l))
+      // GNU tar pads to the widest timestamp it has printed so far.
+      .map((l) => l.replace(/ +(?=\.\/)/, ' ')).sort();
     for (const format of ['gnu', 'pax', 'ustar']) {
       // The old format has no room for the long names.
       const options = format === 'ustar' ? ['--exclude=directory*', '--exclude=link'] : [];
@@ -69,7 +74,7 @@ test('archives of GNU tar survive being unpacked and packed again', { skip: !has
       reader.end();
       unpacker.finish();
       const again = pack(root);
-      if (format !== 'gnu') assert.deepEqual(list(again).map((l) => l.replace(/\.\d+/, '')), list(archive).map((l) => l.replace(/\.\d+/, '')), format);
+      if (format !== 'gnu') assert.deepEqual(list(again), list(archive), format);
       execFileSync('tar', ['-C', to, '-xf', '-'], { input: again });
       if (format !== 'ustar') assert.equal(spawnSync('diff', ['-rq', '--no-dereference', from, to]).stdout.toString(), '');
       assert.equal(readFileSync(join(to, 'second name')).length, 300001);

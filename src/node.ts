@@ -1,5 +1,4 @@
 /** Linux in Node. */
-import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { BootOptions, ImageConfig, Linux, MachineSnapshot } from './api.ts';
 import { MemoryFile, SparseDisk } from './fs/sparse-disk.ts';
@@ -71,8 +70,7 @@ async function start(options: NodeBootOptions, snapshot?: Uint8Array): Promise<L
   let disk: Disk;
   if (snapshot) disk = throwaway(SparseDisk.open('base', new MemoryFile(snapshot), { readOnly: true }));
   else if (options.disk !== undefined) {
-    const path = resolve(options.disk);
-    const release = claimDisk(path);
+    const { path, release } = claimDisk(options.disk);
     try {
       if (!diskExists(path)) {
         const image = await openImage(options);
@@ -112,7 +110,8 @@ async function start(options: NodeBootOptions, snapshot?: Uint8Array): Promise<L
   const linux = new LinuxMachine(machine, options, diskTemplate);
   if (options.disk !== undefined) {
     const settle = (): void => machine.settle();
-    process.once('exit', settle);
+    // Flush the disk while the process still holds its claim.
+    process.prependOnceListener('exit', settle);
     void linux.ended.then(() => process.removeListener('exit', settle));
   }
   return linux;

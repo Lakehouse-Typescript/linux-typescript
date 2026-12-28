@@ -209,9 +209,10 @@ export interface Linux extends AsyncDisposable {
   stats(): Promise<MachineStats>;
   /** Sync and capture the root disk, leaving the machine running. */
   snapshot(): Promise<MachineSnapshot>;
-  /** Run a program and collect its output. A string is a command for the shell. */
-  exec(command: string | readonly string[], options?: ExecOptions): Promise<ExecResult>;
+  /** Collect stdout and stderr as bytes. A string command runs in the shell. */
   exec(command: string | readonly string[], options: ExecOptions & { encoding: 'bytes' }): Promise<ExecResult<Uint8Array>>;
+  /** Collect stdout and stderr as text. A string command runs in the shell. */
+  exec(command: string | readonly string[], options?: ExecOptions): Promise<ExecResult>;
   /** Start a program and talk to it. Without a command it is the one of the image. */
   spawn(command?: string | readonly string[], options?: SpawnOptions): LinuxProcess;
   readonly files: LinuxFiles;
@@ -220,7 +221,10 @@ export interface Linux extends AsyncDisposable {
   readonly console: LinuxConsole;
   /** When the machine is off, and why. */
   readonly ended: Promise<End>;
-  /** Ask all programs to end, store everything and switch off. After `timeout` milliseconds (default 2000) programs are killed. */
+  /**
+   * Ask all programs to end, store everything and switch off. After `timeout` milliseconds (default 2000) programs are killed.
+   * A persistent disk error rejects this promise after cleanup and appears in `ended` as `diskError`.
+   */
   shutdown(options?: { timeout?: number }): Promise<void>;
 }
 export { isLinuxError } from './error-catalog.ts';

@@ -37,7 +37,9 @@ test('programs give back output and exit code', async ({ linux }) => {
 test('input of any kind and size', async ({ linux }) => {
   const large = new Uint8Array(3e6).map((_, i) => i * 7);
   assert.equal((await linux.exec(['cat'], { input: 'ü\n' })).stdout, 'ü\n');
-  assert.deepEqual((await linux.exec(['cat'], { input: large, encoding: 'bytes' })).stdout, large);
+  const options = { input: large, encoding: 'bytes' } as const;
+  const output: Uint8Array = (await linux.exec(['cat'], options)).stdout;
+  assert.deepEqual(output, large);
   assert.deepEqual((await linux.exec(['cat'], { input: new Blob([large]).stream(), encoding: 'bytes' })).stdout, large);
   // A program that does not want it all.
   assert.equal((await linux.exec(['head', '-c', '3'], { input: 'abc'.repeat(1e6) })).stdout, 'abc');

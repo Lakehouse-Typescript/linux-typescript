@@ -64,3 +64,5 @@ linux run -p 0.0.0.0:8080:80 -p 5353:53/udp IMAGE
 ## Export
 
 `linux export alpine > alpine.tar` writes the files of an image or a disk. With a name that ends in `.disk` it writes a compact disk image, which web pages can start from.
+
+Use `linux export -o backup.tar work.img` to replace a regular file once the export finishes. Choose a separate file for the output. The command recognizes symbolic links and hard links to its input. Standard output and pipes receive the archive as it is written.

@@ -1,16 +1,10 @@
 import { cliName } from '../cli-name.ts';
-import { copyFileSync, createWriteStream } from 'node:fs';
-import { SparseDisk } from '../fs/sparse-disk.ts';
-import { NodeFile } from '../host/disk-node.ts';
-import { imageSource, ImageStore, openDisk } from '../host/images-node.ts';
-import { nodeHost } from '../host/node.ts';
-import { packDisk } from '../image/build.ts';
-import { copyDisk } from '../image/convert.ts';
+import { checkExportTarget, exportImage } from '../host/export-node.ts';
+import { imageSource, ImageStore } from '../host/images-node.ts';
 import { imageNameText, parseImageName } from '../image/registry.ts';
-import { LinuxError } from '../error.ts';
 import { Options, UsageError } from './options.ts';
 import type { OptionSpec } from './options.ts';
-import { progressLine, write } from './terminal.ts';
+import { progressLine } from './terminal.ts';
 
 export const PULL_OPTIONS: OptionSpec[] = [{ name: 'quiet', short: 'q', help: 'no progress' }];
 export const EXPORT_OPTIONS: OptionSpec[] = [{ name: 'output', short: 'o', value: 'FILE', help: 'where the archive goes (default: standard output). With a name like x.disk it is a disk image, for pages and for "run"' }];
@@ -71,18 +65,7 @@ export async function remove(args: string[]): Promise<number> {
 /** Write a disk in the form that only takes as much room as its content. */
 export async function exportDisk(from: { digest: string } | { path: string }, store: ImageStore, target: string): Promise<void> {
   const path = 'path' in from ? from.path : store.pathOf(from.digest);
-  const disk = openDisk(path, true);
-  try {
-    if (disk instanceof SparseDisk) return copyFileSync(path, target);
-    const copy = SparseDisk.create('the disk', new NodeFile(target, 'w+'), disk.size);
-    try {
-      await copyDisk(nodeHost(), disk, copy);
-    } finally {
-      copy.close();
-    }
-  } finally {
-    disk.close();
-  }
+  await exportImage(path, target, 'disk');
 }
 
 /** All files of an image or a disk, as a tar archive, or the disk itself. */
@@ -94,23 +77,9 @@ export async function exportFiles(args: string[]): Promise<number> {
   if (target === undefined && process.stdout.isTTY) throw new UsageError('an archive is not for the terminal, use -o FILE');
   const store = new ImageStore();
   const source = imageSource(name);
-  if (target !== undefined && /\.disk$/.test(target)) {
-    await exportDisk(source.kind === 'disk' ? source : source.kind === 'archive' ? await store.fromArchive(source.path) : await store.get(source.name), store, target);
-    return 0;
-  }
-  const disk = source.kind === 'disk' ? openDisk(source.path, true) : store.open(source.kind === 'archive' ? await store.fromArchive(source.path) : await store.get(source.name));
-  const out = target === undefined ? process.stdout : createWriteStream(target);
-  let failure: Error | null = null;
-  out.on('error', (e) => (failure = e));
-  try {
-    for (const piece of packDisk(nodeHost(), disk)) {
-      if (failure) break;
-      await write(out, piece.slice());
-    }
-    await new Promise<void>((done) => (failure || target === undefined ? out.write('', () => done()) : out.end(() => done())));
-  } finally {
-    disk.close();
-  }
-  if (failure) throw new LinuxError('EIO', `cannot write ${target ?? 'the archive'}: ${(failure as Error).message}`);
+  if (source.kind === 'archive' && target !== undefined) checkExportTarget(source.path, target);
+  const from = source.kind === 'disk' ? source : source.kind === 'archive' ? await store.fromArchive(source.path) : await store.get(source.name);
+  if (target?.endsWith('.disk')) await exportDisk(from, store, target);
+  else await exportImage('path' in from ? from.path : store.pathOf(from.digest), target, 'tar');
   return 0;
 }

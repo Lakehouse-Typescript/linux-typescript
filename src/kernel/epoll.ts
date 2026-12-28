@@ -7,7 +7,7 @@ import { CAP_NET_ADMIN } from './cred.ts';
 import { EEXIST, EFAULT, EINTR, EINVAL, ELOOP, ENOENT, EPERM, fail } from './errno.ts';
 import type { Kernel } from './kernel.ts';
 import type { Task } from './task.ts';
-import { POLLERR, POLLHUP, POLLIN, POLLRDNORM, WaitQueue } from './wait.ts';
+import { POLLERR, POLLHUP, POLLIN, POLLOUT, POLLRDNORM, WaitQueue } from './wait.ts';
 import type { Blocking, Waiter } from './wait.ts';
 
 export const EPOLL_CTL_ADD = 1;
@@ -19,6 +19,7 @@ const EPOLLONESHOT = 1 << 30;
 const EPOLLET = 1 << 31;
 const EVENTS = 0xffff;
 const ALWAYS = POLLERR | POLLHUP;
+const EXCLUSIVE_EVENTS = EPOLLEXCLUSIVE | EPOLLWAKEUP | EPOLLET | POLLIN | POLLOUT | ALWAYS;
 /** Epoll files inside epoll files may go this deep. */
 const MAX_DEPTH = 5;
 const EVENT_SIZE = 16;
@@ -129,12 +130,9 @@ export class EpollFile extends AnonFile {
     const have = this.interests.get(fd)?.get(file);
     switch (op) {
       case EPOLL_CTL_ADD: {
-        if (have) fail(EEXIST);
         const { events, data } = event!;
-        if (events & EPOLLEXCLUSIVE) {
-          if (file instanceof EpollFile) fail(EINVAL);
-          if (events & ~(EPOLLEXCLUSIVE | EPOLLWAKEUP | EPOLLET | EVENTS)) fail(EINVAL);
-        }
+        if (events & EPOLLEXCLUSIVE && (file instanceof EpollFile || events & ~EXCLUSIVE_EVENTS)) fail(EINVAL);
+        if (have) fail(EEXIST);
         // The new link can join two existing chains, in either construction order.
         if (file instanceof EpollFile && this.depth('up', file) + file.depth('down', this) > MAX_DEPTH) fail(ELOOP);
         const i = new Interest(this, fd, file, events, data);
@@ -148,9 +146,10 @@ export class EpollFile extends AnonFile {
         return this.check(t, i);
       }
       case EPOLL_CTL_MOD: {
-        const i = have ?? fail(ENOENT);
         const { events, data } = event!;
-        if (events & EPOLLEXCLUSIVE || i.events & EPOLLEXCLUSIVE) fail(EINVAL);
+        if (events & EPOLLEXCLUSIVE) fail(EINVAL);
+        const i = have ?? fail(ENOENT);
+        if (i.events & EPOLLEXCLUSIVE) fail(EINVAL);
         i.events = events | ALWAYS;
         i.data = data;
         return this.check(t, i);

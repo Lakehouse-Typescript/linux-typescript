@@ -7,7 +7,7 @@
  * Addresses are those that QEMU users know: network 10.0.2.0/24, gateway
  * 10.0.2.2 (which is the host itself), DNS server 10.0.2.3, first guest 10.0.2.15.
  */
-import { ECONNREFUSED } from '../kernel/errno.ts';
+import { ECONNREFUSED, ENETDOWN, fail } from '../kernel/errno.ts';
 import type { KernelServices } from '../kernel/services.ts';
 import { formatIp, ip, isLoopback4, network, parseIp } from './addr.ts';
 import type { Ip, Ip4 } from './addr.ts';
@@ -42,6 +42,20 @@ const MASK = 0xffffff00;
 const DNS_PORT = 53;
 const DHCP_SERVER_PORT = 67;
 const DHCP_CLIENT_PORT = 68;
+const FIRST_REPLY_PORT = 20000;
+const LAST_REPLY_PORT = 60000;
+
+/** A closed handle can outlive the gateway and its guest memory. */
+function forwardHandle(port: number, release: (() => void) | null): HostListener {
+  return {
+    port,
+    close() {
+      const close = release;
+      release = null;
+      close?.();
+    },
+  };
+}
 
 export interface GatewayOptions {
   /** Name of the device that the guest sees. */
@@ -93,6 +107,7 @@ export class Gateway {
   private readonly names: Names;
   private readonly splices = new Set<Splice>();
   private readonly listeners = new Set<HostListener>();
+  private closed = false;
 
   constructor(guest: NetNamespace, host: HostNetwork, options: GatewayOptions = {}) {
     const { kernel } = guest;
@@ -152,8 +167,9 @@ export class Gateway {
   }
 
   close(): void {
+    if (this.closed) return;
+    this.closed = true;
     for (const l of this.listeners) l.close();
-    this.listeners.clear();
     for (const s of this.splices) s.destroy();
     this.udp.close();
     this.door.drop();
@@ -283,8 +299,16 @@ export class Gateway {
     const l = await this.host.listen(address, port, (stream) => {
       const s = new Splice(this.kernel);
       s.stream = stream;
+      if (this.closed) {
+        s.destroy();
+        return s.events;
+      }
+      // Shutdown can arrive before the guest gets its first turn.
+      this.track(s);
       stream.pause();
-      this.kernel.post(() => this.dial(this.track(s), guestPort));
+      this.kernel.post(() => {
+        if (!s.done) this.dial(s, guestPort);
+      });
       return s.events;
     });
     return this.keep(l);
@@ -307,10 +331,12 @@ export class Gateway {
   async forwardUdp(address: string, port: number, guestPort: number): Promise<HostListener> {
     const { kernel, ns } = this;
     const senders = new Map<string, number>();
-    let next = 20000;
+    let closed = false;
+    let next = FIRST_REPLY_PORT;
     const l = await this.host.listenUdp(address, port, {
       message: (data, from, fromPort) =>
         kernel.post(() => {
+          if (closed) return;
           const key = `${from} ${fromPort}`;
           let mine = senders.get(key);
           if (mine === undefined) {
@@ -320,7 +346,9 @@ export class Gateway {
               senders.delete(k);
               this.replies.delete(p);
             }
-            do next = next >= 60000 ? 20000 : next + 1;
+            // All UDP forwards share this port range.
+            if (this.replies.size >= LAST_REPLY_PORT - FIRST_REPLY_PORT + 1) return;
+            do next = next >= LAST_REPLY_PORT ? FIRST_REPLY_PORT : next + 1;
             while (this.replies.has(next));
             mine = next;
             senders.set(key, mine);
@@ -329,20 +357,27 @@ export class Gateway {
           sendDatagram(ns, HOST4, mine, this.address4, guestPort, data);
         }),
     });
-    return this.keep(l);
+    return this.keep(l, () => {
+      closed = true;
+      for (const port of senders.values()) this.replies.delete(port);
+      senders.clear();
+    });
   }
   /** Ports of 10.0.2.2 that stand for somebody outside. */
   private readonly replies = new Map<number, (data: Uint8Array) => void>();
 
-  private keep(l: HostListener): HostListener {
-    this.listeners.add(l);
-    return {
-      port: l.port,
-      close: () => {
-        this.listeners.delete(l);
-        l.close();
-      },
-    };
+  private keep(l: HostListener, cleanup?: () => void): HostListener {
+    const handle = forwardHandle(l.port, () => {
+      this.listeners.delete(handle);
+      cleanup?.();
+      l.close();
+    });
+    if (this.closed) {
+      handle.close();
+      fail(ENETDOWN);
+    }
+    this.listeners.add(handle);
+    return handle;
   }
 }
 

@@ -837,6 +837,8 @@ export const fdCalls: Table = {
     const f = t.files.get(fd | 0);
     if (!(f instanceof SignalFile)) return fail(EINVAL);
     f.setMask(set);
+    // Each signalfd on this queue must recheck its own mask against pending signals.
+    t.process.signalQueue.wakeAll();
     return fd | 0;
   },
   timerfd_create: (t, clockId, flags) => {

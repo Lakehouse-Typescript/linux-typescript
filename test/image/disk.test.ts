@@ -8,7 +8,7 @@ import { MemoryFile, RawDisk, SparseDisk } from '../../src/fs/sparse-disk.ts';
 import type { DiskFile } from '../../src/fs/sparse-disk.ts';
 import { nodeHost } from '../../src/host/node.ts';
 import { configOf, DiskBuilder, packDisk } from '../../src/image/build.ts';
-import { emptyConfig } from '../../src/image/config.ts';
+import { CONFIG_ATTRIBUTE, emptyConfig } from '../../src/image/config.ts';
 import { fillDisk } from '../../src/image/convert.ts';
 import { packTar, TarReader } from '../../src/image/tar.ts';
 import type { TarEntry } from '../../src/image/tar.ts';
@@ -216,7 +216,12 @@ test('late whiteouts keep new nested files after reopening an ext4 image', async
 for (const [size, variable] of [['', 'A=ü'], [' and a long config', `A=${'ü'.repeat(9000)}`]] as const) test(`a built disk${size} passes e2fsck and gives back its files`, () => {
   const disk = memoryDisk(1 << 30);
   const builder = new DiskBuilder(nodeHost(), disk, 'test');
-  const files = [{ name: 'etc', mode: 0o040755, mtime: 5n }, { name: 'etc/hosts', data: bytes('localhost'), uid: 3, gid: 4, xattrs: new Map([['user.a', 'b']].map(([k, v]) => [k!, bytes(v!)])) }, { name: 'large', data: new Uint8Array(5e6).fill(7) }];
+  const files = [
+    { name: '.', mode: 0o040755, xattrs: new Map([['user.root', bytes('kept')], [CONFIG_ATTRIBUTE, bytes('{}')]]) },
+    { name: 'etc', mode: 0o040755, mtime: 5n },
+    { name: 'etc/hosts', data: bytes('localhost'), uid: 3, gid: 4, xattrs: new Map([['user.a', bytes('b')]]) },
+    { name: 'large', data: new Uint8Array(5e6).fill(7) },
+  ];
   const config = { ...emptyConfig(), command: ['/bin/sh'], env: [variable] };
   return (async () => {
     await builder.addLayer((async function* () {
@@ -227,6 +232,7 @@ for (const [size, variable] of [['', 'A=ü'], [' and a long config', `A=${'ü'.r
     const archive = concat(Array.from(packDisk(nodeHost(), disk), (p) => p.slice()));
     const text = new TextDecoder('latin1').decode(archive);
     assert.match(text, /etc\/hosts/);
+    assert.ok(text.includes('SCHILY.xattr.user.root=kept'));
     assert.match(text, /SCHILY\.xattr\.user\.a=b/);
     assert.doesNotMatch(text, /linux-ts\.config/);
 

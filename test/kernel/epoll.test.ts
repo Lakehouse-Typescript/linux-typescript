@@ -7,14 +7,19 @@ import type { OpenFile } from '../../src/fs/vfs.ts';
 import { nodeHost } from '../../src/host/node.ts';
 import { createKernel, memoryRoot, startInit } from '../../src/kernel/boot.ts';
 import { EpollFile, EPOLL_CTL_ADD, EPOLL_CTL_DEL, EPOLL_CTL_MOD } from '../../src/kernel/epoll.ts';
-import { EFAULT, ELOOP } from '../../src/kernel/errno.ts';
-import { EventFile } from '../../src/kernel/eventfd.ts';
+import { EEXIST, EFAULT, EINVAL, ELOOP } from '../../src/kernel/errno.ts';
+import { EventFile, SignalFile, TimerFile } from '../../src/kernel/eventfd.ts';
 import { KernelBuf } from '../../src/kernel/iobuf.ts';
-import { POLLERR, POLLHUP, POLLIN, POLLRDNORM } from '../../src/kernel/wait.ts';
+import { sigBit, SIGUSR1, SIGUSR2 } from '../../src/kernel/signals.ts';
+import { fdCalls } from '../../src/kernel/sys/fd.ts';
+import { CLOCK_MONOTONIC } from '../../src/kernel/timers.ts';
+import { POLLERR, POLLHUP, POLLIN, POLLOUT, POLLPRI, POLLRDHUP, POLLRDNORM } from '../../src/kernel/wait.ts';
 import { PROT_READ, PROT_WRITE } from '../../src/mm/vma.ts';
 
 const EPOLLONESHOT = 1 << 30;
 const EPOLLET = 1 << 31;
+const EPOLLEXCLUSIVE = 1 << 28;
+const EPOLLWAKEUP = 1 << 29;
 const kernel = createKernel({ host: nodeHost(), memoryMB: 64, interpretOnly: true });
 const task = startInit(kernel, memoryRoot(kernel), { mounts: false });
 const addr = 0x10000;
@@ -120,6 +125,107 @@ test('a zero eventfd write wakes an edge-triggered waiter when the counter is re
   } finally {
     file.drop();
     ep.drop();
+  }
+});
+
+test('exclusive epoll watches accept only the supported events and cannot be modified', () => {
+  const ep = new EpollFile(kernel, O_RDWR);
+  const file = new EventFile(kernel, 1, false, O_RDWR);
+  try {
+    for (const extra of [POLLPRI, POLLRDHUP, POLLRDNORM, EPOLLONESHOT]) {
+      assert.throws(() => add(ep, 1, file, EPOLLEXCLUSIVE | POLLIN | extra), { errno: EINVAL });
+    }
+    const events = EPOLLEXCLUSIVE | EPOLLET | EPOLLWAKEUP | POLLIN | POLLOUT | POLLERR | POLLHUP;
+    const modify = (events: number) => ep.control(task, EPOLL_CTL_MOD, 1, file, { events, data: 2n });
+    assert.throws(() => modify(events), { errno: EINVAL });
+    add(ep, 1, file, events);
+    assert.throws(() => add(ep, 1, file, events), { errno: EEXIST });
+    assert.throws(() => add(ep, 1, file, events | POLLPRI), { errno: EINVAL });
+    assert.throws(() => modify(POLLIN), { errno: EINVAL });
+    assert.deepEqual(wait(ep, 1, addr, POLLIN | POLLOUT), [1n]);
+  } finally {
+    ep.drop();
+    file.drop();
+  }
+});
+
+test('changing the signalfd mask wakes epoll for a signal that is already pending', () => {
+  const ep = new EpollFile(kernel, O_RDWR);
+  const file = new SignalFile(kernel, sigBit(SIGUSR1), O_RDWR);
+  const fd = task.files.install(file, false);
+  const before = task.blocked;
+  try {
+    task.setBlocked(before | sigBit(SIGUSR2));
+    add(ep, fd, file, POLLIN | POLLRDNORM | EPOLLET);
+    kernel.signals.sendToProcess(task.process, { signo: SIGUSR2, code: 0 });
+    assert.deepEqual(wait(ep), []);
+    task.mem.writeU64(addr, sigBit(SIGUSR2));
+    assert.equal(fdCalls.signalfd4!(task, fd, addr, 8, 0, 0, 0), fd);
+    assert.deepEqual(wait(ep), [BigInt(fd)]);
+    assert.deepEqual(wait(ep), []);
+    const record = new KernelBuf(new Uint8Array(128));
+    assert.equal(file.read(task, record, 0, true), 128);
+    assert.equal(record.bytes[0], SIGUSR2);
+  } finally {
+    task.process.pending.drop(sigBit(SIGUSR2));
+    task.setBlocked(before);
+    task.files.close(fd);
+    ep.drop();
+  }
+});
+
+test('timerfd keeps the interval when disarmed and reports it on the next set', () => {
+  const file = new TimerFile(kernel, CLOCK_MONOTONIC, { settable: false, now: () => 0n, when: Number }, O_RDWR);
+  try {
+    file.set(0, 0n, 123456n);
+    assert.deepEqual(file.get(), { interval: 123456n, left: 0n });
+    assert.equal(file.poll(), 0);
+    assert.deepEqual(file.set(0, 0n, 0n), { interval: 123456n, left: 0n });
+  } finally {
+    file.drop();
+  }
+});
+
+test('timerfd_gettime preserves pending expirations and restarts periodic notifications', () => {
+  let now = 0n;
+  const file = new TimerFile(kernel, CLOCK_MONOTONIC, { settable: false, now: () => now, when: Number }, O_RDWR);
+  const ep = new EpollFile(kernel, O_RDWR);
+  try {
+    add(ep, 1, file, POLLIN | POLLRDNORM | EPOLLET);
+    file.set(0, 10n, 10n);
+    now = 10n;
+    // The guest checks the time before the scheduler runs the timer callback.
+    assert.deepEqual(file.get(), { interval: 10n, left: 10n });
+    kernel.clock.fire(Number(now));
+    assert.deepEqual(wait(ep), [1n]);
+    assert.deepEqual(wait(ep), []);
+    now = 20n;
+    kernel.clock.fire(Number(now));
+    assert.deepEqual(wait(ep), [1n]);
+    assert.match(file.fdInfo(), /it_value: \(0, 0\)/);
+    now = 45n;
+    kernel.clock.fire(Number(now));
+    assert.equal(file.poll(), POLLIN);
+    assert.match(file.fdInfo(), /ticks: 2\n/);
+    assert.deepEqual(wait(ep), []);
+    assert.deepEqual(file.get(), { interval: 10n, left: 5n });
+    now = 50n;
+    kernel.clock.fire(Number(now));
+    assert.deepEqual(wait(ep), [1n]);
+    now = 75n;
+    const buf = new KernelBuf(new Uint8Array(8));
+    assert.equal(file.read(task, buf, 0, true), 8);
+    assert.equal(new DataView(buf.bytes.buffer).getBigUint64(0, true), 7n);
+    assert.equal(file.poll(), 0);
+    file.set(0, 10n, 0n);
+    now = 85n;
+    assert.equal(file.poll(), POLLIN);
+    kernel.clock.fire(Number(now));
+    assert.deepEqual(wait(ep), [1n]);
+    assert.deepEqual(wait(ep), []);
+  } finally {
+    ep.drop();
+    file.drop();
   }
 });
 
