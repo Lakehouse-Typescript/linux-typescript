@@ -19,7 +19,9 @@
     "type": "git",
     "url": "git+https://github.com/Lakehouse-Typescript/linux-typescript.git"
   },
-  "bugs": "https://github.com/Lakehouse-Typescript/linux-typescript/issues",
+  "bugs": {
+    "url": "https://github.com/Lakehouse-Typescript/linux-typescript/issues"
+  },
   "type": "module",
   "engines": {
     "node": ">=22.18"
