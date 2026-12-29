@@ -71,7 +71,10 @@ Options:
   -h, --help     Show this help
   -V, --version  Print the version
 
-"${cliName} help COMMAND" tells more about one of them.
+Example:
+  ${cliName} run alpine /bin/echo hello
+
+Use "${cliName} help COMMAND" for command options.
 `;
   }
   return `Usage: ${cliName} ${c.usage}\n\n${c.help[0]!.toUpperCase()}${c.help.slice(1)}.\n${c.options.length > 0 ? `\nOptions:\n${describe(c.options)}\n` : ''}${c.more ? `\n${c.more}\n` : ''}`;
@@ -103,7 +106,7 @@ try {
   process.exitCode = await main(process.argv.slice(2));
 } catch (e) {
   if (e instanceof UsageError) {
-    process.stderr.write(`${cliName}: ${e.message}\nSee "${cliName} help".\n`);
+    process.stderr.write(`${cliName}: ${e.message}\nSee "${cliName} --help".\n`);
     process.exitCode = 2;
   } else if (e instanceof LinuxError || (e as NodeJS.ErrnoException).code !== undefined) {
     process.stderr.write(`${cliName}: ${(e as Error).message}\n`);

@@ -1,6 +1,6 @@
-# Linux TypeScript — RISC-V Linux in Node.js and browsers
+# Linux TypeScript
 
-Run Alpine, Python or a full Linux system from a container image. The TypeScript kernel compiles RISC-V instructions to WebAssembly as programs run. Use the CLI for a shell or embed a machine in your application.
+Boot Alpine or run Python from a container image in Node.js or a browser. You can open a shell from the CLI or embed a RISC-V Linux machine in your app. Its virtual processor translates frequently used instructions to WebAssembly.
 
 Node.js 22.18+ · [`linux-typescript` on npm](https://www.npmjs.com/package/linux-typescript) · [Quick start](#quick-start) · [Features](https://github.com/Lakehouse-Typescript/linux-typescript/blob/main/FEATURES.md) · [Ecosystem](https://github.com/Lakehouse-Typescript/lakehouse-ecosystem-docs) · [Apache 2.0](LICENSE) · [Notice](NOTICE)
 
@@ -8,16 +8,20 @@ Node.js 22.18+ · [`linux-typescript` on npm](https://www.npmjs.com/package/linu
 
 ## Quick start
 
+Ask Alpine which system and processor it’s running on.
+
 ```sh
 npm install linux-typescript
 npx linux run alpine uname -sm
 ```
 
-The first run downloads Alpine from Docker Hub and prints `Linux riscv64`. Run `npx linux run alpine` for an interactive shell. Add `--disk my.img` to keep changes in an ext4 image.
+On the first run, the CLI downloads Alpine from Docker Hub. `uname -sm` prints `Linux riscv64`.
+
+For an interactive shell, use `npx linux run alpine`. To keep your files between sessions, start the shell with `npx linux run --disk my.img alpine`. The CLI stores changes in an ext4 disk image.
 
 ## Library
 
-Save this as `example.mjs` and run `node example.mjs`. Both commands share the same machine and filesystem.
+Save this as `example.mjs` and run `node example.mjs`. Both commands share one Alpine machine, so the shell can run the script you write to `/hello.sh`.
 
 ```js
 import { boot } from 'linux-typescript';
