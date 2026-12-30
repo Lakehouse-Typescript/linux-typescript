@@ -78,13 +78,17 @@
     "build": "tsc -p tsconfig.build.json && node tools/build-web.ts",
     "prepack": "node -e \"require('node:fs').rmSync('dist', { recursive: true, force: true })\" && npm run build",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "test": "node --test --test-timeout 120000 \"test/**/*.test.ts\""
+    "test": "node --test --test-timeout 120000 \"test/**/*.test.ts\"",
+    "lint": "node scripts/lint.mjs",
+    "lint:folders": "node scripts/lint.mjs --folders",
+    "lint:code": "oxlint . --disable-nested-config --format unix"
   },
   "devDependencies": {
     "@types/node": ">=22",
     "@xterm/addon-fit": ">=0.10",
     "@xterm/xterm": ">=5.5",
     "esbuild": ">=0.24",
+    "oxlint": ">=1.95.0",
     "typescript": ">=5.9"
   }
 }
