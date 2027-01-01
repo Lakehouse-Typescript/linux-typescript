@@ -14,6 +14,7 @@ import { LinuxMachine } from './linux.ts';
 import { checkMachine } from './machine/limits.ts';
 import { Machine } from './machine/machine.ts';
 
+export type { SparseDisk } from './fs/sparse-disk.ts';
 export * from './api.ts';
 export { LinuxError } from './error.ts';
 export { defaultCacheDirectory, ImageStore } from './host/images-node.ts';

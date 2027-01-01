@@ -2,7 +2,7 @@
 
 Boot Alpine or run Python from a container image in Node.js or a browser. You can open a shell from the CLI or embed a RISC-V Linux machine in your app. Its virtual processor translates frequently used instructions to WebAssembly.
 
-Node.js 22.18+ · [`linux-typescript` on npm](https://www.npmjs.com/package/linux-typescript) · [Quick start](#quick-start) · [CLI](#command-line) · [Features](https://github.com/Lakehouse-Typescript/linux-typescript/blob/main/FEATURES.md) · [Ecosystem](https://github.com/Lakehouse-Typescript/lakehouse-ecosystem-docs) · [Apache 2.0](LICENSE) · [Notice](NOTICE)
+Node.js 22.18+ · [`linux-typescript` on npm](https://www.npmjs.com/package/linux-typescript) · [Quick start](#quick-start) · [Install from source](#install-from-source) · [CLI](#command-line) · [Features](https://github.com/Lakehouse-Typescript/linux-typescript/blob/main/FEATURES.md) · [Ecosystem](https://github.com/Lakehouse-Typescript/lakehouse-ecosystem-docs) · [Apache 2.0](LICENSE) · [Notice](NOTICE)
 
 <a id="install"></a>
 
@@ -50,3 +50,15 @@ Use `npx linux --help` for options and `npx linux --version` to check the instal
 Once Alpine is available, try `npx linux run alpine /bin/echo hello`. Use `npx linux help run` to inspect the options for starting a program.
 
 [CLI](docs/cli.md) · [Library API](docs/library.md) · [Boot a full system](docs/systems.md) · [Architecture](docs/architecture.md) · [Provenance](docs/provenance.md) · [Development](docs/development.md) · [Memory mappings](docs/development.md#exercise-memory-mappings)
+
+## Install from source
+
+From the repository root, install this checkout in a temporary project. The last command prints the version of the installed `linux` CLI.
+
+```sh
+npm install
+app=$(mktemp -d)
+npm pack --silent --pack-destination "$app"
+npm --prefix "$app" install "$app"/*.tgz
+"$app/node_modules/.bin/linux" --version
+```
