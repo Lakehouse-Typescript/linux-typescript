@@ -1,5 +1,7 @@
 # Where the code comes from
 
+[Project overview](../README.md) · [Quick start](../README.md#quick-start) · [CLI](../README.md#command-line) · [Features](../FEATURES.md)
+
 Every part of this kernel is written from a public document or from watching how
 a real Linux system behaves. The implementation uses only those sources and keeps Linux kernel source out of the research process.
 This table names the document behind each part.

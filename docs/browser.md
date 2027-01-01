@@ -1,5 +1,7 @@
 # In the browser
 
+[Project overview](../README.md) · [Quick start](../README.md#quick-start) · [CLI](../README.md#command-line) · [Features](../FEATURES.md)
+
 `import { boot } from 'linux-typescript'` gives bundlers the browser build. The [API](library.md) is the same as in Node. The machine runs in a worker, which bundlers that know `new Worker(new URL(…, import.meta.url))` find by themselves (Vite, webpack, Parcel). For others there is the option `worker`:
 
 ```ts

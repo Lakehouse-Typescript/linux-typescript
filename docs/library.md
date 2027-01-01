@@ -1,5 +1,9 @@
 # The library
 
+[Project overview](../README.md) · [Quick start](../README.md#quick-start) · [CLI](../README.md#command-line) · [Features](../FEATURES.md)
+
+[Run a program and get its output](#run-a-program-and-get-its-output) · [Measure a workload](#measure-a-workload) · [Talk to a program](#talk-to-a-program) · [Files](#files) · [Inspect a machine](#inspect-a-machine) · [Clone a prepared filesystem](#clone-a-prepared-filesystem) · [Ports](#ports) · [The end](#the-end) · [Errors](#errors) · [Images on this computer](#images-on-this-computer)
+
 `boot` starts a machine. Everything else is a method of what it returns, and works the same in Node and in the browser.
 
 ```ts

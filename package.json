@@ -75,6 +75,7 @@
     "./dist/cli.js"
   ],
   "scripts": {
+    "cli": "node dist/cli.js",
     "build": "tsc -p tsconfig.build.json && node tools/build-web.ts",
     "prepack": "node -e \"require('node:fs').rmSync('dist', { recursive: true, force: true })\" && npm run build",
     "typecheck": "tsc -p tsconfig.json --noEmit",

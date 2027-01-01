@@ -69,7 +69,7 @@ ${Object.entries(COMMANDS).map(([k, v]) => `  ${k.padEnd(width)}${v.help}`).join
 
 Options:
   -h, --help     Show this help
-  -V, --version  Print the version
+  -V, --version  Print the installed version
 
 Example:
   ${cliName} run alpine /bin/echo hello

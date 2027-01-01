@@ -1,5 +1,7 @@
 # Working rules
 
+[Project overview](../README.md) · [Quick start](../README.md#quick-start) · [CLI](../README.md#command-line) · [Features](../FEATURES.md)
+
 1. Keep Linux kernel source and all GPL kernel and driver source off limits for opening, searching, downloading
    and quoting. Use only the man pages, kernel `Documentation/` files, RFCs, the RISC-V and ELF specifications,
    musl (MIT), and observations from a real Linux system.

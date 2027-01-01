@@ -1,5 +1,7 @@
 # How it works
 
+[Project overview](../README.md) · [Quick start](../README.md#quick-start) · [CLI](../README.md#command-line) · [Features](../FEATURES.md)
+
 One JavaScript thread runs everything: the programs, the kernel below them, and the devices. The memory of the machine is one `WebAssembly.Memory`, and a physical address is an offset in it.
 
 ```

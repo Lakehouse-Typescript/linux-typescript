@@ -8,7 +8,7 @@ Node.js 22.18+ · [`linux-typescript` on npm](https://www.npmjs.com/package/linu
 
 ## Quick start
 
-Ask Alpine which system and processor it’s running on.
+Run `uname -sm` in Alpine to check the guest operating system and processor architecture.
 
 ```sh
 npm install linux-typescript
@@ -45,7 +45,7 @@ Run `npx linux web alpine` to open a browser terminal. For a static site, use `n
 
 ## Command line
 
-Use `npx linux --help` for options and `npx linux --version` to check the installed version.
+Run `npx linux --help` to see available options. Run `npx linux --version` to check the installed version.
 
 Once Alpine is available, try `npx linux run alpine /bin/echo hello`. Use `npx linux help run` to inspect the options for starting a program.
 
@@ -53,7 +53,18 @@ Once Alpine is available, try `npx linux run alpine /bin/echo hello`. Use `npx l
 
 ## Install from source
 
-From the repository root, install this checkout in a temporary project. The last command prints the version of the installed `linux` CLI.
+### Run the local CLI
+
+After `npm install` and `npm run build` in the repository root, use these commands to see the options and version for `linux`.
+
+```sh
+npm run --silent cli -- --help
+npm run --silent cli -- --version
+```
+
+### Test the npm archive
+
+Pack the checkout and install the archive in a temporary project. The final command prints the version of `linux` from that project.
 
 ```sh
 npm install
