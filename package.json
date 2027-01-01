@@ -1,6 +1,6 @@
 {
   "name": "linux-typescript",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Run unmodified RISC-V Linux programs from container images in Node.js and browsers with a TypeScript kernel.",
   "keywords": [
     "linux",
