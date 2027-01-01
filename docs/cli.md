@@ -17,13 +17,13 @@ An IMAGE is one of these:
 
 * the name of a container image: `alpine`, `python:3-slim`, `ghcr.io/owner/name:tag`. The riscv64 variant is used. It is downloaded once; `linux pull` gets a newer one. Credentials that `docker login` stored in its config file are used for private images.
 * a tar archive: a root filesystem, or what `docker save` writes
-* a disk image with ext4, with or without partitions
+* an ext4 disk image, either partitioned or raw
 
 Images are kept in `~/.cache/linux-ts`, or where `LINUX_TS_CACHE` points to.
 
 ## Run
 
-Without a command, the image decides what runs. In a terminal the program gets a terminal, in a pipe it gets pipes, and its exit code becomes the one of `linux-ts`:
+By default, the image chooses the command. In a terminal the program gets a terminal, in a pipe it gets pipes, and its exit code becomes the one of `linux-ts`:
 
 ```bash
 linux run alpine sort < names.txt > sorted.txt

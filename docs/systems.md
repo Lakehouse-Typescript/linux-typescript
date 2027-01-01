@@ -32,7 +32,9 @@ docker run -d -p 80:80 nginx:alpine
 
 The page is at `http://localhost:8080`, through the port that `linux run` opened. Volumes, networks, limits for memory and processors, `docker exec` and `docker build` are there as well.
 
-## Podman, without root
+<a id="podman-without-root"></a>
+
+## Rootless Podman
 
 ```bash
 apt-get install -y podman && adduser me

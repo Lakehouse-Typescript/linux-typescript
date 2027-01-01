@@ -1,7 +1,7 @@
 # Where the code comes from
 
 Every part of this kernel is written from a public document or from watching how
-a real Linux system behaves. The source code of the Linux kernel was not opened.
+a real Linux system behaves. The implementation uses only those sources and keeps Linux kernel source out of the research process.
 This table names the document behind each part.
 
 | Part | Written from |
@@ -16,7 +16,7 @@ This table names the document behind each part.
 | Packaged interpreter modules | The same WebAssembly generator used when running the TypeScript sources |
 | Common file layer, credentials | man-pages: open(2), path_resolution(7), inode(7), xattr(7), credentials(7), capabilities(7), user_namespaces(7) |
 | Sockets, addresses, socket options | man-pages: socket(2), socket(7), ip(7), ipv6(7), send(2), recv(2), cmsg(3), numbers from musl headers, edge cases from programs run on a real system |
-| IPv4, ARP, ICMP, IGMP, fragments | RFC 791, 792, 815, 826, 1122, 1191, 1812, 2113, 2236, 3168, 3376, 3678, 5227, 6864, icmp(7), arp(7), answers and counters of a real system for about 300 packets, among them bad ones and all IP options |
+| IPv4, ARP, ICMP, IGMP, fragments | RFC 791, 792, 815, 826, 1122, 1191, 1812, 2113, 2236, 3168, 3376, 3678, 5227, 6864, icmp(7), arp(7), answers and counters of a real system for about 300 packets, including malformed packets and all IP options |
 | IPv6, neighbour discovery, ICMPv6, MLD | RFC 8200, 2292, 2710, 2711, 3542, 3590, 3678, 3810, 4291, 4443, 4861, 4862, 4942, 5722, 6724, 6946, 7112, 7217, 7527, 8201; edge cases, netlink messages, settings, and the answers and counters for about 700 packets from programs run on Linux 7.0 for riscv64 in QEMU |
 | Routers: solicitations, advertisements, redirects, automatic and temporary addresses | RFC 4191, 4861, 4862, 5453, 6980, 7217, 7559, 8781, 8981, `Documentation/networking/ip-sysctl.rst`; times, order of messages and the choice between routers from programs run on Linux 7.0 for riscv64 in QEMU |
 | UDP, raw and ping sockets | RFC 768, 3828, 6935, udp(7), udplite(7), raw(7), icmp(7) |
@@ -102,7 +102,7 @@ This table names the document behind each part.
 | Watching files of proc, sys and control groups; pressure triggers | poll(2), epoll_ctl(2), proc(5), the kernel documents "Control Group v2" and `Documentation/accounting/psi.rst`; which files can be watched and what they answer tried on a real 6.18 system |
 | /proc/config.gz | proc(5), RFC 1951 and RFC 1952 for the compression |
 | Process descriptors: PIDFD_GET_INFO | pidfd_open(2), ioctl_pidfd(2), programs run on a real 6.18 system |
-| What files without a name answer, handles of processes and namespaces | open_by_handle_at(2), ioctl_eventpoll(2), xattr(7), fcntl(2), programs that make every call on every kind of file, run on real systems with 6.17 and 6.18 |
+| Responses from anonymous files, handles of processes and namespaces | open_by_handle_at(2), ioctl_eventpoll(2), xattr(7), fcntl(2), programs that make every call on every kind of file, run on real systems with 6.17 and 6.18 |
 | Landlock | landlock(7), landlock_create_ruleset(2), landlock_add_rule(2), landlock_restrict_self(2), `Documentation/userspace-api/landlock.rst`, `Documentation/security/landlock.rst`, programs run on a real 6.18 system |
 | statmount and listmount, open_tree_attr, ioctls of mount namespaces | statmount(2), listmount(2), open_tree(2), mount_setattr(2) of man-pages 6.17, programs run on a real 6.18 system |
 | file_getattr and file_setattr | ioctl_xfs_fsgetxattr(2), programs run on a real 6.18 system with tmpfs and ext4 |
@@ -155,4 +155,4 @@ This table names the document behind each part.
 
 Results that the documents leave open, mostly which error comes first, were also
 learned by running the tests of the Linux Test Project here and on a real system
-and reading what they expect. The tests themselves are not part of this package.
+and reading what they expect. The tests stay in their own distribution.

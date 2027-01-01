@@ -27,9 +27,9 @@ A program runs until its time slice is used up, or until it makes a system call 
 
 ## Blocking
 
-System calls that may wait are generators. `yield* t.sleep(queue)` parks the task and returns when somebody wakes the queue, or when a signal arrives. Most calls never wait and return at once, and their cost is one function call.
+System calls that may wait are generators. `yield* t.sleep(queue)` parks the task and returns when somebody wakes the queue, or when a signal arrives. Most calls return immediately at the cost of one function call.
 
-Events from outside, like a packet or a key, enter through `kernel.post`. The machine sleeps when no program has anything to do.
+Events from outside, like a packet or a key, enter through `kernel.post`. The machine sleeps when every program is idle.
 
 ## Files
 
@@ -37,11 +37,11 @@ Events from outside, like a packet or a key, enter through `kernel.post`. The ma
 
 The ext4 driver reads and writes the format of the standard tools: extents, hashed directories, checksums, a journal that is replayed after a crash. Disks go to `e2fsck`, or to a loop mount on another computer, as they are.
 
-Images are stored as sparse disks. A machine without `--disk` puts a second, empty one on top, and everything it writes goes there.
+Images are stored as sparse disks. Omit `--disk` to route all writes to a second, initially empty disk layered over the image.
 
 ## Network
 
-The stack ends in a virtual network card. On the other side of it a gateway answers DHCP and DNS and turns connections into sockets of the host, so no special rights are needed. In a browser the same gateway talks over a WebSocket to the relay in `linux web`.
+The stack ends in a virtual network card. On the other side of it a gateway answers DHCP and DNS and turns connections into sockets of the host, using ordinary user privileges. In a browser the same gateway talks over a WebSocket to the relay in `linux web`.
 
 ## Browser
 

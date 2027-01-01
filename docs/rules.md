@@ -1,15 +1,15 @@
 # Working rules
 
-1. Never open, search for, download or quote the source code of the Linux kernel, or of any GPL kernel or driver.
-   Allowed: the man pages, the `Documentation/` files of the kernel, RFCs, the RISC-V and ELF specifications, musl (MIT),
-   and what a real Linux system does when you ask it.
-2. Do not rebuild a kernel algorithm from memory either. Design it here, from the documented behaviour, in the way that suits
-   one thread of TypeScript. If a structure or name would only make sense to someone who knows the C source, pick another.
+1. Keep Linux kernel source and all GPL kernel and driver source off limits for opening, searching, downloading
+   and quoting. Use only the man pages, kernel `Documentation/` files, RFCs, the RISC-V and ELF specifications,
+   musl (MIT), and observations from a real Linux system.
+2. Design each algorithm from documented behaviour alone. Keep remembered kernel implementations out of the design.
+   Optimize for one thread of TypeScript. Choose names and structures that make sense from the public behaviour.
    Names that user space can see (errno values, flags, `/proc` files) stay exactly as documented.
-3. Test suites (LTP and others) are run, never shipped.
+3. Run LTP and other test suites externally. Keep them out of the distribution.
 4. Add a row to `docs/provenance.md` for every part you write.
-5. No runtime dependencies. TypeScript that Node runs directly: no enums, no namespaces, no parameter properties,
-   imports end in `.ts`. `npm run typecheck` stays clean.
+5. Keep the runtime dependency-free. Use erasable TypeScript. Replace enums with literal unions, namespaces with ES modules
+   and constructor parameter properties with explicit fields. End imports in `.ts`. `npm run typecheck` stays clean.
 6. Node and the browser from the start: only files in `src/host/` may touch `node:` modules or browser APIs.
-7. Comments say why, not what. Short sentences.
-8. Commits: `feat:`, `fix:`, `perf:`, `chore:`, `docs:`, `test:`. Short and plain, no trailers.
+7. Explain the reason for a decision in short comments.
+8. Commits: `feat:`, `fix:`, `perf:`, `chore:`, `docs:`, `test:`. Use a short, plain subject and omit trailers.

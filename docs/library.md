@@ -170,7 +170,7 @@ If saving a persistent disk fails, `shutdown()` releases the machine and rejects
 
 ## Errors
 
-What goes wrong is a `LinuxError` with a `code`: names of Linux like `ENOENT`, or one of `IMAGE_NAME`, `IMAGE_NOT_FOUND`, `IMAGE_ARCHITECTURE`, `IMAGE_DAMAGED`, `NETWORK`, `OUTPUT_LIMIT`, `SHUT_DOWN`, `PANIC`.
+Handle each `LinuxError` by its `code`. Codes include Linux names like `ENOENT`, or one of `IMAGE_NAME`, `IMAGE_NOT_FOUND`, `IMAGE_ARCHITECTURE`, `IMAGE_DAMAGED`, `NETWORK`, `OUTPUT_LIMIT`, `SHUT_DOWN`, `PANIC`.
 
 ```ts
 import { LinuxError } from 'linux-typescript';
