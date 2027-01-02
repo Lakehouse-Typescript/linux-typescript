@@ -1,4 +1,4 @@
-# Linux TypeScript
+# Linux TypeScript - Run RISC-V Linux in Node.js and browsers
 
 Boot Alpine or run Python from a container image in Node.js or a browser. You can open a shell from the CLI or embed a RISC-V Linux machine in your app. Its virtual processor translates frequently used instructions to WebAssembly.
 
